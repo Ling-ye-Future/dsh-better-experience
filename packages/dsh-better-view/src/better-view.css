@@ -24,6 +24,10 @@
   line-height: 1.58;
 }
 
+.dbp-preview[hidden] {
+  display: none !important;
+}
+
 :where(body[data-ds-dark-theme]) .dbp-preview {
   --dbp-canvas: color-mix(in srgb, var(--dsw-alias-bg-base, #0d1117), var(--dsw-alias-bg-mask-photo, #0d1117));
   --dbp-alert-ink-share: 0%;

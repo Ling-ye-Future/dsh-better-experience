@@ -6,3 +6,4 @@ packages/*/vendor/
 packages/*/*.tgz
 *.log
 .tmp/
+测试清单.md

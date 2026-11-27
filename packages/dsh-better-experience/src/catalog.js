@@ -24,7 +24,7 @@ export const SUITE_MODULES = [
   {
     entryId: 'exp-better-view',
     packageName: '@local/dsh-better-view',
-    version: '0.1.0',
+    version: '0.1.1',
     origin: 'new',
     requiresSidebar: true,
     titleZh: 'Better View 文档与 Workflow 预览增强',

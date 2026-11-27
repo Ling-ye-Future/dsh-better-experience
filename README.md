@@ -19,16 +19,16 @@ npm test
 
 执行完成后，`dist/` 目录下将生成三份独立可安装的 `.tgz` 归档及 `SHA256SUMS.txt`：
 - `dist/dsh-grill-me-0.1.0.tgz`
-- `dist/dsh-better-view-0.1.0.tgz`
-- `dist/dsh-better-experience-0.1.0.tgz`
+- `dist/dsh-better-view-0.1.1.tgz`
+- `dist/dsh-better-experience-0.1.1.tgz`
 
 ## 安装示例
 
 ```powershell
 # 单独安装两款新功能插件（适用于已装好其余 8 款插件的现有 desktop profile）
 dsh plugin --profile desktop add "./dist/dsh-grill-me-0.1.0.tgz"
-dsh plugin --profile desktop add "./dist/dsh-better-view-0.1.0.tgz"
+dsh plugin --profile desktop add "./dist/dsh-better-view-0.1.1.tgz"
 
 # 或在任意环境一键安装全量体验增强套件（自动兼容已有独立插件，不重复挂载）
-dsh plugin --profile desktop add "./dist/dsh-better-experience-0.1.0.tgz"
+dsh plugin --profile desktop add "./dist/dsh-better-experience-0.1.1.tgz"
 ```

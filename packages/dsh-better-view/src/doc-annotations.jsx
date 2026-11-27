@@ -259,6 +259,7 @@ export function DocAnnotationsBar({
     if (!article) return undefined;
     const doc = article.ownerDocument;
     const updateSelection = () => {
+      if (article.closest?.('[hidden]')) return;
       const parsed = readDocSelection(article, doc.getSelection());
       if (!parsed) {
         setSelection(prev => (prev.anchor ? { anchor: prev.anchor } : {}));

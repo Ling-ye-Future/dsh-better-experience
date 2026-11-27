@@ -298,6 +298,185 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
     toolbar: 'host',
   }));
   assert.match(editHtml, /data-delegated-code-editor="D:\/repo\/README\.md"/);
+
+  // Stateful multi-render regression check for Preview <-> Edit hook order (#300/#310) & dirty auto-save
+  const createFiber = () => ({ hooks: [], idx: 0, mounted: false, cleanups: [], mounts: [] });
+  const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+  let activeFiber = null;
+  let rerenderNeeded = false;
+  const nextSlot = (kind) => {
+    const i = activeFiber.idx++;
+    if (activeFiber.mounted) {
+      assert.equal(i < activeFiber.hooks.length, true, 'Rendered more hooks than expected (#310)');
+      assert.equal(activeFiber.hooks[i].kind, kind);
+      return activeFiber.hooks[i];
+    }
+    const slot = { kind };
+    activeFiber.hooks.push(slot);
+    return slot;
+  };
+  const mockReact = {
+    ...React,
+    useState(init) {
+      const s = nextSlot('state');
+      if (!('val' in s)) s.val = typeof init === 'function' ? init() : init;
+      s.set ??= (fn) => {
+        const v = typeof fn === 'function' ? fn(s.val) : fn;
+        if (!Object.is(v, s.val)) { s.val = v; rerenderNeeded = true; }
+      };
+      return [s.val, s.set];
+    },
+    useRef(init) { const s = nextSlot('ref'); s.ref ??= { current: init }; return s.ref; },
+    useId() { const s = nextSlot('id'); s.id ??= `:r${activeFiber.idx}:`; return s.id; },
+    useMemo(fn, deps) {
+      const s = nextSlot('memo');
+      if (!('val' in s) || !sameDeps(s.deps, deps)) { s.val = fn(); s.deps = deps; }
+      return s.val;
+    },
+    useCallback(fn, deps) {
+      const s = nextSlot('cb');
+      if (!('fn' in s) || !sameDeps(s.deps, deps)) { s.fn = fn; s.deps = deps; }
+      return s.fn;
+    },
+    useEffect(fn, deps) {
+      const s = nextSlot('effect');
+      if (!('deps' in s) || !sameDeps(s.deps, deps)) {
+        if (s.cleanup) activeFiber.cleanups.push(() => { s.cleanup?.(); s.cleanup = undefined; });
+        activeFiber.mounts.push(() => { s.cleanup = fn() || undefined; });
+        s.deps = deps;
+      }
+    },
+  };
+  const statefulExports = captured.factory((modName) => {
+    if (modName === 'react') return mockReact;
+    if (modName === 'react-dom') return ReactDOM;
+    if (modName === 'react/jsx-runtime') {
+      return {
+        jsx: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        jsxs: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        Fragment: React.Fragment,
+      };
+    }
+    throw new Error(`Unexpected module require: ${modName}`);
+  });
+
+  let emitCodeState;
+  let saveCalls = 0;
+  function StatefulCodeViewer(p) {
+    mockReact.useState(true);
+    emitCodeState = p.onToolbarState;
+    mockReact.useEffect(() => {
+      p.onToolbarState?.({ dirty: false, editable: true, saveState: 'idle' });
+      p.onToolbarControls?.({ setMode: () => {}, save: () => { saveCalls += 1; } });
+      return () => p.onToolbarControls?.(null);
+    }, []);
+    return React.createElement('div', { 'data-code-fiber': p.path });
+  }
+
+  const runMount = (initialProps) => {
+    const rootFiber = createFiber();
+    let codeFiber = createFiber();
+    let curProps = initialProps;
+    let lastSection = null;
+    let hasCode = false;
+    const renderOn = (fiber, fn) => {
+      activeFiber = fiber;
+      fiber.idx = 0;
+      const out = fn();
+      if (fiber.mounted) assert.equal(fiber.idx, fiber.hooks.length, 'Rendered fewer hooks than expected (#300)');
+      fiber.mounted = true;
+      activeFiber = null;
+      return out;
+    };
+    const flush = (nextProps) => {
+      if (nextProps) curProps = nextProps;
+      do {
+        rerenderNeeded = false;
+        const tree = renderOn(rootFiber, () => statefulExports.BetterDocViewer(curProps));
+        const kids = React.Children.toArray(tree.props.children);
+        const codeEl = kids.find(el => el?.type === StatefulCodeViewer);
+        lastSection = kids.find(el => el?.type === 'section');
+        hasCode = Boolean(codeEl);
+        if (codeEl) renderOn(codeFiber, () => StatefulCodeViewer(codeEl.props));
+        else if (codeFiber.mounted) {
+          for (const h of codeFiber.hooks) h.cleanup?.();
+          codeFiber = createFiber();
+        }
+        for (const fn of [...codeFiber.cleanups.splice(0), ...rootFiber.cleanups.splice(0)]) fn();
+        for (const fn of [...codeFiber.mounts.splice(0), ...rootFiber.mounts.splice(0)]) fn();
+      } while (rerenderNeeded);
+    };
+    flush();
+    return { flush, isPreviewHidden: () => Boolean(lastSection?.props?.hidden), isCodeMounted: () => hasCode };
+  };
+
+  let toolbarState = null;
+  let toolbarControls = null;
+  let reloadCalls = 0;
+  const statefulSidebar = {
+    ...mockSidebar,
+    getFileViewers: () => [{ id: 'code', component: StatefulCodeViewer }],
+  };
+  const baseViewerProps = {
+    ctx: mockScope,
+    betterSidebar: statefulSidebar,
+    scope: { sessionId: 's1', cwd: 'D:/repo' },
+    path: 'D:/repo/README.md',
+    title: 'README.md',
+    viewerId: 'better-view:markdown',
+    content: '# Heading One\n\n## Heading Two\n\nBody.',
+    toolbar: 'host',
+    onToolbarState: s => { toolbarState = s; },
+    onToolbarControls: c => { toolbarControls = c; },
+    onReload: () => { reloadCalls += 1; },
+  };
+
+  // 1. Preview -> Edit -> dirty save error -> dirty save success -> auto-reload & Preview
+  const session = runMount(baseViewerProps);
+  assert.equal(toolbarState.mode, 'preview');
+  assert.equal(session.isPreviewHidden(), false);
+  assert.equal(session.isCodeMounted(), false);
+
+  toolbarControls.setMode('edit');
+  session.flush();
+  assert.equal(toolbarState.mode, 'edit');
+  assert.equal(session.isPreviewHidden(), true);
+  assert.equal(session.isCodeMounted(), true);
+
+  emitCodeState({ dirty: true, saveState: 'idle' });
+  toolbarControls.setMode('preview');
+  session.flush();
+  assert.equal(saveCalls, 1);
+  assert.equal(toolbarState.mode, 'edit');
+
+  // Save failure keeps editor open so unsaved draft is never lost
+  emitCodeState({ dirty: true, saveState: 'error' });
+  session.flush();
+  assert.equal(toolbarState.mode, 'edit');
+  assert.equal(reloadCalls, 0);
+
+  // Retry preview switch -> async save completes -> reloads and returns to preview
+  toolbarControls.setMode('preview');
+  assert.equal(saveCalls, 2);
+  emitCodeState({ dirty: true, saveState: 'saving' });
+  emitCodeState({ dirty: false, saveState: 'idle' });
+  session.flush();
+  assert.equal(reloadCalls, 1);
+  assert.equal(toolbarState.mode, 'preview');
+  assert.equal(session.isPreviewHidden(), false);
+  assert.equal(session.isCodeMounted(), false);
+
+  // 2. Landing directly in edit mode via `line` -> Preview -> Edit (#310 regression guard)
+  const lineSession = runMount({ ...baseViewerProps, line: 5 });
+  assert.equal(toolbarState.mode, 'edit');
+  assert.equal(lineSession.isCodeMounted(), true);
+  toolbarControls.setMode('preview');
+  lineSession.flush();
+  assert.equal(toolbarState.mode, 'preview');
+  assert.equal(lineSession.isPreviewHidden(), false);
+  toolbarControls.setMode('edit');
+  lineSession.flush();
+  assert.equal(toolbarState.mode, 'edit');
 });
 
 test('whole-block hover resolver covers all block kinds, elevates table/carousel children, and stays inside 40px gutter', async () => {

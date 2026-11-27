@@ -601,18 +601,66 @@ export function BetterDocViewer(props) {
 
   const betterSidebar = props.betterSidebar ?? ctx?.get?.('betterSidebar') ?? ctx?.betterSidebar;
   const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
+  const CodeViewer = betterSidebar?.getFileViewers?.()?.find(v => v.id === 'code' && v.id !== VIEWER_ID)?.component;
 
   const [mode, setMode] = useState(() => (line !== undefined ? 'edit' : 'preview'));
   const [companions, setCompanions] = useState([]);
   const [tocOpen, setTocOpen] = useState(() => readPluginToggle(betterSidebar, 'defaultShowToc', false));
+  const canEdit = Boolean(CodeViewer) && !largeFile;
+  const isEdit = mode === 'edit' && Boolean(CodeViewer);
 
   const previewRef = useRef(null);
   const articleRef = useRef(null);
-  const codeDirtyRef = useRef(false);
+  const codeDirtyRef = useRef({ path: filePath, active: isEdit, dirty: false, saving: false, pendingPreview: false, save: null });
+  codeDirtyRef.current.active = isEdit;
 
-  // Jump to edit mode automatically when a fresh line navigation arrives.
+  const switchMode = useCallback((nextMode) => {
+    const bridge = codeDirtyRef.current;
+    if (nextMode !== 'preview') {
+      bridge.pendingPreview = false;
+      setMode('edit');
+      return;
+    }
+    if (!bridge.dirty) {
+      bridge.pendingPreview = false;
+      if (bridge.active) {
+        bridge.active = false;
+        onReload?.();
+      }
+      setMode('preview');
+    } else if (typeof bridge.save === 'function') {
+      bridge.pendingPreview = true;
+      if (!bridge.saving) bridge.save();
+    }
+  }, [onReload]);
+
+  const onEditToolbarState = useCallback((state) => {
+    const bridge = codeDirtyRef.current;
+    bridge.dirty = Boolean(state?.dirty);
+    bridge.saving = state?.saveState === 'saving';
+    onToolbarState?.({ ...state, modes: true, mode: 'edit' });
+    if (bridge.pendingPreview && !bridge.dirty && !bridge.saving) {
+      switchMode('preview');
+    } else if (state?.saveState === 'error' || state?.error) {
+      bridge.pendingPreview = false;
+    }
+  }, [onToolbarState, switchMode]);
+
+  const onEditToolbarControls = useCallback((controls) => {
+    codeDirtyRef.current.save = controls?.save ?? null;
+    if (controls) onToolbarControls?.({ ...controls, setMode: switchMode });
+    else if (codeDirtyRef.current.active) onToolbarControls?.(null);
+  }, [onToolbarControls, switchMode]);
+
+  // Jump to edit mode automatically when a fresh line navigation arrives, and reset edit state on file change.
   useEffect(() => {
-    if (line !== undefined) setMode('edit');
+    if (codeDirtyRef.current.path !== filePath) {
+      codeDirtyRef.current = { ...codeDirtyRef.current, path: filePath, dirty: false, saving: false, pendingPreview: false };
+      setMode(line !== undefined ? 'edit' : 'preview');
+    } else if (line !== undefined) {
+      codeDirtyRef.current.pendingPreview = false;
+      setMode('edit');
+    }
   }, [line, filePath]);
 
   useEffect(() => {
@@ -621,30 +669,30 @@ export function BetterDocViewer(props) {
 
   // Wire preview-mode toolbar controls into Better Sidebar's merged EditorHost header.
   useEffect(() => {
-    if (mode !== 'preview') return undefined;
+    if (isEdit) return undefined;
     onToolbarState?.({
       modes: true,
       mode: 'preview',
       dirty: false,
-      editable: !largeFile,
+      editable: canEdit,
       largeFile: Boolean(largeFile),
       saveState: 'idle',
     });
     onToolbarControls?.({
-      setMode: next => setMode(next),
+      setMode: switchMode,
       save: () => {},
-      search: () => setMode('edit'),
+      search: () => switchMode('edit'),
     });
     return () => {
-      onToolbarControls?.(null);
+      if (!codeDirtyRef.current.active) onToolbarControls?.(null);
     };
-  }, [mode, largeFile, onToolbarState, onToolbarControls]);
+  }, [isEdit, canEdit, largeFile, onToolbarState, onToolbarControls, switchMode]);
 
   const docInfo = useMemo(() => classifyDocument(filePath, content), [filePath, content]);
 
   // Fetch companion folder metadata for Skill / Workflow documents.
   useEffect(() => {
-    if (mode !== 'preview' || !visible || (docInfo.kind !== 'skill' && docInfo.kind !== 'workflow')) {
+    if (isEdit || !visible || (docInfo.kind !== 'skill' && docInfo.kind !== 'workflow')) {
       setCompanions([]);
       return undefined;
     }
@@ -665,39 +713,7 @@ export function BetterDocViewer(props) {
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [mode, visible, docInfo.kind, filePath, scope?.sessionId, scope?.cwd, betterSidebar]);
-
-  // Delegate Edit mode directly to Better Sidebar's built-in CodeMirror `code` viewer!
-  if (mode === 'edit') {
-    const codeViewer = betterSidebar?.getFileViewers?.()?.find(v => v.id === 'code' && v.id !== VIEWER_ID);
-    if (codeViewer?.component) {
-      return codeViewer.component({
-        ...props,
-        viewerId: 'code',
-        onToolbarState: (state) => {
-          codeDirtyRef.current = Boolean(state?.dirty);
-          onToolbarState?.({ ...state, modes: true, mode: 'edit' });
-        },
-        onToolbarControls: (controls) => {
-          if (!controls) {
-            onToolbarControls?.(null);
-            return;
-          }
-          onToolbarControls?.({
-            ...controls,
-            setMode: (nextMode) => {
-              if (nextMode === 'preview') {
-                if (!codeDirtyRef.current) onReload?.();
-                setMode('preview');
-              } else {
-                setMode('edit');
-              }
-            },
-          });
-        },
-      });
-    }
-  }
+  }, [isEdit, visible, docInfo.kind, filePath, scope?.sessionId, scope?.cwd, betterSidebar]);
 
   const showAgentCards = readPluginToggle(betterSidebar, 'enableAgentDocCards', true);
   const showAnnotations = readPluginToggle(betterSidebar, 'enableAnnotations', true);
@@ -732,7 +748,7 @@ export function BetterDocViewer(props) {
   const tocControl = tocItems.length >= 2 ? (
     <TocPopoverControl
       tocItems={tocItems}
-      tocOpen={tocOpen}
+      tocOpen={tocOpen && !isEdit}
       setTocOpen={setTocOpen}
       onSelectHeading={scrollToFragment}
       t={t}
@@ -740,68 +756,78 @@ export function BetterDocViewer(props) {
   ) : null;
 
   return (
-    <section className="dbp-preview" ref={previewRef} tabIndex={0} aria-label={docInfo.title}>
-      <style>{css}</style>
+    <>
       {toolbar !== 'host' && (
         <div className="dbv-self-toolbar">
           <strong>{docInfo.title}</strong>
           <div className="dbp-seg">
-            <button type="button" className="is-active" onClick={() => setMode('preview')}>{t('modePreview')}</button>
-            <button type="button" onClick={() => setMode('edit')}>{t('modeEdit')}</button>
+            <button type="button" className={!isEdit ? 'is-active' : undefined} onClick={() => switchMode('preview')}>{t('modePreview')}</button>
+            <button type="button" className={isEdit ? 'is-active' : undefined} onClick={() => switchMode('edit')}>{t('modeEdit')}</button>
           </div>
         </div>
       )}
-      {showAnnotations ? (
-        <DocAnnotationsBar
-          articleRef={articleRef}
-          previewRef={previewRef}
-          rawMarkdown={content}
-          relativePath={relativePath}
-          onQuoteAnchor={anchor => insertQuoteReferenceIntoComposer(ctx, scope?.sessionId, {
-            relativePath,
-            lineStart: anchor.lineStart,
-            lineEnd: anchor.lineEnd,
-            quote: anchor.quote,
-          })}
-          onInsertBatch={batchText => insertTextIntoComposer(ctx, scope?.sessionId, batchText)}
-          trailingSlot={tocControl}
-          suppressHover={tocOpen}
-          t={t}
+      {isEdit && (
+        <CodeViewer
+          {...props}
+          viewerId="code"
+          onToolbarState={onEditToolbarState}
+          onToolbarControls={onEditToolbarControls}
         />
-      ) : (tocControl && (
-        <div className="dbp-annotations dbv-annotations dbv-toc-only-bar">
-          <div className="dbp-annotation-toolbar dbv-toc-only-inner">
-            {tocControl}
-          </div>
-        </div>
-      ))}
-      <div className="dbv-layout">
-        <div className="dbv-main" data-annotations={String(showAnnotations)}>
-          {showAgentCards && (
-            <AgentDocMetaCard
-              docInfo={docInfo}
-              companions={companions}
-              onInsertSlash={cmd => insertTextIntoComposer(ctx, scope?.sessionId, `${cmd} `)}
-              onInsertDocRef={() => insertQuoteReferenceIntoComposer(ctx, scope?.sessionId, { relativePath })}
-              t={t}
-            />
-          )}
-          <RenderedDocument
-            prefix={prefix}
+      )}
+      <section className="dbp-preview" ref={previewRef} tabIndex={0} aria-label={docInfo.title} hidden={isEdit}>
+        <style>{css}</style>
+        {showAnnotations ? (
+          <DocAnnotationsBar
             articleRef={articleRef}
-            docInfo={docInfo}
-            filePath={filePath}
-            scope={scope}
-            betterSidebar={betterSidebar}
-            visible={visible}
-            enableCarousel={true}
-            openFile={openFile}
-            scrollToFragment={scrollToFragment}
+            previewRef={previewRef}
+            rawMarkdown={content}
+            relativePath={relativePath}
+            onQuoteAnchor={anchor => insertQuoteReferenceIntoComposer(ctx, scope?.sessionId, {
+              relativePath,
+              lineStart: anchor.lineStart,
+              lineEnd: anchor.lineEnd,
+              quote: anchor.quote,
+            })}
+            onInsertBatch={batchText => insertTextIntoComposer(ctx, scope?.sessionId, batchText)}
+            trailingSlot={tocControl}
+            suppressHover={tocOpen || isEdit}
             t={t}
           />
+        ) : (tocControl && (
+          <div className="dbp-annotations dbv-annotations dbv-toc-only-bar">
+            <div className="dbp-annotation-toolbar dbv-toc-only-inner">
+              {tocControl}
+            </div>
+          </div>
+        ))}
+        <div className="dbv-layout">
+          <div className="dbv-main" data-annotations={String(showAnnotations)}>
+            {showAgentCards && (
+              <AgentDocMetaCard
+                docInfo={docInfo}
+                companions={companions}
+                onInsertSlash={cmd => insertTextIntoComposer(ctx, scope?.sessionId, `${cmd} `)}
+                onInsertDocRef={() => insertQuoteReferenceIntoComposer(ctx, scope?.sessionId, { relativePath })}
+                t={t}
+              />
+            )}
+            <RenderedDocument
+              prefix={prefix}
+              articleRef={articleRef}
+              docInfo={docInfo}
+              filePath={filePath}
+              scope={scope}
+              betterSidebar={betterSidebar}
+              visible={visible && !isEdit}
+              enableCarousel={true}
+              openFile={openFile}
+              scrollToFragment={scrollToFragment}
+              t={t}
+            />
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </>
   );
 }
 
