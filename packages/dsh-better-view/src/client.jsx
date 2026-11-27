@@ -19,7 +19,14 @@ import {
 import { extractLanguageFromClassName, isCarouselLanguage, isMermaidLanguage } from './mermaid-blocks.js';
 import { resolveDocImageSrc, resolveDocLink } from './workspace-media.js';
 import { insertQuoteReferenceIntoComposer, insertTextIntoComposer } from './composer-bridge.js';
-import { DocAnnotationsBar } from './doc-annotations.jsx';
+import {
+  DocAnnotationsBar,
+  HOVERABLE_KINDS,
+  computeWholeBlockHoverPosition,
+  resolveHoverAnnotationBlock,
+} from './doc-annotations.jsx';
+
+export { HOVERABLE_KINDS, computeWholeBlockHoverPosition, resolveHoverAnnotationBlock };
 
 export const VIEWER_ID = 'better-view:markdown';
 const LOCALE_NS = 'betterView';
@@ -508,6 +515,74 @@ function computeRelativeWorkspacePath(filePath, cwd) {
   return normFile;
 }
 
+function TocPopoverControl({ tocItems, tocOpen, setTocOpen, onSelectHeading, t }) {
+  const wrapRef = useRef(null);
+  const toggleBtnRef = useRef(null);
+
+  useEffect(() => {
+    if (!tocOpen) return undefined;
+    const doc = wrapRef.current?.ownerDocument;
+    if (!doc) return undefined;
+    const onPointerDown = (event) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target)) {
+        setTocOpen(false);
+      }
+    };
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setTocOpen(false);
+        toggleBtnRef.current?.focus?.();
+      }
+    };
+    doc.addEventListener('pointerdown', onPointerDown, true);
+    doc.addEventListener('keydown', onKeyDown);
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown, true);
+      doc.removeEventListener('keydown', onKeyDown);
+    };
+  }, [tocOpen, setTocOpen]);
+
+  return (
+    <div className="dbv-toc-wrap" ref={wrapRef}>
+      <button
+        ref={toggleBtnRef}
+        type="button"
+        className="dbv-toc-toggle"
+        aria-expanded={tocOpen}
+        aria-haspopup="true"
+        onClick={() => setTocOpen(v => !v)}
+      >
+        <span>{t('tocTitle')} ({tocItems.length})</span>
+        <svg className="dbv-toc-caret" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+          <path d="M2 3.5 5 6.5l3-3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {tocOpen && (
+        <div className="dbv-toc-popover" role="dialog" aria-label={t('tocTitle')}>
+          <ul className="dbv-toc-list">
+            {tocItems.map(item => (
+              <li key={item.id} style={{ paddingInlineStart: `${(item.depth - 1) * 10}px` }}>
+                <button
+                  type="button"
+                  className="dbv-toc-link"
+                  title={item.text}
+                  onClick={() => {
+                    onSelectHeading(item.id);
+                    setTocOpen(false);
+                  }}
+                >
+                  {item.text}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function BetterDocViewer(props) {
   const {
     ctx,
@@ -539,6 +614,10 @@ export function BetterDocViewer(props) {
   useEffect(() => {
     if (line !== undefined) setMode('edit');
   }, [line, filePath]);
+
+  useEffect(() => {
+    setTocOpen(readPluginToggle(betterSidebar, 'defaultShowToc', false));
+  }, [filePath, betterSidebar]);
 
   // Wire preview-mode toolbar controls into Better Sidebar's merged EditorHost header.
   useEffect(() => {
@@ -650,6 +729,15 @@ export function BetterDocViewer(props) {
 
   const prefix = 'dbv-' + useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-';
   const tocItems = useMemo(() => extractTocItems(docInfo.body, prefix), [docInfo.body, prefix]);
+  const tocControl = tocItems.length >= 2 ? (
+    <TocPopoverControl
+      tocItems={tocItems}
+      tocOpen={tocOpen}
+      setTocOpen={setTocOpen}
+      onSelectHeading={scrollToFragment}
+      t={t}
+    />
+  ) : null;
 
   return (
     <section className="dbp-preview" ref={previewRef} tabIndex={0} aria-label={docInfo.title}>
@@ -663,7 +751,7 @@ export function BetterDocViewer(props) {
           </div>
         </div>
       )}
-      {showAnnotations && (
+      {showAnnotations ? (
         <DocAnnotationsBar
           articleRef={articleRef}
           previewRef={previewRef}
@@ -676,11 +764,19 @@ export function BetterDocViewer(props) {
             quote: anchor.quote,
           })}
           onInsertBatch={batchText => insertTextIntoComposer(ctx, scope?.sessionId, batchText)}
+          trailingSlot={tocControl}
+          suppressHover={tocOpen}
           t={t}
         />
-      )}
+      ) : (tocControl && (
+        <div className="dbp-annotations dbv-annotations dbv-toc-only-bar">
+          <div className="dbp-annotation-toolbar dbv-toc-only-inner">
+            {tocControl}
+          </div>
+        </div>
+      ))}
       <div className="dbv-layout">
-        <div className="dbv-main">
+        <div className="dbv-main" data-annotations={String(showAnnotations)}>
           {showAgentCards && (
             <AgentDocMetaCard
               docInfo={docInfo}
@@ -704,29 +800,6 @@ export function BetterDocViewer(props) {
             t={t}
           />
         </div>
-        {tocItems.length >= 2 && (
-          <aside className="dbv-toc" aria-label={t('tocTitle')}>
-            <button type="button" className="dbv-toc-toggle" onClick={() => setTocOpen(v => !v)}>
-              {t('tocTitle')} ({tocItems.length})
-            </button>
-            {tocOpen && (
-              <ul className="dbv-toc-list">
-                {tocItems.map(item => (
-                  <li key={item.id} style={{ paddingInlineStart: `${(item.depth - 1) * 10}px` }}>
-                    <button
-                      type="button"
-                      className="dbv-toc-link"
-                      title={item.text}
-                      onClick={() => scrollToFragment(item.id)}
-                    >
-                      {item.text}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </aside>
-        )}
       </div>
     </section>
   );
@@ -921,7 +994,7 @@ export function apply(ctx) {
           },
         ],
       },
-      component: viewerProps => <BetterDocViewer {...viewerProps} betterSidebar={betterSidebar} t={t} />,
+      component: viewerProps => <BetterDocViewer betterSidebar={betterSidebar} t={t} {...viewerProps} />,
     }), 'dsh-better-view: markdown & workflow viewer');
   });
 }

@@ -256,7 +256,35 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
   assert.match(previewHtml, /data-turbo="step"/);
   assert.match(previewHtml, /aria-roledescription="carousel"/);
   assert.match(previewHtml, /Slide One Content/);
+  assert.match(previewHtml, /class="dbv-toc-wrap"/);
+  assert.doesNotMatch(previewHtml, /<aside class="dbv-toc"/);
+  assert.match(previewHtml, /class="dbv-main" data-annotations="true"/);
   assert.equal(extractTocItems('# Release Guide\n## Verification', 'p-').length, 2);
+
+  // Verify TOC remains accessible in a compact top bar when annotations toggle is disabled
+  const mockSidebarNoAnnotations = {
+    ...mockSidebar,
+    getSnapshot: () => ({
+      prefs: {
+        pluginSettings: {
+          'better-view:markdown': { enableAnnotations: false, defaultShowToc: true },
+        },
+      },
+    }),
+  };
+  const tocOnlyHtml = renderToStaticMarkup(registeredViewer.component({
+    ctx: mockScope,
+    betterSidebar: mockSidebarNoAnnotations,
+    scope: { sessionId: 's1', cwd: 'D:/repo' },
+    path: 'D:/repo/README.md',
+    title: 'README.md',
+    viewerId: 'better-view:markdown',
+    content: '# Heading One\n\nParagraph text.\n\n## Heading Two\n\nMore text.',
+    toolbar: 'host',
+  }));
+  assert.match(tocOnlyHtml, /dbv-toc-only-bar/);
+  assert.match(tocOnlyHtml, /class="dbv-toc-popover"/);
+  assert.match(tocOnlyHtml, /class="dbv-main" data-annotations="false"/);
 
   // Verify landing with `line` automatically delegates to Better Sidebar's `code` editor!
   const editHtml = renderToStaticMarkup(registeredViewer.component({
@@ -270,6 +298,96 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
     toolbar: 'host',
   }));
   assert.match(editHtml, /data-delegated-code-editor="D:\/repo\/README\.md"/);
+});
+
+test('whole-block hover resolver covers all block kinds, elevates table/carousel children, and stays inside 40px gutter', async () => {
+  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  let captured;
+  vm.runInNewContext(clientCode, {
+    window: { __ModuleLoader__: { load(spec) { captured = spec; } } },
+    console,
+  });
+  const mod = captured.factory((modName) => {
+    if (modName === 'react') return React;
+    if (modName === 'react-dom') return ReactDOM;
+    if (modName === 'react/jsx-runtime') {
+      return {
+        jsx: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        jsxs: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        Fragment: React.Fragment,
+      };
+    }
+    throw new Error(`Unexpected module require: ${modName}`);
+  });
+
+  for (const kind of ['paragraph', 'list-item', 'heading', 'code', 'table', 'mermaid', 'math', 'carousel']) {
+    assert.equal(mod.HOVERABLE_KINDS.has(kind), true, `Expected ${kind} in HOVERABLE_KINDS`);
+  }
+
+  const makeNode = (kind, parent = null) => {
+    const node = {
+      dataset: kind ? { dbpAnnotationKind: kind } : {},
+      parent,
+      contains(other) {
+        for (let cur = other; cur; cur = cur.parent) {
+          if (cur === node) return true;
+        }
+        return false;
+      },
+      closest(selector) {
+        const exactMatch = /^\[data-dbp-annotation-kind="([^"]+)"\]$/.exec(selector);
+        for (let cur = node; cur; cur = cur.parent) {
+          if (exactMatch) {
+            if (cur.dataset?.dbpAnnotationKind === exactMatch[1]) return cur;
+          } else if (selector === '[data-dbp-annotation-kind]') {
+            if (cur.dataset?.dbpAnnotationKind) return cur;
+          }
+        }
+        return null;
+      },
+      getBoundingClientRect: () => ({ left: 20, top: 80, right: 560, bottom: 140, width: 540, height: 60 }),
+    };
+    return node;
+  };
+
+  const article = makeNode(null);
+  article.getBoundingClientRect = () => ({ left: 20, top: 60, right: 600, bottom: 500, width: 580, height: 440 });
+
+  for (const kind of ['paragraph', 'list-item', 'heading', 'code', 'mermaid', 'math']) {
+    const block = makeNode(kind, article);
+    assert.equal(mod.resolveHoverAnnotationBlock(block, article), block, `Failed for ${kind}`);
+  }
+
+  // Table cell elevates to outer table
+  const tableBlock = makeNode('table', article);
+  const cellNode = makeNode('cell', tableBlock);
+  assert.equal(mod.resolveHoverAnnotationBlock(cellNode, article), tableBlock);
+
+  // Carousel inner paragraph elevates to outer carousel
+  const carouselBlock = makeNode('carousel', article);
+  const slideParagraph = makeNode('paragraph', carouselBlock);
+  assert.equal(mod.resolveHoverAnnotationBlock(slideParagraph, article), carouselBlock);
+
+  // Gutter geometry check: article right=600, block right=560 (40px gutter) -> left = 600 - 32 = 568 >= 560!
+  const preview = {
+    clientWidth: 620,
+    clientHeight: 600,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 620, bottom: 600, width: 620, height: 600 }),
+  };
+  const panel = {
+    clientLeft: 0,
+    clientTop: 0,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 620, bottom: 40, width: 620, height: 40 }),
+  };
+  const codeBlock = makeNode('code', article);
+  const pos = mod.computeWholeBlockHoverPosition(codeBlock, article, preview, panel, { innerWidth: 1024, innerHeight: 768 });
+  assert.equal(pos?.x, 568);
+  assert.equal(pos?.y, 80);
+
+  // Without 40px gutter (block right === article right === 600), hover returns null rather than overlapping text!
+  const unpaddedBlock = makeNode('paragraph', article);
+  unpaddedBlock.getBoundingClientRect = () => ({ left: 20, top: 80, right: 600, bottom: 120, width: 580, height: 40 });
+  assert.equal(mod.computeWholeBlockHoverPosition(unpaddedBlock, article, preview, panel, { innerWidth: 1024, innerHeight: 768 }), null);
 });
 
 test('lazy math and mermaid chunks load cleanly via __ModuleLoader__', async () => {

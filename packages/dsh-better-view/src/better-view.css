@@ -37,20 +37,20 @@
 }
 
 .dbv-layout {
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 16px;
-  max-inline-size: 68rem;
+  max-inline-size: 56rem;
   margin-inline: auto;
-  padding: 14px 14px 28px;
+  padding: 15px 14px 28px;
   box-sizing: border-box;
 }
 
 .dbv-main {
-  flex: 1 1 auto;
   min-inline-size: 0;
-  max-inline-size: 51rem;
+}
+
+@media (any-hover: hover) {
+  .dbv-main[data-annotations="true"] .dbp-document {
+    padding-inline-end: 40px;
+  }
 }
 
 .dbp-document {
@@ -247,39 +247,72 @@
   padding: 12px 14px;
 }
 
-/* Floating / Collapsible TOC */
-.dbv-toc {
-  position: sticky;
-  inset-block-start: 46px;
+/* Top-Bar TOC Dropdown Popover */
+.dbv-toc-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
   flex: 0 0 auto;
-  max-inline-size: 14rem;
-  font-size: 12px;
 }
 
 .dbv-toc-toggle {
   appearance: none;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.24));
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.25));
   background: var(--dbp-canvas);
-  color: var(--dsw-alias-label-secondary, #57606a);
-  border-radius: 5px;
-  padding: 3px 8px;
+  color: var(--dbp-ink);
+  border-radius: .35rem;
+  padding: .18rem .52rem;
   font: inherit;
+  font-size: 12px;
   cursor: pointer;
 }
 
-.dbv-toc-list {
-  margin: 6px 0 0;
-  padding: 8px 10px;
-  list-style: none;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.22));
-  border-radius: 6px;
+.dbv-toc-toggle:hover,
+.dbv-toc-toggle[aria-expanded="true"] {
+  border-color: var(--dbp-link-ink);
+  color: var(--dbp-link-ink);
+}
+
+.dbv-toc-toggle[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--dbp-link-ink) 10%, var(--dbp-canvas));
+}
+
+.dbv-toc-caret {
+  transition: transform 0.14s ease;
+}
+
+.dbv-toc-toggle[aria-expanded="true"] .dbv-toc-caret {
+  transform: rotate(180deg);
+}
+
+.dbv-toc-popover {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + 6px);
+  z-index: 8;
+  box-sizing: border-box;
+  inline-size: min(17.5rem, calc(100vw - 28px));
+  padding: 6px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.28));
+  border-radius: 8px;
   background: var(--dbp-canvas);
-  max-block-size: 62dvh;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+  font-size: 12px;
+}
+
+.dbv-toc-list {
+  margin: 0;
+  padding: 2px;
+  list-style: none;
+  max-block-size: min(22rem, 60dvh);
   overflow: auto;
 }
 
 .dbv-toc-list li {
-  margin-block: 3px;
+  margin-block: 2px;
 }
 
 .dbv-toc-link {
@@ -288,7 +321,7 @@
   background: transparent;
   color: var(--dsw-alias-label-secondary, #57606a);
   text-align: start;
-  padding: 2px 4px;
+  padding: 4px 6px;
   font: inherit;
   cursor: pointer;
   display: block;
@@ -304,15 +337,11 @@
   background: color-mix(in srgb, var(--dbp-link-ink) 10%, transparent);
 }
 
-@media (max-width: 760px) {
-  .dbv-toc { display: none; }
-}
-
 /* Annotations & Selection Bar */
 .dbp-annotations {
   position: sticky;
   inset-block-start: 0;
-  z-index: 3;
+  z-index: 6;
   background: var(--dbp-canvas);
   border-block-end: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.2));
   -webkit-app-region: no-drag;
@@ -333,17 +362,26 @@
 .dbp-annotation-toolbar,
 .dbp-annotation-details {
   box-sizing: border-box;
-  max-inline-size: 68rem;
+  max-inline-size: 56rem;
   margin-inline: auto;
   padding-inline: 14px;
 }
 
 .dbp-annotation-toolbar,
-.dbp-annotation-actions {
+.dbp-annotation-actions,
+.dbv-toolbar-trailing {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: .35rem .5rem;
+}
+
+.dbv-toolbar-trailing {
+  margin-inline-start: auto;
+}
+
+.dbv-toc-only-inner {
+  justify-content: flex-end;
 }
 
 .dbp-annotation-toolbar {
@@ -380,8 +418,9 @@
 .dbp-annotation-whole {
   position: absolute;
   z-index: 4;
-  inline-size: 24px;
-  block-size: 24px;
+  box-sizing: border-box;
+  inline-size: 26px;
+  block-size: 26px;
   display: grid;
   place-items: center;
   padding: 0;
@@ -390,6 +429,11 @@
   color: var(--dbp-note-hue, var(--dbp-link-ink));
   background: var(--dbp-canvas);
   cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.dbp-annotation-whole:hover {
+  background: color-mix(in srgb, currentColor 10%, var(--dbp-canvas));
 }
 
 .dbp-annotation-details { max-block-size: min(14rem, 35dvh); overflow: auto; padding-block-end: 6px; }
