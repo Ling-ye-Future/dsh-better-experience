@@ -1,6 +1,10 @@
 {
   "ui": {
     "viewerTitle": "Antigravity Document & Workflow Preview",
+    "htmlViewerTitle": "Antigravity Interactive HTML & Diagram Preview",
+    "htmlViewerBadge": "Interactive Preview",
+    "htmlFitWidth": "Fit width",
+    "htmlActualSize": "100%",
     "modePreview": "Preview",
     "modeEdit": "Edit",
     "tocTitle": "Outline",

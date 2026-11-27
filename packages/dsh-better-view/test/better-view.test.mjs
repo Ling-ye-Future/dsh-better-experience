@@ -169,6 +169,8 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
   vm.runInNewContext(clientCode, {
     window: { __ModuleLoader__: { load(spec) { captured = spec; } } },
     console,
+    URL,
+    URLSearchParams,
   });
   assert.equal(captured.id, '@local/dsh-better-view');
 
@@ -185,7 +187,7 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
     throw new Error(`Unexpected module require: ${modName}`);
   });
 
-  let registeredViewer;
+  const registeredById = new Map();
   const mockSidebar = {
     version: '0.33.0',
     fileIcon: () => null,
@@ -195,7 +197,7 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
       component: p => React.createElement('div', { 'data-delegated-code-editor': p.path }),
     }],
     registerFileViewer(desc) {
-      registeredViewer = desc;
+      registeredById.set(desc.id, desc);
       return () => {};
     },
   };
@@ -211,9 +213,14 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
   };
 
   exportsObj.apply(mockScope);
+  const registeredViewer = registeredById.get('better-view:markdown');
+  const registeredHtmlViewer = registeredById.get('better-view:html');
   assert.equal(registeredViewer.id, 'better-view:markdown');
   assert.equal(registeredViewer.priority, 20);
   assert.deepEqual([...registeredViewer.exts], ['md', 'markdown', 'mdx']);
+  assert.equal(registeredHtmlViewer.id, 'better-view:html');
+  assert.equal(registeredHtmlViewer.priority, 20);
+  assert.deepEqual([...registeredHtmlViewer.exts], ['html', 'htm']);
 
   const sampleWorkflow = [
     '---',
@@ -373,7 +380,7 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
     return React.createElement('div', { 'data-code-fiber': p.path });
   }
 
-  const runMount = (initialProps) => {
+  const runMount = (initialProps, Component = statefulExports.BetterDocViewer) => {
     const rootFiber = createFiber();
     let codeFiber = createFiber();
     let curProps = initialProps;
@@ -392,10 +399,10 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
       if (nextProps) curProps = nextProps;
       do {
         rerenderNeeded = false;
-        const tree = renderOn(rootFiber, () => statefulExports.BetterDocViewer(curProps));
+        const tree = renderOn(rootFiber, () => Component(curProps));
         const kids = React.Children.toArray(tree.props.children);
         const codeEl = kids.find(el => el?.type === StatefulCodeViewer);
-        lastSection = kids.find(el => el?.type === 'section');
+        lastSection = kids.find(el => el?.type === 'section' || typeof el?.type === 'function' && el.type !== StatefulCodeViewer);
         hasCode = Boolean(codeEl);
         if (codeEl) renderOn(codeFiber, () => StatefulCodeViewer(codeEl.props));
         else if (codeFiber.mounted) {
@@ -477,6 +484,62 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
   toolbarControls.setMode('edit');
   lineSession.flush();
   assert.equal(toolbarState.mode, 'edit');
+
+  // 3. HTML workflow/diagram preview injects zero-specificity theme tokens, preserves DOCTYPE/SVG, and supports Preview <-> Edit
+  const sampleHtml = [
+    '<!DOCTYPE html>',
+    '<html><head><script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script></head>',
+    '<body class="bg-transparent text-[var(--foreground)]">',
+    '  <img src="./assets/diagram.png" alt="local" />',
+    '  <svg viewBox="0 0 920 380"><path d="M10 10 L200 10" stroke="var(--border)" fill="none" /></svg>',
+    '</body></html>',
+  ].join('\n');
+  const augmented = exportsObj.buildAugmentedHtmlDocument(sampleHtml, {
+    dark: true,
+    channelId: 't1',
+    filePath: 'D:/repo/docs/workflow.html',
+    scope: { sessionId: 's1', cwd: 'D:/repo' },
+    betterSidebar: { hostRouteUrl: p => `http://127.0.0.1:4399/${p}` },
+  });
+  assert.equal(augmented.startsWith('<!DOCTYPE html>'), true);
+  assert.match(augmented, /<style data-dbv-theme>:where\(:root\)/);
+  assert.match(augmented, /--border:\s*#94a3b8/);
+  assert.match(augmented, /--card-border:\s*#30363d/);
+  assert.match(augmented, /--color-border-primary:\s*var\(--border\)/);
+  assert.match(augmented, /sidebar\/file\?.*docs%2Fassets%2Fdiagram\.png/);
+  assert.match(augmented, /stroke="var\(--border\)" fill="none"/);
+  assert.match(augmented, /par\.style\.maxWidth=vw\+'px'/);
+
+  const htmlPreviewMarkup = renderToStaticMarkup(registeredHtmlViewer.component({
+    ctx: mockScope,
+    scope: { sessionId: 's1', cwd: 'D:/repo' },
+    path: 'D:/repo/docs/workflow.html',
+    title: 'workflow.html',
+    viewerId: 'better-view:html',
+    content: sampleHtml,
+    toolbar: 'host',
+  }));
+  assert.match(htmlPreviewMarkup, /class="dbp-preview dbv-html-preview"/);
+  assert.match(htmlPreviewMarkup, /sandbox="allow-scripts"/);
+
+  const htmlSession = runMount({
+    ...baseViewerProps,
+    path: 'D:/repo/docs/workflow.html',
+    title: 'workflow.html',
+    viewerId: 'better-view:html',
+    content: sampleHtml,
+  }, statefulExports.BetterHtmlViewer);
+  assert.equal(toolbarState.mode, 'preview');
+  assert.equal(htmlSession.isPreviewHidden(), false);
+  toolbarControls.setMode('edit');
+  htmlSession.flush();
+  assert.equal(toolbarState.mode, 'edit');
+  assert.equal(htmlSession.isPreviewHidden(), true);
+  assert.equal(htmlSession.isCodeMounted(), true);
+  toolbarControls.setMode('preview');
+  htmlSession.flush();
+  assert.equal(toolbarState.mode, 'preview');
+  assert.equal(htmlSession.isPreviewHidden(), false);
 });
 
 test('whole-block hover resolver covers all block kinds, elevates table/carousel children, and stays inside 40px gutter', async () => {
@@ -485,6 +548,8 @@ test('whole-block hover resolver covers all block kinds, elevates table/carousel
   vm.runInNewContext(clientCode, {
     window: { __ModuleLoader__: { load(spec) { captured = spec; } } },
     console,
+    URL,
+    URLSearchParams,
   });
   const mod = captured.factory((modName) => {
     if (modName === 'react') return React;

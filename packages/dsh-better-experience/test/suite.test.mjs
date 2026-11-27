@@ -171,8 +171,8 @@ test('all 7 bundled local modules and 3 dist release tarballs exist and pass int
 
   const distTarballs = [
     'dsh-grill-me-0.1.0.tgz',
-    'dsh-better-view-0.1.1.tgz',
-    'dsh-better-experience-0.1.1.tgz',
+    'dsh-better-view-0.1.2.tgz',
+    'dsh-better-experience-0.1.2.tgz',
   ];
   for (const tgz of distTarballs) {
     const full = path.join(repoRoot, 'dist', tgz);
@@ -180,7 +180,7 @@ test('all 7 bundled local modules and 3 dist release tarballs exist and pass int
     const { stdout } = await execFileAsync('tar', ['-tzf', full]);
     assert.match(stdout, /package\/package\.json/);
     assert.match(stdout, /package\/cordis\.patch\.yml/);
-    if (tgz === 'dsh-better-experience-0.1.1.tgz') {
+    if (tgz === 'dsh-better-experience-0.1.2.tgz') {
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-plan\/package\.json/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-ssh\/package\.json/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-grill-me\/package\.json/);

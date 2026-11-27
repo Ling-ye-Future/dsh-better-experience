@@ -1,6 +1,10 @@
 {
   "ui": {
     "viewerTitle": "Antigravity 文档与工作流预览",
+    "htmlViewerTitle": "Antigravity 交互式 HTML 与架构图预览",
+    "htmlViewerBadge": "交互式视图预览",
+    "htmlFitWidth": "适应宽度",
+    "htmlActualSize": "100%",
     "modePreview": "预览",
     "modeEdit": "编辑",
     "tocTitle": "目录大纲",

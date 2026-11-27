@@ -25,10 +25,12 @@ import {
   computeWholeBlockHoverPosition,
   resolveHoverAnnotationBlock,
 } from './doc-annotations.jsx';
+import { HtmlPreviewSurface, buildAugmentedHtmlDocument } from './html-viewer.jsx';
 
-export { HOVERABLE_KINDS, computeWholeBlockHoverPosition, resolveHoverAnnotationBlock };
+export { HOVERABLE_KINDS, buildAugmentedHtmlDocument, computeWholeBlockHoverPosition, resolveHoverAnnotationBlock };
 
 export const VIEWER_ID = 'better-view:markdown';
+export const VIEWER_HTML_ID = 'better-view:html';
 const LOCALE_NS = 'betterView';
 
 export const inject = ['betterSidebar', 'locale'];
@@ -583,34 +585,14 @@ function TocPopoverControl({ tocItems, tocOpen, setTocOpen, onSelectHeading, t }
   );
 }
 
-export function BetterDocViewer(props) {
-  const {
-    ctx,
-    scope,
-    path: filePath,
-    content = '',
-    line,
-    largeFile,
-    toolbar,
-    visible = true,
-    onToolbarState,
-    onToolbarControls,
-    onReload,
-    t: rawT,
-  } = props;
-
-  const betterSidebar = props.betterSidebar ?? ctx?.get?.('betterSidebar') ?? ctx?.betterSidebar;
-  const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
-  const CodeViewer = betterSidebar?.getFileViewers?.()?.find(v => v.id === 'code' && v.id !== VIEWER_ID)?.component;
+function useViewerEditBridge(props, betterSidebar, selfViewerId) {
+  const { path: filePath, line, largeFile, onToolbarState, onToolbarControls, onReload } = props;
+  const CodeViewer = betterSidebar?.getFileViewers?.()?.find(v => v.id === 'code' && v.id !== selfViewerId)?.component;
 
   const [mode, setMode] = useState(() => (line !== undefined ? 'edit' : 'preview'));
-  const [companions, setCompanions] = useState([]);
-  const [tocOpen, setTocOpen] = useState(() => readPluginToggle(betterSidebar, 'defaultShowToc', false));
   const canEdit = Boolean(CodeViewer) && !largeFile;
   const isEdit = mode === 'edit' && Boolean(CodeViewer);
 
-  const previewRef = useRef(null);
-  const articleRef = useRef(null);
   const codeDirtyRef = useRef({ path: filePath, active: isEdit, dirty: false, saving: false, pendingPreview: false, save: null });
   codeDirtyRef.current.active = isEdit;
 
@@ -652,7 +634,6 @@ export function BetterDocViewer(props) {
     else if (codeDirtyRef.current.active) onToolbarControls?.(null);
   }, [onToolbarControls, switchMode]);
 
-  // Jump to edit mode automatically when a fresh line navigation arrives, and reset edit state on file change.
   useEffect(() => {
     if (codeDirtyRef.current.path !== filePath) {
       codeDirtyRef.current = { ...codeDirtyRef.current, path: filePath, dirty: false, saving: false, pendingPreview: false };
@@ -663,11 +644,6 @@ export function BetterDocViewer(props) {
     }
   }, [line, filePath]);
 
-  useEffect(() => {
-    setTocOpen(readPluginToggle(betterSidebar, 'defaultShowToc', false));
-  }, [filePath, betterSidebar]);
-
-  // Wire preview-mode toolbar controls into Better Sidebar's merged EditorHost header.
   useEffect(() => {
     if (isEdit) return undefined;
     onToolbarState?.({
@@ -687,6 +663,73 @@ export function BetterDocViewer(props) {
       if (!codeDirtyRef.current.active) onToolbarControls?.(null);
     };
   }, [isEdit, canEdit, largeFile, onToolbarState, onToolbarControls, switchMode]);
+
+  return { CodeViewer, isEdit, switchMode, onEditToolbarState, onEditToolbarControls };
+}
+
+export function BetterHtmlViewer(props) {
+  const { ctx, scope, path: filePath, content = '', toolbar, t: rawT } = props;
+  const betterSidebar = props.betterSidebar ?? ctx?.get?.('betterSidebar') ?? ctx?.betterSidebar;
+  const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
+  const { CodeViewer, isEdit, switchMode, onEditToolbarState, onEditToolbarControls } = useViewerEditBridge(props, betterSidebar, VIEWER_HTML_ID);
+  const title = filePath?.split(/[\\/]/).pop() || 'HTML';
+
+  return (
+    <>
+      <style>{css}</style>
+      {toolbar !== 'host' && (
+        <div className="dbv-self-toolbar">
+          <strong>{title}</strong>
+          <div className="dbp-seg">
+            <button type="button" className={!isEdit ? 'is-active' : undefined} onClick={() => switchMode('preview')}>{t('modePreview')}</button>
+            <button type="button" className={isEdit ? 'is-active' : undefined} onClick={() => switchMode('edit')}>{t('modeEdit')}</button>
+          </div>
+        </div>
+      )}
+      {isEdit && (
+        <CodeViewer
+          {...props}
+          viewerId="code"
+          onToolbarState={onEditToolbarState}
+          onToolbarControls={onEditToolbarControls}
+        />
+      )}
+      <HtmlPreviewSurface
+        content={content}
+        filePath={filePath}
+        scope={scope}
+        betterSidebar={betterSidebar}
+        hidden={isEdit}
+        t={t}
+      />
+    </>
+  );
+}
+
+export function BetterDocViewer(props) {
+  const {
+    ctx,
+    scope,
+    path: filePath,
+    content = '',
+    toolbar,
+    visible = true,
+    t: rawT,
+  } = props;
+
+  const betterSidebar = props.betterSidebar ?? ctx?.get?.('betterSidebar') ?? ctx?.betterSidebar;
+  const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
+  const { CodeViewer, isEdit, switchMode, onEditToolbarState, onEditToolbarControls } = useViewerEditBridge(props, betterSidebar, VIEWER_ID);
+
+  const [companions, setCompanions] = useState([]);
+  const [tocOpen, setTocOpen] = useState(() => readPluginToggle(betterSidebar, 'defaultShowToc', false));
+
+  const previewRef = useRef(null);
+  const articleRef = useRef(null);
+
+  useEffect(() => {
+    setTocOpen(readPluginToggle(betterSidebar, 'defaultShowToc', false));
+  }, [filePath, betterSidebar]);
 
   const docInfo = useMemo(() => classifyDocument(filePath, content), [filePath, content]);
 
@@ -1022,5 +1065,15 @@ export function apply(ctx) {
       },
       component: viewerProps => <BetterDocViewer betterSidebar={betterSidebar} t={t} {...viewerProps} />,
     }), 'dsh-better-view: markdown & workflow viewer');
+
+    scope.effect(() => betterSidebar.registerFileViewer({
+      id: VIEWER_HTML_ID,
+      title: () => t('htmlViewerTitle'),
+      icon: size => betterSidebar.fileIcon?.('index.html', size),
+      exts: ['html', 'htm'],
+      priority: 20,
+      fetchStrategy: 'fsRead',
+      component: viewerProps => <BetterHtmlViewer betterSidebar={betterSidebar} t={t} {...viewerProps} />,
+    }), 'dsh-better-view: interactive html & workflow viewer');
   });
 }

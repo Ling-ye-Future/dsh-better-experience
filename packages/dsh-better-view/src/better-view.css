@@ -615,3 +615,55 @@
 .dbv-image { max-inline-size: 100%; block-size: auto; border-radius: 6px; margin-block: 4px; }
 .dbp-image-alt { color: var(--dsw-alias-label-secondary); font-style: italic; }
 .dbp-visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Sandboxed HTML / Workflow Artifact Viewer */
+.dbv-html-preview {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.dbv-html-stage {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  min-inline-size: 0;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  overflow: auto;
+}
+.dbv-html-frame-wrap {
+  position: relative;
+}
+.dbv-html-frame {
+  display: block;
+  border: 0;
+  background: transparent;
+}
+.dbv-html-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  box-sizing: border-box;
+  background: rgba(12, 14, 18, 0.8);
+  backdrop-filter: blur(2px);
+}
+.dbv-html-modal-card {
+  display: flex;
+  flex-direction: column;
+  inline-size: min(94vw, 1480px);
+  block-size: min(92dvh, 960px);
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, .3));
+  background: var(--dsw-alias-bg-base, #ffffff);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .35);
+}
+:where(body[data-ds-dark-theme]) .dbv-html-modal-card {
+  background: #0d1117;
+}
+.dbv-html-modal-stage {
+  padding: 12px 16px;
+}
