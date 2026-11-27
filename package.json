@@ -1,0 +1,42 @@
+{
+  "name": "dsh-better-experience-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Monorepo for DSH Better Experience suite and its standalone plugins (@local/dsh-grill-me, @local/dsh-better-view, @local/dsh-better-experience).",
+  "type": "module",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build:grill-me": "npm --workspace @local/dsh-grill-me run build",
+    "build:better-view": "npm --workspace @local/dsh-better-view run build",
+    "stage:vendors": "node scripts/stage-vendors.mjs",
+    "build:suite": "npm --workspace @local/dsh-better-experience run build",
+    "pack:all": "node scripts/pack-all.mjs",
+    "build": "npm run build:grill-me && npm run build:better-view && npm run stage:vendors && npm run build:suite && npm run pack:all",
+    "test:unit": "node --test packages/*/test/*.test.mjs",
+    "test": "npm run build && npm run test:unit"
+  },
+  "overrides": {
+    "katex": "$katex"
+  },
+  "devDependencies": {
+    "@deepseek-ai/schemastery": "^3.19.0",
+    "esbuild": "0.25.12",
+    "katex": "0.18.2",
+    "lowlight": "^3.3.0",
+    "mermaid": "^11.16.1",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "react-markdown": "10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-math": "^6.0.0",
+    "yaml": "^2.7.0"
+  }
+}

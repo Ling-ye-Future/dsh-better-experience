@@ -1,0 +1,15 @@
+{
+  "ui": {
+    "comboLabel": "Plan+Grill",
+    "comboTitleOn": "联合协作已开启（Plan + Grill-Me）— 点击同时关闭",
+    "comboTitleOff": "一键同时启用 /plan 与 /grill-me 深度澄清规划",
+    "planLabel": "Plan",
+    "planTitleOn": "计划模式已开启 — 点击关闭 (/plan off)",
+    "planTitleOff": "点击启用计划模式 (/plan)",
+    "grillLabel": "Grill",
+    "grillTitleOn": "深度访谈澄清已开启 — 点击关闭 (/grill-me off)",
+    "grillTitleOff": "点击启用深度访谈澄清 (/grill-me)",
+    "pendingSuffix": "（待生效）",
+    "toggleFailed": "模式切换失败"
+  }
+}

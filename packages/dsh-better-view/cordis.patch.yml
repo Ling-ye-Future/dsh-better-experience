@@ -1,0 +1,4 @@
+- insert:
+    - id: better-view
+      name: '@local/dsh-better-view'
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'better-view'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-view' && e.options.disabled !== true); })()"

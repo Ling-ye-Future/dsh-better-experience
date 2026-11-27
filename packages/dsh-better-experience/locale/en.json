@@ -1,0 +1,15 @@
+{
+  "ui": {
+    "navLabel": "Better Experience",
+    "title": "DSH Better Experience Suite",
+    "subtitle": "Unified aggregate bundle of 10 DSH experience plugins with automatic double-mount guards and per-module toggles.",
+    "refresh": "Refresh",
+    "loading": "Loading module status…",
+    "stateBundled": "Active (Bundled)",
+    "stateStandalone": "Active (Standalone override)",
+    "stateDisabled": "Disabled",
+    "requiresSidebar": "Requires Better Sidebar",
+    "sourceNew": "New Module",
+    "sourceIncluded": "Included Module"
+  }
+}

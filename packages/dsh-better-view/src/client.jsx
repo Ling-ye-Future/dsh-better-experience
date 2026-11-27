@@ -1,0 +1,927 @@
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import Markdown, { defaultUrlTransform } from 'react-markdown';
+import rehypeHighlight from 'rehype-highlight';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import { common } from 'lowlight';
+import en from '../locale/en.json';
+import zh from '../locale/zh.json';
+import css from './better-view.css';
+import { classifyDocument, splitCarouselSlides } from './doc-classifier.js';
+import {
+  docAnnotationProps,
+  extractTocItems,
+  rehypeDocMathAnchors,
+  remarkDocAlerts,
+  remarkDocBadges,
+  remarkDocHeadingSlugs,
+} from './markdown-plugins.js';
+import { extractLanguageFromClassName, isCarouselLanguage, isMermaidLanguage } from './mermaid-blocks.js';
+import { resolveDocImageSrc, resolveDocLink } from './workspace-media.js';
+import { insertQuoteReferenceIntoComposer, insertTextIntoComposer } from './composer-bridge.js';
+import { DocAnnotationsBar } from './doc-annotations.jsx';
+
+export const VIEWER_ID = 'better-view:markdown';
+const LOCALE_NS = 'betterView';
+
+export const inject = ['betterSidebar', 'locale'];
+
+function docUrlTransform(url, key, node) {
+  if (key === 'href' && node?.tagName === 'a' && /^(?:file:\/\/|[a-zA-Z]:\/)/i.test(url)) {
+    return url;
+  }
+  if (key === 'src' && node?.tagName === 'img' && /^(?:file:\/\/|[a-zA-Z]:\/|data:image\/)/i.test(url)) {
+    return url;
+  }
+  return defaultUrlTransform(url);
+}
+
+function createChunkLoader(chunkPath, accepts) {
+  let pending;
+  return () => {
+    if (!pending) {
+      pending = Promise.resolve().then(() => {
+        if (typeof __dshLoadChunk !== 'function') throw new Error('Chunk loader unavailable: ' + chunkPath);
+        return __dshLoadChunk(chunkPath);
+      }).then((chunk) => {
+        if (!accepts(chunk)) throw new Error('Invalid preview chunk: ' + chunkPath);
+        return chunk;
+      }).catch((err) => {
+        pending = undefined;
+        throw err;
+      });
+    }
+    return pending;
+  };
+}
+
+let loadedMermaidModule;
+const loadMathChunk = createChunkLoader('./client.math.js', chunk =>
+  typeof chunk?.rehypeKatex === 'function' && typeof chunk.mathCss === 'string');
+const loadMermaidChunk = createChunkLoader('./client.mermaid.js', (chunk) => {
+  const valid = typeof chunk?.MermaidBlock === 'function' && typeof chunk.mermaidCss === 'string';
+  if (valid) loadedMermaidModule = chunk;
+  return valid;
+});
+
+function useLazyChunk(contentKey, visible, load) {
+  const [requestedKey, setRequestedKey] = useState();
+  const [resolved, setResolved] = useState();
+  const request = useCallback(() => setRequestedKey(contentKey), [contentKey]);
+  const needed = requestedKey === contentKey;
+
+  useEffect(() => {
+    if (!visible || !needed) return undefined;
+    let cancelled = false;
+    load().then(
+      loaded => { if (!cancelled) setResolved({ key: contentKey, chunk: loaded }); },
+      () => { if (!cancelled) setResolved({ key: contentKey, chunk: false }); },
+    );
+    return () => { cancelled = true; };
+  }, [visible, needed, load, contentKey]);
+
+  return [needed && resolved?.key === contentKey ? resolved.chunk : undefined, request];
+}
+
+function extractTextContent(node) {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractTextContent).join('');
+  if (node && typeof node === 'object' && node.props?.children !== undefined) {
+    return extractTextContent(node.props.children);
+  }
+  return '';
+}
+
+const DocRenderContext = createContext(null);
+
+function DocCodeBlock({ language, rawCode, children, labels, anchorProps }) {
+  const [wrapped, setWrapped] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef(0);
+
+  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
+
+  const onCopy = () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(rawCode).then(() => {
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1200);
+    }).catch(() => {});
+  };
+
+  return (
+    <div className={wrapped ? 'dbp-code-block is-wrapped' : 'dbp-code-block'} {...anchorProps}>
+      <div className="dbp-code-header">
+        <span className="dbp-code-lang">{language || labels.codeBlock}</span>
+        <div className="dbp-code-actions">
+          <button type="button" className="dbp-code-btn" aria-pressed={wrapped} onClick={() => setWrapped(v => !v)}>
+            {wrapped ? labels.unwrap : labels.wrap}
+          </button>
+          <button type="button" className="dbp-code-btn" onClick={onCopy}>
+            {copied ? labels.copied : labels.copy}
+          </button>
+        </div>
+      </div>
+      <pre tabIndex={0} aria-label={labels.code}>{children}</pre>
+    </div>
+  );
+}
+
+function DocMermaidBlock({ code, anchorProps }) {
+  const { mermaidLabels, mermaidChunk, requestMermaid, codeLabels } = useContext(DocRenderContext);
+  useEffect(requestMermaid, [requestMermaid]);
+
+  if (mermaidChunk) {
+    const LoadedMermaid = mermaidChunk.MermaidBlock;
+    return <LoadedMermaid code={code} labels={mermaidLabels} anchorProps={anchorProps} />;
+  }
+  const chunkError = mermaidChunk === false;
+  return (
+    <div className="dbp-mermaid-card" {...anchorProps}>
+      <div className="dbp-code-header">
+        <span className="dbp-code-lang">{mermaidLabels.mermaid}</span>
+      </div>
+      <div className={chunkError ? 'dbp-mermaid-error' : 'dbp-mermaid-loading'} role="status">
+        {chunkError ? mermaidLabels.mermaidError : mermaidLabels.mermaidLoading}
+      </div>
+      <pre tabIndex={0} aria-label={codeLabels.code}><code>{code}</code></pre>
+    </div>
+  );
+}
+
+function DocCarouselBlock({ rawSource, anchorProps }) {
+  const ctx = useContext(DocRenderContext);
+  const slides = useMemo(() => splitCarouselSlides(rawSource), [rawSource]);
+  const [index, setIndex] = useState(0);
+  const safeIndex = Math.min(index, Math.max(0, slides.length - 1));
+  const current = slides[safeIndex] ?? { title: '', markdown: '' };
+
+  if (!ctx.enableCarousel || slides.length === 0) {
+    return (
+      <DocCodeBlock language="carousel" rawCode={rawSource} labels={ctx.codeLabels} anchorProps={anchorProps}>
+        <code>{rawSource}</code>
+      </DocCodeBlock>
+    );
+  }
+
+  const prev = () => setIndex(i => (i - 1 + slides.length) % slides.length);
+  const next = () => setIndex(i => (i + 1) % slides.length);
+  const slideCounter = ctx.t('carouselSlide')
+    .replace('{current}', String(safeIndex + 1))
+    .replace('{total}', String(slides.length));
+
+  return (
+    <div
+      className="dbv-carousel"
+      role="region"
+      aria-roledescription="carousel"
+      aria-label={current.title || slideCounter}
+      onKeyDown={(e) => {
+        if (slides.length <= 1) return;
+        if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); }
+        if (e.key === 'ArrowRight') { e.preventDefault(); next(); }
+      }}
+      {...anchorProps}
+    >
+      <div className="dbv-carousel-nav">
+        <span>
+          <strong>{slideCounter}</strong>
+          {current.title ? ` · ${current.title}` : ''}
+        </span>
+        {slides.length > 1 && (
+          <div className="dbp-code-actions">
+            <div className="dbv-carousel-dots" role="tablist">
+              {slides.map((s, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  className="dbv-carousel-dot"
+                  data-active={String(idx === safeIndex)}
+                  aria-label={s.title || `${idx + 1}`}
+                  onClick={() => setIndex(idx)}
+                />
+              ))}
+            </div>
+            <button type="button" className="dbp-code-btn" onClick={prev}>{ctx.t('carouselPrev')}</button>
+            <button type="button" className="dbp-code-btn" onClick={next}>{ctx.t('carouselNext')}</button>
+          </div>
+        )}
+      </div>
+      <div className="dbv-carousel-body">
+        <Markdown
+          skipHtml
+          urlTransform={docUrlTransform}
+          remarkPlugins={ctx.slideRemarkPlugins}
+          rehypePlugins={ctx.rehypePlugins}
+          components={markdownComponents}
+        >
+          {current.markdown}
+        </Markdown>
+      </div>
+    </div>
+  );
+}
+
+function DocFileLink({ link, openFile, errorLabel, children }) {
+  const [failed, setFailed] = useState(false);
+  const title = link.line === undefined
+    ? link.path
+    : (link.lineEnd === undefined ? `${link.path}#L${link.line}` : `${link.path}#L${link.line}-L${link.lineEnd}`);
+
+  return (
+    <>
+      <button
+        type="button"
+        className="dbp-file-link"
+        title={title}
+        onClick={() => {
+          try { openFile(link); setFailed(false); }
+          catch { setFailed(true); }
+        }}
+      >
+        {children}
+      </button>
+      <span className="dbp-file-error" role="status">{failed ? errorLabel : ''}</span>
+    </>
+  );
+}
+
+function DocAnchor({ href, children, title, id: anchorId, ...props }) {
+  const { openFile, workspaceCwd, filePath, prefix, fileErrorLabel, scrollToFragment } = useContext(DocRenderContext);
+  const link = resolveDocLink(href, { cwd: workspaceCwd, filePath });
+  if (link?.kind === 'external') {
+    return <a href={link.href} title={title} target="_blank" rel="noopener noreferrer">{children}</a>;
+  }
+  if (link?.kind === 'fragment') {
+    return (
+      <a
+        href={link.href}
+        id={anchorId}
+        title={title}
+        aria-label={props['aria-label']}
+        onClick={(e) => {
+          if (e.button === 0 && !e.metaKey && !e.ctrlKey && scrollToFragment?.(link.href.slice(1))) {
+            e.preventDefault();
+          }
+        }}
+      >
+        {children}
+      </a>
+    );
+  }
+  if (link?.kind === 'file' && openFile) {
+    return <DocFileLink link={link} openFile={openFile} errorLabel={fileErrorLabel}>{children}</DocFileLink>;
+  }
+  if (anchorId && anchorId.startsWith(prefix)) {
+    return <a id={anchorId} href={href}>{children}</a>;
+  }
+  return <span>{children}</span>;
+}
+
+function DocImage({ src, alt, title }) {
+  const { filePath, scope, betterSidebar } = useContext(DocRenderContext);
+  const resolved = resolveDocImageSrc(src, { filePath, scope, betterSidebar });
+  if (!resolved) {
+    return alt ? <span className="dbp-image-alt">{alt}</span> : null;
+  }
+  return <img className="dbv-image" src={resolved} alt={alt ?? ''} title={title} loading="lazy" />;
+}
+
+function DocParagraph({ node, ...props }) {
+  const { anchorOffsets } = useContext(DocRenderContext);
+  return <p {...props} {...docAnnotationProps(node, 'paragraph', anchorOffsets)} />;
+}
+
+function DocListItem({ node, ...props }) {
+  const { anchorOffsets } = useContext(DocRenderContext);
+  return <li {...props} {...docAnnotationProps(node, 'list-item', anchorOffsets)} />;
+}
+
+function docHeading(Tag) {
+  return function HeadingNode({ node, id: headingId, ...props }) {
+    const { prefix, anchorOffsets } = useContext(DocRenderContext);
+    const footnotes = headingId === 'footnote-label';
+    return (
+      <Tag
+        {...props}
+        id={footnotes ? prefix + headingId : headingId}
+        {...(!footnotes ? docAnnotationProps(node, 'heading', anchorOffsets) : undefined)}
+      />
+    );
+  };
+}
+
+function DocMathSource(props) {
+  const { requestMath } = useContext(DocRenderContext);
+  useEffect(requestMath, [requestMath]);
+  return <code {...props} />;
+}
+
+function DocCode({ node, ...props }) {
+  const classes = node?.properties?.className;
+  if (Array.isArray(classes) && classes.some(c => c === 'math-inline' || c === 'math-display' || c === 'language-math')) {
+    return <DocMathSource {...props} />;
+  }
+  return <code {...props} />;
+}
+
+function firstCodeChild(children) {
+  const list = Array.isArray(children) ? children : [children];
+  return list.find(c => c && typeof c === 'object' && (c.type === 'code' || c.type === DocCode))
+    ?? list.find(c => c && typeof c === 'object' && typeof c.props?.className === 'string');
+}
+
+function DocPre({ node, children }) {
+  const { codeLabels, anchorOffsets } = useContext(DocRenderContext);
+  const codeEl = firstCodeChild(children);
+  const language = extractLanguageFromClassName(codeEl?.props?.className);
+  const rawCode = extractTextContent(codeEl?.props?.children ?? children).replace(/\n$/, '');
+
+  if (codeEl?.props?.className?.split(/\s+/).includes('language-math')) {
+    return <DocCodeBlock language={language} rawCode={rawCode} labels={codeLabels}>{children}</DocCodeBlock>;
+  }
+  if (isCarouselLanguage(language)) {
+    return <DocCarouselBlock rawSource={rawCode} anchorProps={docAnnotationProps(node, 'carousel', anchorOffsets)} />;
+  }
+  if (isMermaidLanguage(language)) {
+    return <DocMermaidBlock code={rawCode} anchorProps={docAnnotationProps(node, 'mermaid', anchorOffsets)} />;
+  }
+  return (
+    <DocCodeBlock language={language} rawCode={rawCode} labels={codeLabels} anchorProps={docAnnotationProps(node, 'code', anchorOffsets)}>
+      {children}
+    </DocCodeBlock>
+  );
+}
+
+function DocTable({ node, ...props }) {
+  const { tableLabel, anchorOffsets } = useContext(DocRenderContext);
+  return (
+    <div className="dbp-table" tabIndex={0} role="region" aria-label={tableLabel} {...docAnnotationProps(node, 'table', anchorOffsets)}>
+      <table {...props} />
+    </div>
+  );
+}
+
+function DocTh({ node, ...props }) {
+  const { anchorOffsets } = useContext(DocRenderContext);
+  return <th {...props} {...docAnnotationProps(node, 'cell', anchorOffsets)} />;
+}
+
+function DocTd({ node, ...props }) {
+  const { anchorOffsets } = useContext(DocRenderContext);
+  return <td {...props} {...docAnnotationProps(node, 'cell', anchorOffsets)} />;
+}
+
+const markdownComponents = {
+  p: DocParagraph,
+  li: DocListItem,
+  a: DocAnchor,
+  img: DocImage,
+  h1: docHeading('h1'),
+  h2: docHeading('h2'),
+  h3: docHeading('h3'),
+  h4: docHeading('h4'),
+  h5: docHeading('h5'),
+  h6: docHeading('h6'),
+  th: DocTh,
+  td: DocTd,
+  pre: DocPre,
+  code: DocCode,
+  table: DocTable,
+};
+
+function AgentDocMetaCard({ docInfo, companions, onInsertSlash, onInsertDocRef, t }) {
+  const [sentTag, setSentTag] = useState('');
+  const [showRawFm, setShowRawFm] = useState(false);
+
+  if (docInfo.kind === 'markdown' && docInfo.frontmatterEntries.length === 0) return null;
+
+  const flash = (label) => {
+    setSentTag(label);
+    setTimeout(() => setSentTag(''), 1400);
+  };
+
+  if (docInfo.kind === 'markdown') {
+    return (
+      <div className="dbv-meta-card" data-doc-kind="markdown">
+        <div className="dbv-meta-top">
+          <span className="dbv-kind-pill">{t('kindMarkdown')}</span>
+          <button type="button" className="dbv-meta-btn" onClick={() => setShowRawFm(v => !v)}>
+            {t('frontmatterToggle')} ({docInfo.frontmatterEntries.length})
+          </button>
+        </div>
+        {showRawFm && (
+          <table className="dbv-fm-table">
+            <tbody>
+              {docInfo.frontmatterEntries.map(([k, v]) => (
+                <tr key={k}>
+                  <td>{k}</td>
+                  <td>{Array.isArray(v) ? v.join(', ') : String(v)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    );
+  }
+
+  const kindLabel = docInfo.kind === 'workflow'
+    ? t('kindWorkflow')
+    : docInfo.kind === 'skill'
+      ? t('kindSkill')
+      : t('kindRule');
+
+  const triggerLabel = docInfo.kind === 'rule'
+    ? (docInfo.trigger === 'always_on'
+      ? t('triggerAlwaysOn')
+      : docInfo.trigger === 'glob'
+        ? t('triggerGlob')
+        : t('triggerModelDecision'))
+    : '';
+
+  return (
+    <div className="dbv-meta-card" data-doc-kind={docInfo.kind}>
+      <div className="dbv-meta-top">
+        <div className="dbv-meta-badges">
+          <span className="dbv-kind-pill">{kindLabel}</span>
+          {docInfo.slashCommand && <span className="dbv-slash-pill">{docInfo.slashCommand}</span>}
+          {docInfo.turboAll && <span className="dbv-turbo-badge">⚡ {t('turboAllBadge')}</span>}
+          {triggerLabel && <span className="dbv-trigger-pill">{triggerLabel}</span>}
+          {Array.isArray(docInfo.globs) && docInfo.globs.map(g => (
+            <span key={g} className="dbv-slash-pill">{g}</span>
+          ))}
+        </div>
+        <div className="dbv-meta-actions">
+          {docInfo.slashCommand && (
+            <button
+              type="button"
+              className="dbv-meta-btn"
+              onClick={() => { if (onInsertSlash(docInfo.slashCommand)) flash(t('insertedFeedback')); }}
+            >
+              {t('insertSlash').replace('{cmd}', docInfo.slashCommand)}
+            </button>
+          )}
+          <button
+            type="button"
+            className="dbv-meta-btn"
+            onClick={() => { if (onInsertDocRef()) flash(t('insertedFeedback')); }}
+          >
+            {sentTag || t('insertRef')}
+          </button>
+        </div>
+      </div>
+      {docInfo.description && <p className="dbv-meta-desc">{docInfo.description}</p>}
+      {Array.isArray(companions) && companions.length > 0 && (
+        <div className="dbv-meta-row">
+          <span>{t('companionsLabel')}:</span>
+          {companions.map(item => (
+            <span key={item.dir} className="dbv-companion-pill" title={item.files?.join(', ')}>
+              {item.dir}/ ({item.count})
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function readPluginToggle(betterSidebar, key, fallback) {
+  try {
+    const prefs = betterSidebar?.getSnapshot?.()?.prefs;
+    const val = prefs?.pluginSettings?.[VIEWER_ID]?.[key];
+    return typeof val === 'boolean' ? val : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function computeRelativeWorkspacePath(filePath, cwd) {
+  if (!filePath) return 'document.md';
+  const normFile = String(filePath).replaceAll('\\', '/');
+  if (!cwd) return normFile;
+  const normCwd = String(cwd).replaceAll('\\', '/').replace(/\/+$/, '');
+  if (normFile.toLowerCase().startsWith((normCwd + '/').toLowerCase())) {
+    return normFile.slice(normCwd.length + 1);
+  }
+  return normFile;
+}
+
+export function BetterDocViewer(props) {
+  const {
+    ctx,
+    scope,
+    path: filePath,
+    content = '',
+    line,
+    largeFile,
+    toolbar,
+    visible = true,
+    onToolbarState,
+    onToolbarControls,
+    onReload,
+    t: rawT,
+  } = props;
+
+  const betterSidebar = props.betterSidebar ?? ctx?.get?.('betterSidebar') ?? ctx?.betterSidebar;
+  const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
+
+  const [mode, setMode] = useState(() => (line !== undefined ? 'edit' : 'preview'));
+  const [companions, setCompanions] = useState([]);
+  const [tocOpen, setTocOpen] = useState(() => readPluginToggle(betterSidebar, 'defaultShowToc', false));
+
+  const previewRef = useRef(null);
+  const articleRef = useRef(null);
+  const codeDirtyRef = useRef(false);
+
+  // Jump to edit mode automatically when a fresh line navigation arrives.
+  useEffect(() => {
+    if (line !== undefined) setMode('edit');
+  }, [line, filePath]);
+
+  // Wire preview-mode toolbar controls into Better Sidebar's merged EditorHost header.
+  useEffect(() => {
+    if (mode !== 'preview') return undefined;
+    onToolbarState?.({
+      modes: true,
+      mode: 'preview',
+      dirty: false,
+      editable: !largeFile,
+      largeFile: Boolean(largeFile),
+      saveState: 'idle',
+    });
+    onToolbarControls?.({
+      setMode: next => setMode(next),
+      save: () => {},
+      search: () => setMode('edit'),
+    });
+    return () => {
+      onToolbarControls?.(null);
+    };
+  }, [mode, largeFile, onToolbarState, onToolbarControls]);
+
+  const docInfo = useMemo(() => classifyDocument(filePath, content), [filePath, content]);
+
+  // Fetch companion folder metadata for Skill / Workflow documents.
+  useEffect(() => {
+    if (mode !== 'preview' || !visible || (docInfo.kind !== 'skill' && docInfo.kind !== 'workflow')) {
+      setCompanions([]);
+      return undefined;
+    }
+    if (typeof fetch !== 'function') return undefined;
+    let cancelled = false;
+    const url = typeof betterSidebar?.hostRouteUrl === 'function'
+      ? betterSidebar.hostRouteUrl('better-view/api/doc-meta')
+      : '/better-view/api/doc-meta';
+    fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: scope?.sessionId, path: filePath, cwd: scope?.cwd }),
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.companions)) setCompanions(data.companions);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [mode, visible, docInfo.kind, filePath, scope?.sessionId, scope?.cwd, betterSidebar]);
+
+  // Delegate Edit mode directly to Better Sidebar's built-in CodeMirror `code` viewer!
+  if (mode === 'edit') {
+    const codeViewer = betterSidebar?.getFileViewers?.()?.find(v => v.id === 'code' && v.id !== VIEWER_ID);
+    if (codeViewer?.component) {
+      return codeViewer.component({
+        ...props,
+        viewerId: 'code',
+        onToolbarState: (state) => {
+          codeDirtyRef.current = Boolean(state?.dirty);
+          onToolbarState?.({ ...state, modes: true, mode: 'edit' });
+        },
+        onToolbarControls: (controls) => {
+          if (!controls) {
+            onToolbarControls?.(null);
+            return;
+          }
+          onToolbarControls?.({
+            ...controls,
+            setMode: (nextMode) => {
+              if (nextMode === 'preview') {
+                if (!codeDirtyRef.current) onReload?.();
+                setMode('preview');
+              } else {
+                setMode('edit');
+              }
+            },
+          });
+        },
+      });
+    }
+  }
+
+  const showAgentCards = readPluginToggle(betterSidebar, 'enableAgentDocCards', true);
+  const showAnnotations = readPluginToggle(betterSidebar, 'enableAnnotations', true);
+
+  const openFile = useMemo(() => {
+    if (!betterSidebar?.openFile || !scope?.sessionId) return undefined;
+    return ({ path: relPath, line: targetLine, lineEnd }) => {
+      if (betterSidebar.isTabEnabled?.('editor') === false) throw new Error('Editor disabled');
+      const opts = targetLine === undefined ? undefined : (lineEnd === undefined ? { line: targetLine } : { line: targetLine, lineEnd });
+      betterSidebar.openFile(scope, relPath, undefined, opts);
+    };
+  }, [betterSidebar, scope]);
+
+  const scrollToFragment = useCallback((targetId) => {
+    const preview = previewRef.current;
+    const article = articleRef.current;
+    if (!preview || !article || !targetId) return false;
+    const targetEl = article.ownerDocument?.getElementById?.(targetId);
+    if (!targetEl || !article.contains(targetEl)) return false;
+    const sticky = preview.querySelector('.dbp-annotations');
+    const visibleTop = sticky
+      ? Math.max(preview.getBoundingClientRect().top, sticky.getBoundingClientRect().bottom)
+      : preview.getBoundingClientRect().top;
+    preview.scrollTop += targetEl.getBoundingClientRect().top - visibleTop - 10;
+    return true;
+  }, []);
+
+  const relativePath = useMemo(() => computeRelativeWorkspacePath(filePath, scope?.cwd), [filePath, scope?.cwd]);
+
+  const prefix = 'dbv-' + useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-';
+  const tocItems = useMemo(() => extractTocItems(docInfo.body, prefix), [docInfo.body, prefix]);
+
+  return (
+    <section className="dbp-preview" ref={previewRef} tabIndex={0} aria-label={docInfo.title}>
+      <style>{css}</style>
+      {toolbar !== 'host' && (
+        <div className="dbv-self-toolbar">
+          <strong>{docInfo.title}</strong>
+          <div className="dbp-seg">
+            <button type="button" className="is-active" onClick={() => setMode('preview')}>{t('modePreview')}</button>
+            <button type="button" onClick={() => setMode('edit')}>{t('modeEdit')}</button>
+          </div>
+        </div>
+      )}
+      {showAnnotations && (
+        <DocAnnotationsBar
+          articleRef={articleRef}
+          previewRef={previewRef}
+          rawMarkdown={content}
+          relativePath={relativePath}
+          onQuoteAnchor={anchor => insertQuoteReferenceIntoComposer(ctx, scope?.sessionId, {
+            relativePath,
+            lineStart: anchor.lineStart,
+            lineEnd: anchor.lineEnd,
+            quote: anchor.quote,
+          })}
+          onInsertBatch={batchText => insertTextIntoComposer(ctx, scope?.sessionId, batchText)}
+          t={t}
+        />
+      )}
+      <div className="dbv-layout">
+        <div className="dbv-main">
+          {showAgentCards && (
+            <AgentDocMetaCard
+              docInfo={docInfo}
+              companions={companions}
+              onInsertSlash={cmd => insertTextIntoComposer(ctx, scope?.sessionId, `${cmd} `)}
+              onInsertDocRef={() => insertQuoteReferenceIntoComposer(ctx, scope?.sessionId, { relativePath })}
+              t={t}
+            />
+          )}
+          <RenderedDocument
+            prefix={prefix}
+            articleRef={articleRef}
+            docInfo={docInfo}
+            filePath={filePath}
+            scope={scope}
+            betterSidebar={betterSidebar}
+            visible={visible}
+            enableCarousel={true}
+            openFile={openFile}
+            scrollToFragment={scrollToFragment}
+            t={t}
+          />
+        </div>
+        {tocItems.length >= 2 && (
+          <aside className="dbv-toc" aria-label={t('tocTitle')}>
+            <button type="button" className="dbv-toc-toggle" onClick={() => setTocOpen(v => !v)}>
+              {t('tocTitle')} ({tocItems.length})
+            </button>
+            {tocOpen && (
+              <ul className="dbv-toc-list">
+                {tocItems.map(item => (
+                  <li key={item.id} style={{ paddingInlineStart: `${(item.depth - 1) * 10}px` }}>
+                    <button
+                      type="button"
+                      className="dbv-toc-link"
+                      title={item.text}
+                      onClick={() => scrollToFragment(item.id)}
+                    >
+                      {item.text}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+        )}
+      </div>
+    </section>
+  );
+}
+
+const RenderedDocument = memo(function RenderedDocument({
+  prefix,
+  articleRef,
+  docInfo,
+  filePath,
+  scope,
+  betterSidebar,
+  visible,
+  enableCarousel,
+  openFile,
+  scrollToFragment,
+  t,
+}) {
+  const [mathChunk, requestMath] = useLazyChunk(docInfo.body, visible, loadMathChunk);
+  const [mermaidChunk, requestMermaid] = useLazyChunk(docInfo.body, visible, loadMermaidChunk);
+
+  const codeLabels = useMemo(() => ({
+    code: t('code'),
+    codeBlock: t('codeBlock'),
+    copy: t('copy'),
+    copied: t('copied'),
+    wrap: t('wrap'),
+    unwrap: t('unwrap'),
+  }), [t]);
+
+  const mermaidLabels = useMemo(() => ({
+    code: t('code'),
+    copy: t('copy'),
+    copied: t('copied'),
+    mermaid: t('mermaid'),
+    mermaidLoading: t('mermaidLoading'),
+    mermaidDiagram: t('mermaidDiagram'),
+    mermaidSource: t('mermaidSource'),
+    mermaidZoom: t('mermaidZoom'),
+    mermaidZoomIn: t('mermaidZoomIn'),
+    mermaidZoomOut: t('mermaidZoomOut'),
+    mermaidZoomReset: t('mermaidZoomReset'),
+    mermaidClose: t('mermaidClose'),
+    mermaidZoomHint: t('mermaidZoomHint'),
+    mermaidError: t('mermaidError'),
+  }), [t]);
+
+  const anchorOffsets = useMemo(() => ({
+    lineOffset: docInfo.bodyLineOffset,
+    charOffset: docInfo.bodyCharOffset,
+  }), [docInfo.bodyLineOffset, docInfo.bodyCharOffset]);
+
+  const isWorkflow = docInfo.kind === 'workflow';
+  const turboLabels = useMemo(() => ({
+    all: t('turboAllBadge'),
+    step: t('turboStepBadge'),
+  }), [t]);
+
+  const remarkPlugins = useMemo(() => [
+    remarkGfm,
+    remarkMath,
+    [remarkDocHeadingSlugs, { prefix }],
+    remarkDocAlerts,
+    [remarkDocBadges, { isWorkflow, turboLabels }],
+  ], [prefix, isWorkflow, turboLabels]);
+
+  const slideRemarkPlugins = useMemo(() => [
+    remarkGfm,
+    remarkMath,
+    remarkDocAlerts,
+    [remarkDocBadges, { isWorkflow, turboLabels }],
+  ], [isWorkflow, turboLabels]);
+
+  const baseRehype = useMemo(() => [
+    [rehypeDocMathAnchors, anchorOffsets],
+    [rehypeHighlight, {
+      languages: common,
+      detect: false,
+      ignoreMissing: true,
+      plainText: ['mermaid', 'mermaidjs', 'mmd', 'math', 'carousel'],
+    }],
+  ], [anchorOffsets]);
+
+  const rehypePlugins = useMemo(() => (mathChunk
+    ? [[rehypeDocMathAnchors, anchorOffsets], [mathChunk.rehypeKatex, { strict: 'ignore', throwOnError: false }], baseRehype[1]]
+    : baseRehype), [mathChunk, anchorOffsets, baseRehype]);
+
+  const renderContext = useMemo(() => ({
+    openFile,
+    scrollToFragment,
+    workspaceCwd: scope?.cwd,
+    filePath,
+    scope,
+    betterSidebar,
+    prefix,
+    codeLabels,
+    mermaidLabels,
+    tableLabel: t('table'),
+    fileErrorLabel: t('fileUnavailable'),
+    anchorOffsets,
+    enableCarousel,
+    requestMath,
+    mermaidChunk,
+    requestMermaid,
+    slideRemarkPlugins,
+    rehypePlugins,
+    t,
+  }), [
+    openFile, scrollToFragment, scope, filePath, betterSidebar, prefix,
+    codeLabels, mermaidLabels, t, anchorOffsets, enableCarousel,
+    requestMath, mermaidChunk, requestMermaid, slideRemarkPlugins, rehypePlugins,
+  ]);
+
+  const rehypeOptions = useMemo(() => ({
+    clobberPrefix: prefix,
+    footnoteLabel: t('footnotes'),
+    footnoteLabelProperties: { className: ['dbp-visually-hidden'] },
+  }), [prefix, t]);
+
+  return (
+    <DocRenderContext.Provider value={renderContext}>
+      {mathChunk && <style>{mathChunk.mathCss}</style>}
+      {mermaidChunk && <style>{mermaidChunk.mermaidCss}</style>}
+      <article className="dbp-document" ref={articleRef}>
+        <Markdown
+          skipHtml
+          urlTransform={docUrlTransform}
+          remarkPlugins={remarkPlugins}
+          rehypePlugins={rehypePlugins}
+          remarkRehypeOptions={rehypeOptions}
+          components={markdownComponents}
+        >
+          {docInfo.body}
+        </Markdown>
+      </article>
+    </DocRenderContext.Provider>
+  );
+});
+
+export function isCompatibleBetterSidebar(betterSidebar) {
+  const version = betterSidebar?.version;
+  if (
+    typeof version !== 'string'
+    || typeof betterSidebar.registerFileViewer !== 'function'
+    || typeof betterSidebar.openFile !== 'function'
+  ) {
+    return false;
+  }
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  return !(major === 0 && (minor < 32 || (minor === 32 && patch < 1)));
+}
+
+export function apply(ctx) {
+  ctx.inject(['betterSidebar', 'locale'], (scope) => {
+    const { betterSidebar } = scope;
+    if (!isCompatibleBetterSidebar(betterSidebar)) return;
+
+    scope.effect(() => scope.locale.register(LOCALE_NS, { en: en.ui, zh: zh.ui }), 'dsh-better-view: dictionaries');
+    scope.effect(() => () => {
+      loadedMermaidModule?.disposeMermaidFrame?.();
+    }, 'dsh-better-view: mermaid sandbox cleanup');
+
+    const t = scope.locale.bind(LOCALE_NS);
+    scope.effect(() => betterSidebar.registerFileViewer({
+      id: VIEWER_ID,
+      title: () => t('viewerTitle'),
+      icon: size => betterSidebar.fileIcon?.('README.md', size),
+      exts: ['md', 'markdown', 'mdx'],
+      priority: 20,
+      fetchStrategy: 'fsRead',
+      settings: {
+        pluginToggles: [
+          {
+            key: 'enableAgentDocCards',
+            title: () => t('settingAgentCardsTitle'),
+            desc: () => t('settingAgentCardsDesc'),
+            defaultValue: true,
+          },
+          {
+            key: 'enableAnnotations',
+            title: () => t('settingAnnotationsTitle'),
+            desc: () => t('settingAnnotationsDesc'),
+            defaultValue: true,
+          },
+          {
+            key: 'defaultShowToc',
+            title: () => t('settingTocTitle'),
+            desc: () => t('settingTocDesc'),
+            defaultValue: false,
+          },
+        ],
+      },
+      component: viewerProps => <BetterDocViewer {...viewerProps} betterSidebar={betterSidebar} t={t} />,
+    }), 'dsh-better-view: markdown & workflow viewer');
+  });
+}

@@ -1,0 +1,15 @@
+{
+  "ui": {
+    "comboLabel": "Plan+Grill",
+    "comboTitleOn": "Plan + Grill-Me active — click to turn both off",
+    "comboTitleOff": "One-click enable both /plan and /grill-me",
+    "planLabel": "Plan",
+    "planTitleOn": "Plan mode active — click to turn off (/plan off)",
+    "planTitleOff": "Click to enable Plan mode (/plan)",
+    "grillLabel": "Grill",
+    "grillTitleOn": "Grill-Me interview mode active — click to turn off (/grill-me off)",
+    "grillTitleOff": "Click to enable Grill-Me interview mode (/grill-me)",
+    "pendingSuffix": " (pending)",
+    "toggleFailed": "Failed to switch mode"
+  }
+}

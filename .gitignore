@@ -1,0 +1,8 @@
+node_modules/
+dist/
+packages/*/lib/
+packages/*/node_modules/
+packages/*/vendor/
+packages/*/*.tgz
+*.log
+.tmp/

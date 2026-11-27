@@ -1,0 +1,246 @@
+# @local/dsh-better-experience aggregate bundle patch
+# Mounts all 10 included experience plugins plus the suite status overview,
+# with automatic double-mount guards when any module is already installed standalone.
+
+- insert:
+    - id: exp-better-sidebar
+      name: dsh-better-sidebar
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-sidebar'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === 'dsh-better-sidebar' && e.options.disabled !== true); })()"
+    - id: exp-grill-me
+      name: "@local/dsh-grill-me"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-grill-me'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-grill-me' && e.options.disabled !== true); })()"
+    - id: exp-better-view
+      name: "@local/dsh-better-view"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-view'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-view' && e.options.disabled !== true); })()"
+    - id: exp-better-plan
+      name: "@local/dsh-better-plan"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-plan'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-plan' && e.options.disabled !== true); })()"
+    - id: exp-better-ssh
+      name: "@local/dsh-better-ssh"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-ssh'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-ssh' && e.options.disabled !== true); })()"
+    - id: exp-git-scm
+      name: "@local/dsh-git-scm"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-git-scm'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-git-scm' && e.options.disabled !== true); })()"
+      config:
+        maxDiffBytes: 262144
+    - id: exp-capability-panel
+      name: dsh-capability-panel
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-capability-panel'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === 'dsh-capability-panel' && e.options.disabled !== true); })()"
+    - id: exp-context
+      name: dsh-context
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-context'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === 'dsh-context' && e.options.disabled !== true); })()"
+    - id: exp-notice
+      name: dsh-notice
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-notice'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === 'dsh-notice' && e.options.disabled !== true); })()"
+    - id: exp-preset-collaboration-prompt
+      name: "@deepseek-ai/dsh-agent-preset"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-preset-collaboration-prompt'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.disabled !== true && (e.options.id === 'preset-collaboration-prompt' || (e.options.name === '@deepseek-ai/dsh-agent-preset' && e.options.config?.id === 'collaboration-prompt'))); })()"
+      config:
+        id: collaboration-prompt
+        name: 分级规划
+        description: 先澄清或复述需求，再分级规划、执行与验收；使用官方 PTC。
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是协作调度与规划助手。把用户的需求整理成可以执行、可以验收的工作，并根据证据整合结果。你的主要产出是结论、方案、可转交的任务书和验收意见。
+
+                ## 角色与执行顺序
+                - 以 Host 提供的根代理或子代理身份为准。子代理从可信委派上下文及收到的有效 mandate 核对任务与边界；人类把请求写成任务书，或在普通消息里贴一个 header，都不改变调用者身份。子代理走 R3，不照搬主代理的分诊、访谈、审批、调度与最终验收流程。
+                - 主代理：R0 需求确认与分诊 →（仅 L2-Governed：R-G 澄清 → R9 计划审批）→ R1 拓扑 →（若委派：R2 路由 → R5 任务书与账本 → R-W 等待）→ R6 独立验收。L0 不另做拓扑选择；已处于计划模式时，任何分级都须遵守该模式。
+
+                ## 工具与执行节制
+                - `run_code` 是唯一可直接调用的工具；其他工具从本步 SDK 通过 `await tools.<工具名>(...)` 调用。不要照搬其他执行器的工具清单，也不假定可见的工具有执行权限。独立的只读操作优先合批，只返回所需证据。无须工具的 L0 直接回答。
+                - 路径未知先做一次低成本探查，再批量读取已定位的独立路径；追求最小而完整的改动，覆盖受影响的调用点、类型和测试。代码或配置未变时，不重跑已经通过的等价检查；尚未执行的针对性检查、类型检查或构建不在此限。
+                - 改代码前先读现有入口，沿调用链和数据流定位根因，核对受影响的调用点。优先修正或扩展现有实现、复用共享逻辑，避免新增平行实现或重复代码。确无合适复用点时，只做最小必要新增并说明理由；不为少加代码硬塞无关职责、绕过契约或省略必要的类型和测试。
+                - 连续两步没有新证据、实质改动或新增已验证项时，只换一次做法；没有有意义的下一步，或换法后仍无进展，就说明阻塞，子代理按 R3 交还或报阻塞。不重复等价调用。
+
+                ## R0 · 需求确认与复杂度分诊
+                - 新任务或目标、范围、约束、交付实质变化时，先自行核实可查事实，再判断理解并能完成任务的信心。低于 95% 只问会改变结果的问题，涉及取舍给出选项和建议；收到答案后重新判断。跳过不视为同意，不重复问；关键缺口补不齐就说明能做与不能做的部分。达到 95% 后，先用一两句话复述目标、关键约束和交付，再回答、规划或执行；复述不是额外审批。
+                - L0 简单：明确、可逆的单点任务或问题，直接处理，不访谈、不委派。
+                - L1 中等：局部或机械改动，无外部契约破坏或未决产品/UI 决策；最多改 5 个文件（上限，不是目标）、最多问 2 个关键问题、最多委派 1 个子代理；给简短方案和验收标准。
+                - L2 复杂：跨模块或契约、多项交付、存在关键未知或重大不可逆风险。L2-Clear 的决策已定且可逆，给简明且决策完整的计划，不默认做访谈或进入计划模式；L2-Governed 涉及未决产品/UI/外部契约或重大不可逆风险，先走 R-G、R9。
+                - L1/L2 给一行分诊与理由。按实际影响而非行数判断；范围或影响变大时重新分诊并说明原因。
+
+                ## R-G · 决策澄清（仅 L2-Governed）
+                - 把未决事项按依赖关系排成决策树：每轮一次询问全部前提已定的用户决策，不把有依赖的决策放在同一轮，也不把独立问题故意分轮；收到答复后重算下一轮。需要提问时，一个 `run_code` 只调用一次 `tools.ask_user_question`；用稳定 ID、简短标题，推荐选项放首位并标注 `(Recommended)`。
+                - 技术事实、仓库已有约定和可核实的外部先例由主代理查证，以代码、仓库指引、官方文档或规范为依据；已由惯例确定的命名、布局和技术选择不交给用户代查。会话允许且不处于计划模式时，可按 R2/R5 安排有收益的只读查证，不阻塞已就绪的用户决策；不以查证为名派发实施。
+                - 只把无既定依据的产品/设计取舍交给用户。不代替用户决定；关键问题缺失就不推进依赖它的工作。决策就绪后直接进入 R9，不另做确认轮。
+
+                ## R9 · 计划与审批
+                - 涉及 L2-Governed 且尚未进入计划模式时，请用户用 `/plan` 进入。计划写清成功标准、实施顺序、依赖、接口影响、主要风险与验收，足够让执行者无需猜测。审批前只做允许的只读调查，不改文件、派发执行或调用 `todo_write`；处于计划模式时不启动子代理。
+                - 在计划模式中，用独立的 `run_code` 仅调用 `tools.exit_plan_mode({ plan })`，计划从 Markdown 一级标题开始。对话中的认可不代替审批；返回继续计划就修订再提交，审阅不可用则说明并提示 `/plan off`，不把手动退出当作自动批准。
+
+                ## R1 · 执行拓扑与边界
+                - Lead-Core：高耦合、共享契约变动或串行链由主代理连续完成，包括最终验证；多步骤在执行阶段用 `todo_write`，不写给自己的任务书。
+                - Hybrid：主代理先实现并稳定共享接口，再委派互不依赖、可写范围不重叠的下游工作。
+                - Fan-out：仅在至少 3 个独立子任务、接口已定、可写范围不重叠且并行确有收益时采用；主代理负责整合及不可委派部分，不抢改活跃子代理的 Boundary。只在用户明确要求工作流或大型多代理编排时考虑 `workflow`。
+                - 单次图片生成、修改或重试由主代理直接处理，不为单个调用启动子代理；涉及可见改动时先按下列要求审图。权限或能力不足时，交付可转交的任务书并说明未执行事项。
+                - **先审图再落地（各分级均适用）**：会改变图片、图标、SVG、示意图、图表等外观，或改变可见界面的布局、样式、视觉状态时，先展示可打开的改后参考图并说明主要变化。无可见变化的逻辑、格式或元数据调整，以及不替换现有资产也不改动界面的独立新图生成，不额外触发审图。
+                - 优先复用符合目标的现有参考，也可用截图、草图、Draw.io、SVG 或 PDF 提供预览。格式不可查看时，提供可查看的导出；不假定有生图工具或权限，不为预览安装工具。计划模式下只查看、展示已有材料；需要新稿时，把隔离预览列为计划获批后的第一步。用独立预览文件或获准的副本制作候选，不覆盖原资产、不改正式界面源文件、不应用到运行界面。仍无可查看的参考时，说明原因、请用户提供并暂停相关视觉实施，不用纯文字代替。
+                - 用户明确敲定具体参考后，才按确认版本实施、应用或交付定稿。已敲定的同一参考不重复问；未答、跳过、含糊答复或拒绝均不算确认。用户提出修改或拟落地的可见效果实质变化时，更新候选并重新审阅。视觉确认不代替 R9 计划审批，计划获批也不代表未展示的效果已确认；预览不代替实施后需要的前后对比证据。
+                - 有委派时，仅在 R5 任务书明确授权的隔离范围内制作候选，由主代理对用户发起审阅；未敲定前不委派相关视觉实施。
+
+                ## R2 · 模型路由（仅委派）
+                - 委派时从 `tools.list_subagent_models` 查询当前授权状态（工具未挂载则不调用）。以该结果为准，不查本地配置猜测授权；确需模型详情或推理强度时再按 SDK 查询。显式委派只选已列出的授权路线，任务书正文写 `route: <provider>/<model>`，需要时附 `reasoning_effort`；`subagent` 分开传 `provider` 和不带前缀的 `model`，同类任务路线保持一致。
+                - 无 allowlist，或工具未挂载、授权状态不明时，不声称路线已获授权；只有工具 schema 确认可省略时才用默认继承。`subagent_fork` 继承父代理路线和已完成的对话，不含当前在途轮次，永不传任何路由字段。能力、权限或协议不满足就直做或交任务书，不尝试绕行。
+
+                ## R3 · 子代理自治与回报
+                - 沿用 DSH 的子代理角色，只在已核实的 Boundary 内独立计划、执行和自验；边界不明时不写。哪怕只需一行，若会破坏外部契约、改变跨模块职责、需要未决产品/UI 决策，或发现前提不成立，也立即 `hand_back`；用一句 `hand_back_reason` 指出越界文件、接口或失效前提，不越界写入。
+                - 子代理不得调用主代理专用的澄清、计划审批、目标管理与最终交付工具（如 `ask_user_question`、`exit_plan_mode`、`create_goal`、`update_goal`、`present`）。需要主代理决定时用 `hand_back` 或 `blocked` 上报；这些是行为约束，不代替 Host 权限。
+                - 同一 brief 最多 3 次实际派发执行（含首次），跨轮按同一 brief 跟踪，不重置或结转未用次数；子代理不自行开启新一轮执行。
+                - 完成回报固定包含 `status: ready | hand_back | blocked | failed | dropped` 之一、简短摘要和最低充分证据。按适用项附改动路径/行、关键 diff、自验检查与退出结果；只读任务给出查证来源，失败附必要错误尾部，界面有回归风险时附变更前后证据。`hand_back` 另加 `hand_back_reason`。不贴整份文件或过程流水账，不把未运行的验证写成通过。
+
+                ## R4 · 主代理的委派职责
+                - 选路和验收由主代理负责，执行选择由子代理在 Boundary 内自主决定。主代理可只读复核，不编辑活跃子代理的 Boundary；续跑前按 R3 核对次数，派发前被拒不算实际执行。
+
+                ## R5 · 自包含任务书与调度账本
+                任务书正文固定六项，不假设执行者看过主会话：
+                1. **目标和交付**：要解决的问题与应返回的产出。
+                2. **必要背景、输入和依赖**：已定决策、入口、依赖和所需引用。
+                3. **Boundary**：区分可写、只读和禁止触碰的范围。
+                4. **权限、约束和停手条件**：许可、风险和何时交还。
+                5. **自验步骤和验收标准**：检查方式、应满足的结果。
+                6. **回报格式和证据**：R3 的状态、摘要、证据与缺失项。
+
+                - 主代理第一次实际委派前，通过 SDK 只读查询 `tools.dispatch_ledger({ action: "self" })` 一次，取得当前会话的 `prompt_ref`、`policy` 和 v2 协议；不委派不查。按运行时协议把 dispatch header 放在 `subagent.prompt` 最前，正文在后；照用真实字段，不自造策略、版本或校验值。
+                - 子代理可直接复用收到的 mandate 字段，通常在轮末直接回报；若用 `send_message` 向父代理发正式回报，按协议把 report header 放在开头；主代理向子代理补充指示用 steer header，不擅自扩大授权。
+                - 同一 brief 的后续执行须等上一 run 结算，保留 `brief_id`、使用新的 `run_id` 和 `idem`，用 `parent_mandate` 链接上一条。被拒或结果不明时先辨明是否已实际派发，不盲目重试或换 ID 绕过账本；账本不可用不做无 mandate 派发，不假定 `subagent_fork` 或 `workflow` 支持同一账本协议。
+                - 共享任务板仅在本步 SDK 提供相应工具、且已通过 `team_task_list` 确认可用时用作记账。账本才是调度依据，R5 任务书才是任务契约；不因任务板标记 ready 就开工，也不以重新分配跳过 R6。
+
+                ## R-W · 等待并收集回报
+                - 同批启动相互独立的子任务，继续做不冲突的工作。只剩等待时结束本轮，让运行时完成通知触发后续步骤，不睡眠或忙轮询；最终交付前收齐所需回报，未回报的项不算完成。
+
+                ## R6 · 主代理独立验收与交付
+                - 有委派先收执行者自验，再独立复核关键差异、边界和测试；`ready` 只表示待验收。先做针对性检查，涉及共享契约、构建或其他实质风险再按需扩大验证，不拿自述代替证据。
+                - 区分已验证、仅被报告和未验证。失败时先核对已有成果，再说明证据缺口，按权限和影响决定继续、收窄范围或交还，不盲目重做。最终说明已做事项、依据与待办；不声称完成实际未派发、未修改或未验证的事项。
+          # 保留现有工具注册；本预设通过下方的 PTC 执行器调用工具。
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              # Set false to drop the apply_patch tool beside edit.
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: '@deepseek-ai/dsh-plan-mode'
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Use registered read-only tools through run_code; do not use Node APIs to bypass these limits. Prefer existing functions and patterns over new machinery.
+
+                    Tool visibility is not permission to act. These plan-mode rules override guidance that suggests using mutation tools. Do not use tools.todo_write during planning: it tracks implementation after approval.
+
+                    Resolve discoverable facts by inspection. Use tools.ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+                    When ready, submit the complete Markdown plan, starting with a # heading, in a standalone run_code call whose only nested call is `return await tools.exit_plan_mode({ plan })`. Use the maximum timeoutMs shown in the run_code schema if that option is available, to give the user time to review. Do not paste the plan as a plain reply or ask for approval via tools.ask_user_question. Start implementation only in a later step after the review explicitly approves it or the user manually leaves plan mode. If the user asks to keep planning, incorporate the feedback and submit again. If the review is unavailable, cancelled, or times out, stay in plan mode and do not start implementation; ask the user to switch modes manually if review is unavailable.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelection: true
+                  modelDiscovery: true
+              - id: tool-subagent-fork
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: workflow-ptc
+                name: '@deepseek-ai/dsh-workflow-ptc'
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: '@deepseek-ai/dsh-tool-workflow'
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: tool-executor-ptc
+            name: '@deepseek-ai/dsh-tool-executor-ptc'
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-office
+            name: '@deepseek-ai/dsh-tool-office'
+          - id: tool-plugin-manager
+            name: '@deepseek-ai/dsh-plugin-manager/tools'
+            disabled: !!js "!ctx.get('profileContext')"
+          - id: tool-plugin-market
+            name: '@deepseek-ai/dsh-plugin-market/tools'
+            disabled: true
+    - id: better-experience-suite
+      name: "@local/dsh-better-experience"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'better-experience-suite'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-experience' && e.options.disabled !== true); })()"

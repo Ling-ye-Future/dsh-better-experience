@@ -1,0 +1,15 @@
+{
+  "ui": {
+    "navLabel": "体验增强套件",
+    "title": "DSH Better Experience · 体验增强套件",
+    "subtitle": "统一聚合 10 款核心体验插件，内置防重挂载守卫，支持新环境一键开箱即用或在插件管理页逐项独立启停。",
+    "refresh": "刷新状态",
+    "loading": "正在读取模块状态…",
+    "stateBundled": "套件挂载生效",
+    "stateStandalone": "独立实例接管（自动防重让出）",
+    "stateDisabled": "未启用",
+    "requiresSidebar": "前置依赖：Better Sidebar",
+    "sourceNew": "新增模块",
+    "sourceIncluded": "纳管模块"
+  }
+}
