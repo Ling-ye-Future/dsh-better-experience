@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-grill-me",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Port Antigravity's /grill-me interview workflow to DSH with 1-click Plan + Grill-Me capsule controls in the session composer.",
   "type": "module",

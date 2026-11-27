@@ -1,0 +1,239 @@
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, realpath, readdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+const PREFS_HEADING = '## Learned Preferences';
+const INDEX_HEADING = '## Learned Rules Index';
+const FRONTMATTER_RE = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+async function resolveSafeWorkspaceRoot(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return null;
+  try {
+    return await realpath(cwd);
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSingleLineRule(raw) {
+  return String(raw ?? '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/^\s*[-*+]\s+/, '')
+    .trim()
+    .slice(0, 600);
+}
+
+function findMarkdownSectionRange(lines, headingTitle) {
+  const target = headingTitle.trim().toLowerCase();
+  let start = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].trim().toLowerCase() === target) {
+      start = i;
+      break;
+    }
+  }
+  if (start === -1) return null;
+  let end = lines.length;
+  for (let j = start + 1; j < lines.length; j += 1) {
+    if (/^#{1,2}\s+\S/.test(lines[j])) {
+      end = j;
+      break;
+    }
+  }
+  return { start, end };
+}
+
+export function extractLearnedPreferences(markdown) {
+  const lines = String(markdown ?? '').split(/\r?\n/);
+  const range = findMarkdownSectionRange(lines, PREFS_HEADING);
+  if (!range) return [];
+  const items = [];
+  for (let i = range.start + 1; i < range.end; i += 1) {
+    const match = /^\s*[-*]\s+(.+?)\s*$/.exec(lines[i]);
+    if (match) {
+      items.push({ index: items.length, lineIndex: i, text: match[1] });
+    }
+  }
+  return items;
+}
+
+function parseRuleSummary(fileName, content) {
+  const fmMatch = FRONTMATTER_RE.exec(content);
+  let name = fileName.replace(/\.(?:md|markdown)$/i, '');
+  let description = '';
+  if (fmMatch) {
+    for (const line of fmMatch[1].split(/\r?\n/)) {
+      const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(line.trim());
+      if (!kv) continue;
+      const val = kv[2].trim().replace(/^["']|["']$/g, '');
+      if (kv[1] === 'name' && val) name = val;
+      if (kv[1] === 'description' && val) description = val;
+    }
+  }
+  if (!description) {
+    const body = fmMatch ? content.slice(fmMatch[0].length) : content;
+    const h = /^#{1,3}\s+(.+)$/m.exec(body);
+    if (h) description = h[1].trim();
+  }
+  return {
+    fileName,
+    relPath: `.agents/rules/${fileName}`,
+    name,
+    description,
+  };
+}
+
+export async function readMemoryOverview(cwd) {
+  const root = await resolveSafeWorkspaceRoot(cwd);
+  if (!root) return { ok: false, error: 'invalid-workspace' };
+
+  const agentsPath = path.join(root, 'AGENTS.md');
+  const agentsExists = existsSync(agentsPath);
+  const agentsContent = agentsExists ? await readFile(agentsPath, 'utf8').catch(() => '') : '';
+  const preferences = extractLearnedPreferences(agentsContent).map(({ index, text }) => ({ index, text }));
+
+  const rulesDir = path.join(root, '.agents', 'rules');
+  const rules = [];
+  if (existsSync(rulesDir)) {
+    try {
+      const rulesReal = await realpath(rulesDir);
+      const rel = path.relative(root, rulesReal);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        const entries = await readdir(rulesReal, { withFileTypes: true });
+        for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+          if (!entry.isFile() || !/\.(?:md|markdown)$/i.test(entry.name)) continue;
+          const raw = await readFile(path.join(rulesReal, entry.name), 'utf8').catch(() => '');
+          rules.push(parseRuleSummary(entry.name, raw));
+        }
+      }
+    } catch {
+      // Ignore unreadable rules directory.
+    }
+  }
+
+  return {
+    ok: true,
+    agentsExists,
+    preferences,
+    rules,
+  };
+}
+
+export async function addRememberedRule(cwd, rawText) {
+  const root = await resolveSafeWorkspaceRoot(cwd);
+  if (!root) return { ok: false, error: 'invalid-workspace' };
+  const rule = normalizeSingleLineRule(rawText);
+  if (!rule) return { ok: false, error: 'empty-rule' };
+
+  const agentsPath = path.join(root, 'AGENTS.md');
+  const existing = existsSync(agentsPath) ? await readFile(agentsPath, 'utf8') : '';
+  const currentPrefs = extractLearnedPreferences(existing);
+  if (currentPrefs.some(p => p.text.toLowerCase() === rule.toLowerCase())) {
+    const overview = await readMemoryOverview(root);
+    return { ok: true, duplicate: true, rule, ...overview };
+  }
+
+  let nextContent;
+  if (!existing.trim()) {
+    nextContent = `# Workspace Guidelines\n\n${PREFS_HEADING}\n\n- ${rule}\n`;
+  } else {
+    const lines = existing.replace(/\r\n/g, '\n').split('\n');
+    const range = findMarkdownSectionRange(lines, PREFS_HEADING);
+    if (!range) {
+      const trimmedEnd = existing.replace(/\s+$/, '');
+      nextContent = `${trimmedEnd}\n\n${PREFS_HEADING}\n\n- ${rule}\n`;
+    } else {
+      let insertAt = range.end;
+      while (insertAt > range.start + 1 && lines[insertAt - 1].trim() === '') {
+        insertAt -= 1;
+      }
+      lines.splice(insertAt, 0, `- ${rule}`);
+      nextContent = lines.join('\n').replace(/\s*$/, '\n');
+    }
+  }
+
+  await mkdir(path.dirname(agentsPath), { recursive: true });
+  await writeFile(agentsPath, nextContent, 'utf8');
+  const overview = await readMemoryOverview(root);
+  return { ok: true, duplicate: false, rule, ...overview };
+}
+
+export async function removeRememberedRule(cwd, index) {
+  const root = await resolveSafeWorkspaceRoot(cwd);
+  if (!root) return { ok: false, error: 'invalid-workspace' };
+  const agentsPath = path.join(root, 'AGENTS.md');
+  if (!existsSync(agentsPath)) return { ok: false, error: 'agents-not-found' };
+
+  const raw = await readFile(agentsPath, 'utf8');
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const prefs = extractLearnedPreferences(lines.join('\n'));
+  const target = prefs.find(item => item.index === Number(index));
+  if (!target) return { ok: false, error: 'rule-not-found' };
+
+  lines.splice(target.lineIndex, 1);
+  await writeFile(agentsPath, lines.join('\n').replace(/\s*$/, '\n'), 'utf8');
+  const overview = await readMemoryOverview(root);
+  return { ok: true, removed: target.text, ...overview };
+}
+
+export async function buildInitPrompt(cwd, extraHint = '') {
+  const root = await resolveSafeWorkspaceRoot(cwd);
+  const topEntries = root
+    ? (await readdir(root, { withFileTypes: true }).catch(() => []))
+      .filter(e => !e.name.startsWith('.') || e.name === '.agents' || e.name === '.github')
+      .slice(0, 40)
+      .map(e => (e.isDirectory() ? `${e.name}/` : e.name))
+    : [];
+
+  let manifestSummary = '';
+  if (root && existsSync(path.join(root, 'package.json'))) {
+    try {
+      const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+      manifestSummary = `package.json: name=${pkg.name || ''}, workspaces=${JSON.stringify(pkg.workspaces || [])}, scripts=${JSON.stringify(Object.keys(pkg.scripts || {}))}`;
+    } catch {
+      // Ignore malformed package.json.
+    }
+  }
+
+  const hintBlock = extraHint ? `\nUser focus: ${extraHint}\n` : '';
+  return `<init_agents_md_request>
+Initialize or refine the root \`AGENTS.md\` file for this workspace (inspired by Claude Code \`/init\`).
+
+## Discovered Workspace Signals
+- Top-level entries: ${topEntries.join(', ') || '(inspect workspace)'}
+${manifestSummary ? `- ${manifestSummary}\n` : ''}${hintBlock}
+## Instructions
+1. Inspect key build/test configs, architecture entry points, and any existing \`AGENTS.md\`, \`CLAUDE.md\`, or \`README.md\` files.
+2. Create or update root \`AGENTS.md\` concisely (keep under ~150 lines, high signal, zero filler):
+   - **Build, Lint & Test Commands** (including how to run a single test file).
+   - **Architecture & Module Boundaries** (key directories, data flow, runtime constraints).
+   - **Codebase Conventions & Pitfalls** (non-obvious patterns specific to this repo).
+3. If \`AGENTS.md\` already contains \`${PREFS_HEADING}\` or \`${INDEX_HEADING}\` sections, preserve all existing entries intact.
+</init_agents_md_request>`;
+}
+
+export function buildLearnPrompt(topic = '') {
+  const focusLine = topic
+    ? `Focus specifically on: **${topic}**.`
+    : 'Review the current conversation for non-obvious debugging root causes, user corrections, environment setups, or architectural pitfalls that were resolved.';
+
+  return `<learn_experience_request>
+Distill reusable project knowledge from this session into layered workspace rules (Antigravity \`/learn\` workflow).
+${focusLine}
+
+## Storage Convention
+1. Create or update a focused rule file at \`.agents/rules/<kebab-topic>.md\` with YAML frontmatter:
+   \`\`\`markdown
+   ---
+   name: <kebab-topic>
+   description: <concise one-line trigger/purpose>
+   trigger: always_on
+   ---
+   # <Title>
+   <Actionable, concise rules, root-cause invariants, and verification checks>
+   \`\`\`
+2. In the workspace root \`AGENTS.md\`, ensure a \`${INDEX_HEADING}\` section exists and add or update a one-line pointer:
+   \`- [<Title>](.agents/rules/<kebab-topic>.md): <concise summary>\`
+3. Keep rules concrete, repo-specific, and free of generic boilerplate. Briefly report the created/updated rule file link when done.
+</learn_experience_request>`;
+}

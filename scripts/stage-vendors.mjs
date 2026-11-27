@@ -43,6 +43,7 @@ const PACK_DIRECTORIES = [
   { pkgName: 'dsh-preset-collaboration-prompt', sourceDir: 'C:/workspace/tools/presets' },
   { pkgName: '@local/dsh-grill-me', sourceDir: path.join(repoRoot, 'packages', 'dsh-grill-me') },
   { pkgName: '@local/dsh-better-view', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-view') },
+  { pkgName: '@local/dsh-agent-toolkit', sourceDir: path.join(repoRoot, 'packages', 'dsh-agent-toolkit') },
 ];
 
 async function runNpmPackReadOnly(sourceDir, destinationDir) {
@@ -135,6 +136,11 @@ const outDoc = new YAML.Document([
         id: 'exp-grill-me',
         name: '@local/dsh-grill-me',
         disabled: guardForModule('@local/dsh-grill-me', 'exp-grill-me'),
+      },
+      {
+        id: 'exp-agent-toolkit',
+        name: '@local/dsh-agent-toolkit',
+        disabled: guardForModule('@local/dsh-agent-toolkit', 'exp-agent-toolkit'),
       },
       {
         id: 'exp-better-view',

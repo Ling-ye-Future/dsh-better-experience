@@ -282,5 +282,5 @@ test('built client bundle loads via __ModuleLoader__ and renders capsule buttons
     }),
   );
   assert.match(html, /data-both-active="true"/);
-  assert.match(html, /Plan\+Grill/);
+  assert.match(html, /P&amp;G/);
 });

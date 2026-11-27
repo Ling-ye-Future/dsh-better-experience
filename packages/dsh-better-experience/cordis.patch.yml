@@ -9,6 +9,9 @@
     - id: exp-grill-me
       name: "@local/dsh-grill-me"
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-grill-me'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-grill-me' && e.options.disabled !== true); })()"
+    - id: exp-agent-toolkit
+      name: "@local/dsh-agent-toolkit"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-agent-toolkit'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-agent-toolkit' && e.options.disabled !== true); })()"
     - id: exp-better-view
       name: "@local/dsh-better-view"
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-view'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-view' && e.options.disabled !== true); })()"

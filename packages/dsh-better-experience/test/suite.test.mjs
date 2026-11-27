@@ -31,8 +31,8 @@ test('aggregate cordis.patch.yml mounts all 10 modules + suite overview and back
   assert.equal(doc.errors.length, 0, `YAML parse errors: ${doc.errors.map(e => e.message).join('; ')}`);
 
   const insertItems = doc.contents.items[0].get('insert').items;
-  // 10 included plugins + 1 better-experience-suite status entry = 11 rows
-  assert.equal(insertItems.length, 11);
+  // 11 included plugins + 1 better-experience-suite status entry = 12 rows
+  assert.equal(insertItems.length, 12);
 
   // 1. Clean profile (no prior entries): every single row evaluates disabled === false!
   const activeRowsOnCleanProfile = [];
@@ -58,7 +58,7 @@ test('aggregate cordis.patch.yml mounts all 10 modules + suite overview and back
     });
   }
   const cleanStatus = inspectSuiteEntries(activeRowsOnCleanProfile);
-  assert.equal(cleanStatus.length, 10);
+  assert.equal(cleanStatus.length, 11);
   assert.equal(cleanStatus.every(m => m.state === 'bundled'), true);
 
   // 2. Existing desktop profile where all 8 original plugins are ALREADY mounted before the suite:
@@ -86,7 +86,7 @@ test('aggregate cordis.patch.yml mounts all 10 modules + suite overview and back
     const name = rowNode.get('name');
     const disabledNode = rowNode.get('disabled', true);
     const isDisabled = evalGuardExpression(disabledNode.value, combinedEntries);
-    if (id === 'exp-grill-me' || id === 'exp-better-view' || id === 'better-experience-suite') {
+    if (id === 'exp-grill-me' || id === 'exp-agent-toolkit' || id === 'exp-better-view' || id === 'better-experience-suite') {
       assert.equal(isDisabled, false, `New module ${id} must activate when not yet installed standalone`);
     } else {
       assert.equal(isDisabled, true, `Existing module ${id} must back off to avoid double-mounting`);
@@ -101,6 +101,7 @@ test('aggregate cordis.patch.yml mounts all 10 modules + suite overview and back
   const hybridStatus = inspectSuiteEntries(combinedEntries);
   const byPkg = Object.fromEntries(hybridStatus.map(m => [m.packageName, m.state]));
   assert.equal(byPkg['@local/dsh-grill-me'], 'bundled');
+  assert.equal(byPkg['@local/dsh-agent-toolkit'], 'bundled');
   assert.equal(byPkg['@local/dsh-better-view'], 'bundled');
   assert.equal(byPkg['dsh-better-sidebar'], 'standalone');
   assert.equal(byPkg['dsh-preset-collaboration-prompt'], 'standalone');
@@ -108,9 +109,11 @@ test('aggregate cordis.patch.yml mounts all 10 modules + suite overview and back
   // 3. Post-insert mutual-evaluation regression check (simulates typert-loader & client-modules
   // reading live `entry.disabled` getters AFTER all standalone + suite entries exist in ctx.loader.entries()):
   const grillPatch = YAML.parseDocument(await readFile(path.join(repoRoot, 'packages', 'dsh-grill-me', 'cordis.patch.yml'), 'utf8'));
+  const toolkitPatch = YAML.parseDocument(await readFile(path.join(repoRoot, 'packages', 'dsh-agent-toolkit', 'cordis.patch.yml'), 'utf8'));
   const viewPatch = YAML.parseDocument(await readFile(path.join(repoRoot, 'packages', 'dsh-better-view', 'cordis.patch.yml'), 'utf8'));
   const npmBetterSidebarExpr = "[...ctx.loader.entries()].some((e) => e.options.name === 'dsh-better-sidebar' && e.options.id !== 'better-sidebar' && !e.disabled)";
   const grillStandaloneExpr = grillPatch.contents.items[0].get('insert').items[0].get('disabled', true).value;
+  const toolkitStandaloneExpr = toolkitPatch.contents.items[0].get('insert').items[0].get('disabled', true).value;
   const viewStandaloneExpr = viewPatch.contents.items[0].get('insert').items[0].get('disabled', true).value;
 
   for (const order of ['standalone-first', 'suite-first']) {
@@ -135,6 +138,7 @@ test('aggregate cordis.patch.yml mounts all 10 modules + suite overview and back
     const standaloneRows = [
       makeLiveEntry('better-sidebar', 'dsh-better-sidebar', npmBetterSidebarExpr),
       makeLiveEntry('grill-me', '@local/dsh-grill-me', grillStandaloneExpr),
+      makeLiveEntry('agent-toolkit', '@local/dsh-agent-toolkit', toolkitStandaloneExpr),
       makeLiveEntry('better-view', '@local/dsh-better-view', viewStandaloneExpr),
     ];
     const suiteRows = insertItems.map((rowNode) => {
@@ -152,27 +156,28 @@ test('aggregate cordis.patch.yml mounts all 10 modules + suite overview and back
     for (const entry of liveEntries) {
       assert.equal(typeof entry.disabled, 'boolean', `Live disabled getter failed for ${entry.options.id} (${order})`);
     }
-    for (const pkgName of ['dsh-better-sidebar', '@local/dsh-grill-me', '@local/dsh-better-view']) {
+    for (const pkgName of ['dsh-better-sidebar', '@local/dsh-grill-me', '@local/dsh-agent-toolkit', '@local/dsh-better-view']) {
       const activeForPkg = liveEntries.filter(e => e.options.name === pkgName && !e.disabled);
       assert.equal(activeForPkg.length, 1, `Expected exactly 1 active entry for ${pkgName} in ${order}, got ${activeForPkg.length}`);
     }
   }
 });
 
-test('all 7 bundled local modules and 3 dist release tarballs exist and pass integrity checks', async () => {
+test('all 8 bundled local modules and 4 dist release tarballs exist and pass integrity checks', async () => {
   const suitePkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
   for (const mod of SUITE_MODULES) {
     assert.equal(typeof suitePkg.dependencies[mod.packageName], 'string', `Missing dependency ${mod.packageName}`);
   }
-  assert.equal(suitePkg.bundledDependencies.length, 7);
+  assert.equal(suitePkg.bundledDependencies.length, 8);
   for (const bundledName of suitePkg.bundledDependencies) {
     await access(path.join(pkgRoot, 'node_modules', ...bundledName.split('/'), 'package.json'));
   }
 
   const distTarballs = [
-    'dsh-grill-me-0.1.0.tgz',
+    'dsh-grill-me-0.1.1.tgz',
     'dsh-better-view-0.1.2.tgz',
-    'dsh-better-experience-0.1.2.tgz',
+    'dsh-agent-toolkit-0.1.0.tgz',
+    'dsh-better-experience-0.1.3.tgz',
   ];
   for (const tgz of distTarballs) {
     const full = path.join(repoRoot, 'dist', tgz);
@@ -180,10 +185,11 @@ test('all 7 bundled local modules and 3 dist release tarballs exist and pass int
     const { stdout } = await execFileAsync('tar', ['-tzf', full]);
     assert.match(stdout, /package\/package\.json/);
     assert.match(stdout, /package\/cordis\.patch\.yml/);
-    if (tgz === 'dsh-better-experience-0.1.2.tgz') {
+    if (tgz === 'dsh-better-experience-0.1.3.tgz') {
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-plan\/package\.json/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-ssh\/package\.json/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-grill-me\/package\.json/);
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-agent-toolkit\/package\.json/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-view\/package\.json/);
     }
   }
@@ -216,6 +222,7 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
     }),
   );
   assert.match(html, /@local\/dsh-grill-me/);
+  assert.match(html, /@local\/dsh-agent-toolkit/);
   assert.match(html, /@local\/dsh-better-view/);
   assert.match(html, /dsh-better-sidebar/);
   assert.match(html, /dsh-preset-collaboration-prompt/);

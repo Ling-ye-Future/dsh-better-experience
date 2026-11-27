@@ -1,0 +1,4 @@
+- insert:
+    - id: agent-toolkit
+      name: '@local/dsh-agent-toolkit'
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'agent-toolkit'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-agent-toolkit' && e.options.disabled !== true); })()"
