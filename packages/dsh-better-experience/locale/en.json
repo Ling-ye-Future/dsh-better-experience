@@ -24,12 +24,12 @@
     "hubSuperviseWarn": "Warn",
     "hubSuperviseCritical": "Alert",
     "hubSuperviseDesc": "Independent execution supervisor",
-    "hubDebateLabel": "Chat",
-    "hubDebateQuickTitle": "Open Group Chat panel (task assignment / presets)",
-    "hubDebateRunningTitle": "Group chat running — click to view live stream",
+    "hubDebateLabel": "Better Automation",
+    "hubDebateQuickTitle": "Better Automation",
+    "hubDebateRunningTitle": "Better Automation",
     "hubMoreTitle": "Open session modes",
     "hubMenuHeading": "Session Modes",
-    "hubOpenDebateBtn": "Open Debate & Supervision",
+    "hubOpenDebateBtn": "Open Better Automation",
     "hubPendingSuffix": " (pending)",
     "hubToggleError": "Switch failed"
   }

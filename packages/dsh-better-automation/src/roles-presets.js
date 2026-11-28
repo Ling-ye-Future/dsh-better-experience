@@ -7,7 +7,7 @@
  * and reused across sessions without unexpected cross-provider quota usage.
  */
 
-export const PLUGIN_SOURCE_KIND = 'plugin:@local/dsh-better-debate';
+export const PLUGIN_SOURCE_KIND = 'plugin:@local/dsh-better-automation';
 
 export const BUILTIN_ROLES = [
   {

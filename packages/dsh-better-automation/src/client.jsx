@@ -4,7 +4,7 @@ import zh from '../locale/zh.json';
 import { BUILTIN_ROLES, DEBATE_TEMPLATES, DEFAULT_BOT_TASKS, DEFAULT_PATROL_TASKS } from './roles-presets.js';
 import css from './styles.css';
 
-const PLUGIN_ID = '@local/dsh-better-debate';
+const PLUGIN_ID = '@local/dsh-better-automation';
 const LOCALE_NS = 'agentsDebate';
 const SLOT_INPUT_RIGHT = 'conversation.input.right';
 export const WORKBENCH_TAB_ID = 'agents-debate:workbench';
@@ -170,24 +170,25 @@ function summarizeClientRecord(rec, prevItem = null) {
   };
 }
 
-function ShieldChatIcon({ size = 16 }) {
+function AlarmClockIcon({ size = 16 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="6" cy="6.5" r="2.5" />
-      <circle cx="18" cy="6.5" r="2.5" />
-      <path d="M8.5 6.5h7" />
-      <path d="M12 12.2 17.5 14.4v3.4c0 2.3-2.3 3.9-5.5 4.7-3.2-.8-5.5-2.4-5.5-4.7v-3.4L12 12.2Z" />
-      <path d="m9.8 16.8 1.5 1.5 3-3" />
+      <circle cx="12" cy="13" r="7.5" />
+      <path d="M4.2 6.2 7.2 3.5" />
+      <path d="M19.8 6.2 16.8 3.5" />
+      <path d="M12 9v4.2l2.8 1.8" />
+      <path d="M7.5 19.5 5.8 21.2" />
+      <path d="M16.5 19.5 18.2 21.2" />
     </svg>
   );
 }
 
-function ChatBubbleMiniIcon({ size = 12 }) {
+function AlarmClockMiniIcon({ size = 13 }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z" />
-      <path d="M8 9h8" />
-      <path d="M8 13h5" />
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8.8" r="5.1" />
+      <path d="M2.8 4.3 5 2.4M13.2 4.3 11 2.4" />
+      <path d="M8 6.1v2.8l1.9 1.2" />
     </svg>
   );
 }
@@ -305,12 +306,13 @@ export function SuperviseCapsuleControl(props) {
           type="button"
           className="dad-capsule-btn"
           data-chat-live={String(chatRunning)}
+          aria-label={t('tabTitle')}
           title={t(chatRunning ? 'quickChatRunningTitle' : 'quickChatIdleTitle')}
           onMouseDown={(e) => { if (e.button === 0) e.preventDefault(); }}
           onClick={() => openWorkbench(sessionId)}
         >
-          {chatRunning ? <span className="dad-dot" data-verdict="PASS" /> : <ChatBubbleMiniIcon size={12} />}
-          <span>{t('quickChatLabel')}</span>
+          {chatRunning && <span className="dad-dot" data-verdict="PASS" />}
+          <AlarmClockMiniIcon size={13} />
         </button>
       )}
       {enabledInConfig && (
@@ -2062,8 +2064,9 @@ export function DebateWorkbenchPanel({
   sessionId: propSessionId,
   betterSidebar,
   t: rawT,
-  defaultSubTab = 'debate',
+  defaultSubTab = 'orchestrate',
   defaultOrchMode = 'graph',
+  defaultCollabView = 'room',
 }) {
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
@@ -2071,6 +2074,7 @@ export function DebateWorkbenchPanel({
   useEffect(ensureStyles, []);
 
   const [subTab, setSubTab] = useState(defaultSubTab);
+  const [collabSubView, setCollabSubView] = useState(defaultCollabView);
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
 
@@ -2685,6 +2689,7 @@ export function DebateWorkbenchPanel({
   const openDebateFromOrch = useCallback((targetId) => {
     if (!targetId) return;
     setSubTab('debate');
+    setCollabSubView('room');
     setSetupOpen(false);
     setGroupDrawerOpen(false);
     setChatCollapsed(false);
@@ -2702,6 +2707,7 @@ export function DebateWorkbenchPanel({
     }
     setSetupOpen(true);
     setGroupDrawerOpen(false);
+    setCollabSubView('room');
     setSubTab('debate');
   }, []);
 
@@ -2837,6 +2843,7 @@ export function DebateWorkbenchPanel({
       }, betterSidebar);
       setActiveDebate(data.activeDebate);
       setSubTab('debate');
+      setCollabSubView('room');
       setSetupOpen(false);
       setChatCollapsed(false);
       setBanner({ error: false, text: '已携带最新 Git Diff、巡检记录与运行日志回群继续讨论。' });
@@ -2947,8 +2954,9 @@ export function DebateWorkbenchPanel({
     ? (superviseState.lastVerdict === 'IDLE' ? 'PASS' : superviseState.lastVerdict)
     : 'IDLE';
 
-  const showSetupView = subTab === 'debate' && (!activeDebate || setupOpen);
-  const showChatRoom = subTab === 'debate' && Boolean(activeDebate) && !setupOpen;
+  const isCollabRoom = subTab === 'debate' && collabSubView === 'room';
+  const showSetupView = isCollabRoom && (!activeDebate || setupOpen);
+  const showChatRoom = isCollabRoom && Boolean(activeDebate) && !setupOpen;
   const isPatrolChat = Boolean(activeDebate?.patrol);
   const isBotChat = activeDebate?.patrol?.trigger === 'turn_end';
 
@@ -2993,18 +3001,9 @@ export function DebateWorkbenchPanel({
 
   return (
     <div className="dad-panel" data-plugin={PLUGIN_ID}>
-      {/* Top Sub-Tab & Group Management Bar */}
+      {/* Top Sub-Tab & Collaboration Toolbar */}
       <div className="dad-topbar">
         <div className="dad-tabs" role="tablist">
-          <button
-            type="button"
-            className="dad-tab"
-            data-active={String(subTab === 'debate')}
-            onClick={() => setSubTab('debate')}
-          >
-            {isDebateRunning && <span className="dad-dot" data-verdict="PASS" />}
-            <span>{t('subTabDebate')}</span>
-          </button>
           <button
             type="button"
             className="dad-tab"
@@ -3017,19 +3016,19 @@ export function DebateWorkbenchPanel({
           <button
             type="button"
             className="dad-tab"
-            data-active={String(subTab === 'supervise')}
-            onClick={() => setSubTab('supervise')}
+            data-active={String(subTab === 'debate')}
+            onClick={() => {
+              if (subTab === 'debate' && collabSubView !== 'room') {
+                setCollabSubView('room');
+              } else {
+                setSubTab('debate');
+              }
+            }}
           >
-            {superviseState.active && <span className="dad-dot" data-verdict={activeVerdict} />}
-            <span>{t('subTabSupervise')}</span>
-          </button>
-          <button
-            type="button"
-            className="dad-tab"
-            data-active={String(subTab === 'bindings')}
-            onClick={() => setSubTab('bindings')}
-          >
-            {t('subTabBindings')}
+            {(isDebateRunning || superviseState.active) && (
+              <span className="dad-dot" data-verdict={isDebateRunning ? 'PASS' : activeVerdict} />
+            )}
+            <span>{t('subTabDebate')}</span>
           </button>
         </div>
 
@@ -3039,25 +3038,64 @@ export function DebateWorkbenchPanel({
               <button
                 type="button"
                 className="dad-btn"
-                data-active={String(groupDrawerOpen)}
-                onClick={() => setGroupDrawerOpen(v => !v)}
+                data-active={String(collabSubView === 'supervise')}
+                onClick={() => {
+                  setGroupDrawerOpen(false);
+                  setCollabSubView(v => (v === 'supervise' ? 'room' : 'supervise'));
+                }}
+              >
+                {superviseState.active && <span className="dad-dot" data-verdict={activeVerdict} />}
+                <span>{t('subTabSupervise')}</span>
+              </button>
+              <button
+                type="button"
+                className="dad-btn"
+                data-active={String(collabSubView === 'bindings')}
+                onClick={() => {
+                  setGroupDrawerOpen(false);
+                  setCollabSubView(v => (v === 'bindings' ? 'room' : 'bindings'));
+                }}
+              >
+                {t('subTabBindings')}
+              </button>
+              <button
+                type="button"
+                className="dad-btn"
+                data-active={String(groupDrawerOpen && collabSubView === 'room')}
+                onClick={() => {
+                  if (collabSubView !== 'room') {
+                    setCollabSubView('room');
+                    setGroupDrawerOpen(true);
+                  } else {
+                    setGroupDrawerOpen(v => !v);
+                  }
+                }}
               >
                 {t('groupManageBtn').replace('{count}', String(recentDebates.length))}
               </button>
-              {activeDebate && (
+              {(activeDebate || collabSubView !== 'room') && (
                 <button
                   type="button"
-                  className={`dad-btn ${setupOpen ? '' : 'dad-btn-primary'}`}
+                  className={`dad-btn ${(collabSubView === 'room' && setupOpen) ? '' : 'dad-btn-primary'}`}
                   onClick={() => {
-                    setSetupOpen(v => !v);
                     setGroupDrawerOpen(false);
+                    if (collabSubView !== 'room') {
+                      setCollabSubView('room');
+                      setSetupOpen(false);
+                    } else {
+                      setSetupOpen(v => !v);
+                    }
                   }}
                 >
-                  {setupOpen ? t('backToChatBtn') : t('newGroupBtn')}
+                  {collabSubView !== 'room'
+                    ? t('backToChatBtn')
+                    : setupOpen
+                      ? t('backToChatBtn')
+                      : t('newGroupBtn')}
                 </button>
               )}
             </>
-          ) : subTab === 'orchestrate' ? (
+          ) : (
             <>
               <button
                 type="button"
@@ -3075,21 +3113,12 @@ export function DebateWorkbenchPanel({
                 {t('newGroupBtn')}
               </button>
             </>
-          ) : (
-            <button
-              type="button"
-              className="dad-btn"
-              disabled={busy}
-              onClick={() => { void loadOverview(); }}
-            >
-              {t('refresh')}
-            </button>
           )}
         </div>
       </div>
 
-      {/* Collapsible Group Chat Management Drawer (Switch & Delete Groups) */}
-      {subTab === 'debate' && groupDrawerOpen && (
+      {/* Collapsible Group Session Management Drawer (Switch & Delete Sessions) */}
+      {isCollabRoom && groupDrawerOpen && (
         <div className="dad-drawer">
           <div className="dad-space-between">
             <span className="dad-label">
@@ -4091,7 +4120,10 @@ export function DebateWorkbenchPanel({
               activityMap={activityMap}
               onOpenDebate={openDebateFromOrch}
               onOpenQuickSetup={openQuickSetup}
-              onOpenSupervise={() => setSubTab('supervise')}
+              onOpenSupervise={() => {
+                setSubTab('debate');
+                setCollabSubView('supervise');
+              }}
               onPatchPatrol={handlePatchPatrol}
               onContinueDebate={handleContinueDebate}
               onDebateControl={handleDebateControl}
@@ -4100,8 +4132,8 @@ export function DebateWorkbenchPanel({
             />
           )}
 
-          {/* ==================== SUB-TAB 2: STREAMLINED EXECUTION SUPERVISOR ==================== */}
-          {subTab === 'supervise' && (
+          {/* ==================== COLLABORATION SUB-VIEW: EXECUTION SUPERVISOR ==================== */}
+          {subTab === 'debate' && collabSubView === 'supervise' && (
             <>
               <div className="dad-card">
                 <div className="dad-space-between">
@@ -4289,8 +4321,8 @@ export function DebateWorkbenchPanel({
             </>
           )}
 
-          {/* ==================== SUB-TAB 3: ROLE-MODEL BINDINGS ==================== */}
-          {subTab === 'bindings' && (
+          {/* ==================== COLLABORATION SUB-VIEW: ROLE PRESETS & BINDINGS ==================== */}
+          {subTab === 'debate' && collabSubView === 'bindings' && (
             <>
               <div className="dad-card">
                 <div className="dad-meta">
@@ -4464,7 +4496,7 @@ export function apply(ctx) {
       description: () => t('tabDesc'),
       single: true,
       order: 62,
-      icon: size => <ShieldChatIcon size={size} />,
+      icon: size => <AlarmClockIcon size={size} />,
       component: (tabProps) => (
         <DebateWorkbenchPanel
           scope={tabProps?.scope}

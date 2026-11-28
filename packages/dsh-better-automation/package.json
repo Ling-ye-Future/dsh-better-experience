@@ -1,8 +1,8 @@
 {
-  "name": "@local/dsh-better-debate",
-  "version": "0.2.6",
+  "name": "@local/dsh-better-automation",
+  "version": "0.2.7",
   "private": true,
-  "description": "Anti-misleading multi-agent deliberation and independent execution supervisor for DeepSeek Harness.",
+  "description": "Better Automation: interactive Workflow orchestration canvas, Auto-Advance Bot / Patrol, multi-agent collaboration, and execution supervisor for DeepSeek Harness.",
   "type": "module",
   "license": "MIT",
   "engines": {

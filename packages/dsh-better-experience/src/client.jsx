@@ -91,22 +91,12 @@ function ShieldMiniIcon() {
   );
 }
 
-function ChatMiniIcon() {
+function AlarmClockMiniIcon() {
   return (
     <svg className="dbe-hub-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M2.6 3.4h7.8c.7 0 1.3.6 1.3 1.3v4.2c0 .7-.6 1.3-1.3 1.3H6.1l-2.5 1.9v-1.9H2.6c-.7 0-1.3-.6-1.3-1.3V4.7c0-.7.6-1.3 1.3-1.3Z"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M11.8 6h1.6c.7 0 1.3.6 1.3 1.3v3.6c0 .7-.6 1.3-1.3 1.3h-.7v1.5l-1.9-1.5H9.1"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <circle cx="8" cy="8.8" r="5.1" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M2.8 4.3 5 2.4M13.2 4.3 11 2.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      <path d="M8 6.1v2.8l1.9 1.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -203,7 +193,7 @@ export function SuiteComposerHub(props) {
             ...prev,
             grill: isModActive('@local/dsh-better-grill'),
             boost: isModActive('@local/dsh-better-toolkit'),
-            supervise: isModActive('@local/dsh-better-debate'),
+            supervise: isModActive('@local/dsh-better-automation') || isModActive('@local/dsh-better-debate'),
           }));
         }
       } catch {
@@ -499,6 +489,7 @@ export function SuiteComposerHub(props) {
             type="button"
             className="dbe-hub-btn dbe-hub-debate"
             data-active={String(debateRunning)}
+            aria-label={t('hubDebateQuickTitle')}
             title={debateRunning ? t('hubDebateRunningTitle') : t('hubDebateQuickTitle')}
             disabled={Boolean(locked)}
             onMouseDown={keepFocus}
@@ -509,8 +500,8 @@ export function SuiteComposerHub(props) {
               }
             }}
           >
-            {debateRunning ? <span className="dbe-hub-dot" aria-hidden="true" /> : <ChatMiniIcon />}
-            <span>{t('hubDebateLabel')}</span>
+            {debateRunning && <span className="dbe-hub-dot" aria-hidden="true" />}
+            <AlarmClockMiniIcon />
           </button>
         )}
 

@@ -36,7 +36,7 @@ const PACK_DIRECTORIES = [
   { pkgName: '@local/dsh-better-grill', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-grill') },
   { pkgName: '@local/dsh-better-view', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-view') },
   { pkgName: '@local/dsh-better-toolkit', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-toolkit') },
-  { pkgName: '@local/dsh-better-debate', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-debate') },
+  { pkgName: '@local/dsh-better-automation', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-automation') },
 ];
 
 async function runNpmPackReadOnly(sourceDir, destinationDir) {
@@ -136,9 +136,9 @@ const outDoc = new YAML.Document([
         disabled: guardForModule('@local/dsh-better-toolkit', 'exp-better-toolkit', ['@local/dsh-agent-toolkit']),
       },
       {
-        id: 'exp-better-debate',
-        name: '@local/dsh-better-debate',
-        disabled: guardForModule('@local/dsh-better-debate', 'exp-better-debate', ['@local/dsh-agents-debate']),
+        id: 'exp-better-automation',
+        name: '@local/dsh-better-automation',
+        disabled: guardForModule('@local/dsh-better-automation', 'exp-better-automation', ['@local/dsh-better-debate', '@local/dsh-agents-debate']),
       },
       {
         id: 'exp-better-view',
@@ -194,7 +194,7 @@ const outDoc = new YAML.Document([
 ]);
 
 outDoc.commentBefore = [
-  ' @local/dsh-better-experience aggregate bundle patch (v0.2.6)',
+  ' @local/dsh-better-experience aggregate bundle patch (v0.2.7)',
   ' Mounts all 12 included experience modules plus the suite status overview & composer hub,',
   ' with automatic double-mount guards when any module (current or legacy ID) is already active standalone.',
 ].join('\n');

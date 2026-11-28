@@ -83,7 +83,7 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
   const newIds = new Set([
     'exp-better-grill',
     'exp-better-toolkit',
-    'exp-better-debate',
+    'exp-better-automation',
     'exp-better-view',
     'better-experience-suite',
   ]);
@@ -109,7 +109,7 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
   const byPkg = Object.fromEntries(hybridStatus.map(m => [m.packageName, m.state]));
   assert.equal(byPkg['@local/dsh-better-grill'], 'bundled');
   assert.equal(byPkg['@local/dsh-better-toolkit'], 'bundled');
-  assert.equal(byPkg['@local/dsh-better-debate'], 'bundled');
+  assert.equal(byPkg['@local/dsh-better-automation'], 'bundled');
   assert.equal(byPkg['@local/dsh-better-view'], 'bundled');
   assert.equal(byPkg['@local/dsh-better-git'], 'standalone');
   assert.equal(byPkg['@local/dsh-better-notice'], 'standalone');
@@ -119,7 +119,7 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
   const standaloneSpecs = [
     'dsh-better-grill',
     'dsh-better-toolkit',
-    'dsh-better-debate',
+    'dsh-better-automation',
     'dsh-better-view',
     'dsh-better-plan',
     'dsh-better-ssh',
@@ -176,7 +176,7 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
     for (const pkgName of [
       '@local/dsh-better-grill',
       '@local/dsh-better-toolkit',
-      '@local/dsh-better-debate',
+      '@local/dsh-better-automation',
       '@local/dsh-better-view',
       '@local/dsh-better-plan',
       '@local/dsh-better-ssh',
@@ -222,8 +222,8 @@ test('zero external machine paths remain, and all 9 bundled modules + 10 dist ta
     'dsh-better-notice-0.1.0.tgz',
     'dsh-better-presets-1.0.0.tgz',
     'dsh-better-toolkit-0.2.0.tgz',
-    'dsh-better-debate-0.2.6.tgz',
-    'dsh-better-experience-0.2.6.tgz',
+    'dsh-better-automation-0.2.7.tgz',
+    'dsh-better-experience-0.2.7.tgz',
   ];
   for (const tgz of distTarballs) {
     const full = path.join(repoRoot, 'dist', tgz);
@@ -231,7 +231,7 @@ test('zero external machine paths remain, and all 9 bundled modules + 10 dist ta
     const { stdout } = await execFileAsync('tar', ['-tzf', full]);
     assert.match(stdout, /package\/package\.json/);
     assert.match(stdout, /package\/cordis\.patch\.yml/);
-    if (tgz === 'dsh-better-experience-0.2.6.tgz') {
+    if (tgz === 'dsh-better-experience-0.2.7.tgz') {
       for (const sub of [
         'dsh-better-grill',
         'dsh-better-view',
@@ -241,7 +241,7 @@ test('zero external machine paths remain, and all 9 bundled modules + 10 dist ta
         'dsh-better-notice',
         'dsh-better-presets',
         'dsh-better-toolkit',
-        'dsh-better-debate',
+        'dsh-better-automation',
       ]) {
         assert.match(stdout, new RegExp(`package/node_modules/@local/${sub}/package\\.json`));
       }
@@ -278,7 +278,7 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
   assert.match(html, /12\/12/);
   assert.match(html, /@local\/dsh-better-grill/);
   assert.match(html, /@local\/dsh-better-toolkit/);
-  assert.match(html, /@local\/dsh-better-debate/);
+  assert.match(html, /@local\/dsh-better-automation/);
   assert.match(html, /@local\/dsh-better-git/);
   assert.match(html, /@local\/dsh-better-notice/);
   assert.match(html, /@local\/dsh-better-presets/);
@@ -344,13 +344,13 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
   );
   assert.match(activeHubHtml, /dbe-hub-boost/);
   assert.match(activeHubHtml, /dbe-hub-debate/);
-  assert.match(activeHubHtml, />群聊</);
+  assert.match(activeHubHtml, /title="更好的自动化"/);
   assert.match(activeHubHtml, /dbe-hub-supervise/);
   assert.match(activeHubHtml, /data-verdict="CRITICAL"/);
   assert.match(activeHubHtml, /dbe-hub-popover/);
   assert.match(activeHubHtml, />会话模式</);
   assert.match(activeHubHtml, /独立执行督导/);
-  assert.match(activeHubHtml, />打开群聊与督导</);
+  assert.match(activeHubHtml, />打开更好的自动化</);
   assert.doesNotMatch(activeHubHtml, /打开科研群聊/);
   assert.match(activeHubHtml, /\/boost/);
   assert.match(activeHubHtml, /<span class="dbe-hub-item-meta">CRITICAL<\/span>/);

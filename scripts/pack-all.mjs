@@ -19,8 +19,8 @@ const TARGETS = [
   { dir: path.join(repoRoot, 'packages', 'dsh-better-notice'), outName: 'dsh-better-notice-0.1.0.tgz' },
   { dir: path.join(repoRoot, 'packages', 'dsh-better-presets'), outName: 'dsh-better-presets-1.0.0.tgz' },
   { dir: path.join(repoRoot, 'packages', 'dsh-better-toolkit'), outName: 'dsh-better-toolkit-0.2.0.tgz' },
-  { dir: path.join(repoRoot, 'packages', 'dsh-better-debate'), outName: 'dsh-better-debate-0.2.6.tgz' },
-  { dir: path.join(repoRoot, 'packages', 'dsh-better-experience'), outName: 'dsh-better-experience-0.2.6.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-automation'), outName: 'dsh-better-automation-0.2.7.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-experience'), outName: 'dsh-better-experience-0.2.7.tgz' },
 ];
 
 async function packPackage(pkgDir, destDir, desiredName) {

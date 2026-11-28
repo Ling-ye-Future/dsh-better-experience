@@ -1,15 +1,15 @@
-# Better Debate
+# Better Automation · 更好的自动化
 
-在 DeepSeek Harness（DSH）会话中组织防误导多角色群组探讨、核验工作区代码与日志引用，并在执行阶段通过独立督导守护测试/评测保护路径、变更边界与验证台账，同时适配代码工程项目与科研实验工作流。
+在 DeepSeek Harness（DSH）会话中提供全链路交互式 Workflow 编排画布、自动推进 Bot 与定时巡检、防误导多智能体协作会话，以及独立执行督导与角色预设工作台。
 
 ## 安装
 
-包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。侧栏「群聊与督导」工作台依赖 `dsh-better-sidebar`；`/debate` 与 `/supervise` 斜杠命令可直接在会话中使用。若已安装 `dsh-better-experience`（`>=0.2.0`），无需重复安装本独立包。
+包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。侧栏「更好的自动化」工作台依赖 `dsh-better-sidebar`；`/debate` 与 `/supervise` 斜杠命令可直接在会话中使用。若已安装 `dsh-better-experience`（`>=0.2.0`），无需重复安装本独立包。
 
 已取得本地 `.tgz` 时，可在 PowerShell 中执行：
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-debate-0.2.6.tgz" -ErrorAction Stop).Path
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-automation-0.2.7.tgz" -ErrorAction Stop).Path
 dsh plugin --profile desktop add "$archive"
 ```
 

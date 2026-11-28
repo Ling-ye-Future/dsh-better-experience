@@ -7,7 +7,7 @@
 包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。安装时需要能从配置的 npm 源解析未内嵌的运行依赖（如 `dsh-better-sidebar`、`dsh-capability-panel`、`dsh-context` 及 Markdown/归档解析库）；其余 9 个 `@local/dsh-better-*` 模块均已完整内嵌在归档包内。
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-0.2.6.tgz" -ErrorAction Stop).Path
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-0.2.7.tgz" -ErrorAction Stop).Path
 dsh plugin --profile desktop add "$archive"
 ```
 
@@ -21,7 +21,7 @@ dsh plugin --profile desktop add "$archive"
 | 场景 | 模块 |
 | --- | --- |
 | 需求澄清与规划 | Better Grill（`/grill-me`）、Better Plan、Better Presets（分级规划协作预设） |
-| 群组探讨与执行督导 | Better Debate（`/debate` 多角色探讨、`/supervise` 独立执行督导） |
+| 自动化编排与协作督导 | Better Automation（全链路编排画布、自动推进/巡检、`/debate` 协作与 `/supervise` 督导） |
 | 侧栏与文档 | Better Sidebar、Better View |
 | 开发与远程工作区 | Better Toolkit（快照/审查/记忆/Boost）、Better Git、Better SSH |
 | 会话管理与通知 | Capability Panel、Context、Better Notice |

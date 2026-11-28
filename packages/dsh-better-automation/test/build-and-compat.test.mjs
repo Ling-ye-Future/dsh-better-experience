@@ -15,7 +15,7 @@ const requireFromRoot = createRequire(path.join(pkgRoot, 'package.json'));
 test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, and host commands/hooks work end-to-end', async () => {
   const pkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
 
-  assert.equal(pkg.name, '@local/dsh-better-debate');
+  assert.equal(pkg.name, '@local/dsh-better-automation');
   assert.match(pkg.engines.dsh, />=0\.2\.2-rc\.5/);
 
   // Desktop compatibility gate: zero @deepseek-ai/* or react in runtime `dependencies`!
@@ -41,7 +41,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       location: { href: 'http://127.0.0.1:4321/' },
       __ModuleLoader__: {
         load(spec) {
-          assert.equal(spec.id, '@local/dsh-better-debate');
+          assert.equal(spec.id, '@local/dsh-better-automation');
           loadedClientModule = spec.factory((modName) => requireFromRoot(modName));
         },
       },
@@ -88,14 +88,16 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
   assert.equal(registeredSlot?.meta?.name, 'conversation.input.right');
   assert.equal(registeredSidebarTab?.id, 'agents-debate:workbench');
 
-  // Verify standalone capsule renders normally and yields cleanly when Suite Composer Hub is active
+  // Verify standalone capsule renders alarm clock icon with "更好的自动化" tooltip and yields cleanly when Suite Composer Hub is active
   const standaloneHtml = renderToStaticMarkup(
     React.createElement(loadedClientModule.SuperviseCapsuleControl, {
       sessionId: 'sess-e2e',
+      openWorkbench: () => {},
       useProjection: () => ({ active: true }),
     }),
   );
   assert.match(standaloneHtml, /dad-capsule-btn/);
+  assert.match(standaloneHtml, /title="更好的自动化"/);
 
   sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__ = true;
   try {
@@ -219,36 +221,62 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(assembly.sections[0].text, /<active_execution_supervision>/);
     assert.match(assembly.sections[0].text, /重构路由模块/);
 
-    // Verify minimalist sidebar panel renders identity-free group chat UI + Orchestration tab with zero flashy hex colors
-    const panelHtml = renderToStaticMarkup(
+    // Verify default mount opens "编排" (Workflow Canvas) first, with top-level tabs ordered "编排 | 协作"
+    const defaultPanelHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
       }),
     );
-    assert.match(panelHtml, />群聊</);
-    assert.match(panelHtml, />编排</);
-    assert.match(panelHtml, /自由分工/);
-    assert.match(panelHtml, /定时巡检/);
-    assert.match(panelHtml, /群管理/);
-    assert.match(panelHtml, /自由交锋步数上限/);
-    assert.doesNotMatch(panelHtml, /科研群聊与督导/);
+    assert.match(defaultPanelHtml, />编排</);
+    assert.match(defaultPanelHtml, />协作</);
+    assert.ok(
+      defaultPanelHtml.indexOf('>编排<') < defaultPanelHtml.indexOf('>协作<'),
+      'Top bar must place 编排 before 协作',
+    );
+    assert.match(defaultPanelHtml, /dad-wf-shell/);
+    assert.match(defaultPanelHtml, /dad-wf-edges/);
+    assert.match(defaultPanelHtml, /dad-wf-edge-path/);
+    assert.match(defaultPanelHtml, /dad-wf-port/);
+    assert.match(defaultPanelHtml, /流图画布/);
+    assert.match(defaultPanelHtml, /紧凑列表/);
+    assert.match(defaultPanelHtml, /适应视口/);
+    assert.match(defaultPanelHtml, /主对话/);
+    assert.match(defaultPanelHtml, /独立执行督导/);
+    assert.match(defaultPanelHtml, /跨单元编排事件流/);
 
-    const orchGraphHtml = renderToStaticMarkup(
+    // Verify "协作" tab hosts session setup/chat + right-hand toolbar buttons for 督导, 角色预设, 群会话管理
+    const collabHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
-        defaultSubTab: 'orchestrate',
+        defaultSubTab: 'debate',
       }),
     );
-    assert.match(orchGraphHtml, /dad-wf-shell/);
-    assert.match(orchGraphHtml, /dad-wf-edges/);
-    assert.match(orchGraphHtml, /dad-wf-edge-path/);
-    assert.match(orchGraphHtml, /dad-wf-port/);
-    assert.match(orchGraphHtml, /流图画布/);
-    assert.match(orchGraphHtml, /紧凑列表/);
-    assert.match(orchGraphHtml, /适应视口/);
-    assert.match(orchGraphHtml, /主对话/);
-    assert.match(orchGraphHtml, /独立执行督导/);
-    assert.match(orchGraphHtml, /跨单元编排事件流/);
+    assert.match(collabHtml, />督导</);
+    assert.match(collabHtml, />角色预设</);
+    assert.match(collabHtml, /群会话管理/);
+    assert.match(collabHtml, /自由分工/);
+    assert.match(collabHtml, /定时巡检/);
+    assert.match(collabHtml, /自由交锋步数上限/);
+    assert.doesNotMatch(collabHtml, /科研群聊与督导/);
+
+    // Verify nested 督导 and 角色预设 sub-views inside 协作
+    const supSubHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'debate',
+        defaultCollabView: 'supervise',
+      }),
+    );
+    assert.match(supSubHtml, /督导巡检记录/);
+
+    const presetSubHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'debate',
+        defaultCollabView: 'bindings',
+      }),
+    );
+    assert.match(presetSubHtml, /新增自定义席位/);
 
     const orchListHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
@@ -259,9 +287,13 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     );
     assert.match(orchListHtml, /上游触发与自动推进/);
     assert.match(orchListHtml, /原生 Subagent 子会话/);
-    assert.match(orchListHtml, /分工群聊/);
+    assert.match(orchListHtml, /协作会话/);
 
+    assert.equal(registeredDicts?.zh?.tabTitle, '更好的自动化');
     assert.equal(registeredDicts?.zh?.subTabOrchestrate, '编排');
+    assert.equal(registeredDicts?.zh?.subTabDebate, '协作');
+    assert.equal(registeredDicts?.zh?.subTabBindings, '角色预设');
+    assert.equal(registeredDicts?.zh?.newGroupBtn, '+ 新建协作');
     assert.equal(registeredDicts?.zh?.handoffBtn, '发送结论给主对话');
     assert.equal(registeredDicts?.zh?.collapseChatBtn, '收起聊天 ▴');
     assert.equal(registeredDicts?.zh?.continueChatBtn, '继续讨论');
