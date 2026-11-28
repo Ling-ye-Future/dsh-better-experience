@@ -1,20 +1,20 @@
-# @local/dsh-better-experience aggregate bundle patch
-# Mounts all 12 included experience plugins plus the suite status overview,
-# with automatic double-mount guards when any module is already installed standalone.
+# @local/dsh-better-experience aggregate bundle patch (v0.2.0)
+# Mounts all 12 included experience modules plus the suite status overview & composer hub,
+# with automatic double-mount guards when any module (current or legacy ID) is already active standalone.
 
 - insert:
     - id: exp-better-sidebar
       name: dsh-better-sidebar
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-sidebar'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === 'dsh-better-sidebar' && e.options.disabled !== true); })()"
-    - id: exp-grill-me
-      name: "@local/dsh-grill-me"
-      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-grill-me'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-grill-me' && e.options.disabled !== true); })()"
-    - id: exp-agent-toolkit
-      name: "@local/dsh-agent-toolkit"
-      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-agent-toolkit'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-agent-toolkit' && e.options.disabled !== true); })()"
-    - id: exp-agents-debate
-      name: "@local/dsh-agents-debate"
-      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-agents-debate'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-agents-debate' && e.options.disabled !== true); })()"
+    - id: exp-better-grill
+      name: "@local/dsh-better-grill"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-grill'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-grill', '@local/dsh-grill-me'].includes(e.options.name) && e.options.disabled !== true); })()"
+    - id: exp-better-toolkit
+      name: "@local/dsh-better-toolkit"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-toolkit'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-toolkit', '@local/dsh-agent-toolkit'].includes(e.options.name) && e.options.disabled !== true); })()"
+    - id: exp-better-debate
+      name: "@local/dsh-better-debate"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-debate'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-debate', '@local/dsh-agents-debate'].includes(e.options.name) && e.options.disabled !== true); })()"
     - id: exp-better-view
       name: "@local/dsh-better-view"
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-view'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-view' && e.options.disabled !== true); })()"
@@ -24,9 +24,9 @@
     - id: exp-better-ssh
       name: "@local/dsh-better-ssh"
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-ssh'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-ssh' && e.options.disabled !== true); })()"
-    - id: exp-git-scm
-      name: "@local/dsh-git-scm"
-      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-git-scm'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-git-scm' && e.options.disabled !== true); })()"
+    - id: exp-better-git
+      name: "@local/dsh-better-git"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-git'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-git', '@local/dsh-git-scm'].includes(e.options.name) && e.options.disabled !== true); })()"
       config:
         maxDiffBytes: 262144
     - id: exp-capability-panel
@@ -35,12 +35,12 @@
     - id: exp-context
       name: dsh-context
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-context'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === 'dsh-context' && e.options.disabled !== true); })()"
-    - id: exp-notice
-      name: dsh-notice
-      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-notice'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === 'dsh-notice' && e.options.disabled !== true); })()"
+    - id: exp-better-notice
+      name: "@local/dsh-better-notice"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-notice'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-notice', 'dsh-notice'].includes(e.options.name) && e.options.disabled !== true); })()"
     - id: exp-preset-collaboration-prompt
       name: "@deepseek-ai/dsh-agent-preset"
-      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-preset-collaboration-prompt'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.disabled !== true && (e.options.id === 'preset-collaboration-prompt' || (e.options.name === '@deepseek-ai/dsh-agent-preset' && e.options.config?.id === 'collaboration-prompt'))); })()"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-preset-collaboration-prompt'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.disabled !== true && (e.options.id === 'preset-collaboration-prompt' || e.options.id === 'better-presets' || (e.options.name === '@deepseek-ai/dsh-agent-preset' && e.options.config?.id === 'collaboration-prompt'))); })()"
       config:
         id: collaboration-prompt
         name: 分级规划

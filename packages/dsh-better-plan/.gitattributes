@@ -1,0 +1,6 @@
+# 仓库统一用 LF。构建会把 src/plan.css 与 third-party/*.txt 内联进 lib/ 产物，
+# 若检出时被 core.autocrlf 转成 CRLF，重建结果就会和提交的 lib/ 不一致。
+* text=auto eol=lf
+
+# esbuild 产物原样存取，不做任何换行转换，并标记为构建生成物
+lib/** -text linguist-generated=true

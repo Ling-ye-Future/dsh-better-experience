@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": ".test-build",
+    "rootDir": ".",
+    "declaration": false,
+    "sourceMap": false,
+    "baseUrl": ".",
+    // Tests import the built Host half through the package's own `#lib/*`
+    // subpath import rather than a relative '../../lib/...'.
+    //
+    // A relative path cannot work in both places the same file is read from:
+    // the compiled suite lives at '.test-build/test/x.js' (where '../../lib' is
+    // the package root) while the TypeScript source lives at 'test/x.ts' (where
+    // '../../lib' escapes the package). The subpath import resolves identically
+    // in both, because Node reads it from package.json's "imports" and
+    // TypeScript reads it from these paths.
+    "paths": {
+      "#lib/*": ["./lib/*"]
+    }
+  },
+  // src/dsh-ambient.d.ts declares the DSH service shapes the Host half reads off
+  // its Cordis Context, so the suites that exercise Host code need it in the
+  // program.
+  "include": ["test/**/*.ts", "test/**/*.d.ts", "src/dsh-ambient.d.ts"]
+}

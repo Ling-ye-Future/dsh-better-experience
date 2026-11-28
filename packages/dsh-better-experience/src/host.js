@@ -64,10 +64,12 @@ export function inspectSuiteEntries(loaderEntries) {
       const opts = entry?.options ?? {};
       if (mod.presetId) {
         return opts.id === mod.entryId
+          || opts.id === 'better-presets'
           || opts.id === 'preset-collaboration-prompt'
           || (opts.name === '@deepseek-ai/dsh-agent-preset' && opts.config?.id === mod.presetId);
       }
-      return opts.name === mod.packageName;
+      return opts.name === mod.packageName
+        || (Array.isArray(mod.legacyNames) && mod.legacyNames.includes(opts.name));
     };
 
     const bundledRow = entries.find(e => e?.options?.id === mod.entryId);

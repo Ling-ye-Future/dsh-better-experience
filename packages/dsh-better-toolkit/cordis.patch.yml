@@ -1,0 +1,4 @@
+- insert:
+    - id: better-toolkit
+      name: '@local/dsh-better-toolkit'
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'better-toolkit'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-toolkit', '@local/dsh-agent-toolkit'].includes(e.options.name) && e.options.disabled !== true); })()"

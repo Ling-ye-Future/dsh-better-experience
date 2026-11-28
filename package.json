@@ -1,8 +1,8 @@
 {
   "name": "dsh-better-experience-monorepo",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "private": true,
-  "description": "Monorepo for DSH Better Experience suite and its standalone plugins (@local/dsh-grill-me, @local/dsh-better-view, @local/dsh-agent-toolkit, @local/dsh-agents-debate, @local/dsh-better-experience).",
+  "description": "Self-contained monorepo for DSH Better Experience suite and all 9 @local/dsh-better-* plugins.",
   "type": "module",
   "license": "MIT",
   "workspaces": [
@@ -12,15 +12,19 @@
     "node": ">=20"
   },
   "scripts": {
-    "build:grill-me": "npm --workspace @local/dsh-grill-me run build",
-    "build:better-view": "npm --workspace @local/dsh-better-view run build",
-    "build:agent-toolkit": "npm --workspace @local/dsh-agent-toolkit run build",
-    "build:agents-debate": "npm --workspace @local/dsh-agents-debate run build",
+    "build:grill": "npm --workspace @local/dsh-better-grill run build",
+    "build:view": "npm --workspace @local/dsh-better-view run build",
+    "build:plan": "npm --workspace @local/dsh-better-plan run build",
+    "build:ssh": "npm --workspace @local/dsh-better-ssh run build",
+    "build:git": "npm --workspace @local/dsh-better-git run build",
+    "build:toolkit": "npm --workspace @local/dsh-better-toolkit run build",
+    "build:debate": "npm --workspace @local/dsh-better-debate run build",
     "stage:vendors": "node scripts/stage-vendors.mjs",
     "build:suite": "npm --workspace @local/dsh-better-experience run build",
     "pack:all": "node scripts/pack-all.mjs",
-    "build": "npm run build:grill-me && npm run build:better-view && npm run build:agent-toolkit && npm run build:agents-debate && npm run stage:vendors && npm run build:suite && npm run pack:all",
-    "test:unit": "node --test packages/*/test/*.test.mjs",
+    "build": "npm run build:grill && npm run build:view && npm run build:plan && npm run build:ssh && npm run build:git && npm run build:toolkit && npm run build:debate && npm run stage:vendors && npm run build:suite && npm run pack:all",
+    "test:unit": "node scripts/run-tests.mjs",
+    "test:fast": "node scripts/run-tests.mjs --fast",
     "test": "npm run build && npm run test:unit"
   },
   "overrides": {
@@ -28,10 +32,18 @@
   },
   "devDependencies": {
     "@deepseek-ai/schemastery": "^3.19.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.7",
     "esbuild": "0.25.12",
     "katex": "0.18.2",
     "lowlight": "^3.3.0",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm": "^3.1.0",
+    "mdast-util-to-markdown": "^2.2.3",
     "mermaid": "^11.16.1",
+    "micromark-extension-gfm": "^3.0.0",
+    "parse5": "^8.1.1",
     "react": "18.2.0",
     "react-dom": "18.2.0",
     "react-markdown": "10.1.0",
@@ -39,6 +51,9 @@
     "rehype-katex": "^7.0.1",
     "remark-gfm": "4.0.1",
     "remark-math": "^6.0.0",
-    "yaml": "^2.7.0"
+    "saxes": "^6.0.0",
+    "typescript": "^5.7.2",
+    "yaml": "^2.7.0",
+    "yauzl": "^3.4.0"
   }
 }

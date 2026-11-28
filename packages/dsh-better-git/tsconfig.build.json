@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "lib",
+    "rootDir": "src",
+    "declaration": true
+  },
+  // `client-entry.ts` is part of the build so its types reach
+  // `lib/client-entry.d.ts` — the target of the './client' export's `types`
+  // condition — while its JavaScript is produced by `scripts/build-client.mjs`
+  // as `lib/client.js`. `emitDeclarationOnly` would be ideal, but tsc applies
+  // compilerOptions project-wide; instead the stale `lib/client-entry.js` that
+  // tsc emits is removed by the bundle script after the bundle is written, so
+  // `lib/` is never left with a JS file the './client' export does not point at.
+  "include": ["src/**/*.ts", "src/**/*.tsx"]
+}

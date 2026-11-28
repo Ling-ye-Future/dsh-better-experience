@@ -1,0 +1,4 @@
+- insert:
+    - id: better-notice
+      name: '@local/dsh-better-notice'
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'better-notice'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-notice', 'dsh-notice'].includes(e.options.name) && e.options.disabled !== true); })()"

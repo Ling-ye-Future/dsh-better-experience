@@ -1,0 +1,4 @@
+- insert:
+    - id: local-dsh-better-ssh
+      name: '@local/dsh-better-ssh'
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'local-dsh-better-ssh'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-ssh' && e.options.disabled !== true); })()"

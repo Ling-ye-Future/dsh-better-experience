@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-better-experience",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "private": true,
-  "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Plan, Better View, Grill-Me, Agent Toolkit, Agents Debate, Better SSH, Git SCM, Capability Panel, Notice, Collaboration Preset, and Context.",
+  "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Grill, Better Toolkit, Better Debate, Better View, Better Plan, Better SSH, Better Git, Better Notice, Better Presets, Capability Panel, and Context.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -70,23 +70,23 @@
     "yauzl": "^3.4.0",
     "@local/dsh-better-plan": "0.1.14",
     "@local/dsh-better-ssh": "0.6.3",
-    "@local/dsh-git-scm": "0.4.6",
-    "dsh-notice": "0.1.0",
-    "dsh-preset-collaboration-prompt": "1.0.0",
-    "@local/dsh-grill-me": "0.1.2",
+    "@local/dsh-better-git": "0.4.6",
+    "@local/dsh-better-notice": "0.1.0",
+    "@local/dsh-better-presets": "1.0.0",
+    "@local/dsh-better-grill": "0.2.0",
     "@local/dsh-better-view": "0.1.2",
-    "@local/dsh-agent-toolkit": "0.1.2",
-    "@local/dsh-agents-debate": "0.1.0"
+    "@local/dsh-better-toolkit": "0.2.0",
+    "@local/dsh-better-debate": "0.2.0"
   },
   "bundledDependencies": [
     "@local/dsh-better-plan",
     "@local/dsh-better-ssh",
-    "@local/dsh-git-scm",
-    "dsh-notice",
-    "dsh-preset-collaboration-prompt",
-    "@local/dsh-grill-me",
+    "@local/dsh-better-git",
+    "@local/dsh-better-notice",
+    "@local/dsh-better-presets",
+    "@local/dsh-better-grill",
     "@local/dsh-better-view",
-    "@local/dsh-agent-toolkit",
-    "@local/dsh-agents-debate"
+    "@local/dsh-better-toolkit",
+    "@local/dsh-better-debate"
   ]
 }

@@ -1,0 +1,8 @@
+/* KaTeX overflow safety */
+.dbp-document .katex-display {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: .25em;
+  margin: .85em 0;
+}

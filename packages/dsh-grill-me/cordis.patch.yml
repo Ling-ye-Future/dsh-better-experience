@@ -1,4 +1,0 @@
-- insert:
-    - id: grill-me
-      name: '@local/dsh-grill-me'
-      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'grill-me'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-grill-me' && e.options.disabled !== true); })()"

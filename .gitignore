@@ -1,6 +1,8 @@
 node_modules/
 dist/
 packages/*/lib/
+!packages/dsh-better-notice/lib/
+packages/*/.test-build/
 packages/*/node_modules/
 packages/*/vendor/
 packages/*/*.tgz

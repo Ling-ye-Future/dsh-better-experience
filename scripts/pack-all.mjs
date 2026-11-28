@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,14 +11,17 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const distDir = path.join(repoRoot, 'dist');
 
 const TARGETS = [
-  { dir: path.join(repoRoot, 'packages', 'dsh-grill-me'), outName: 'dsh-grill-me-0.1.2.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-grill'), outName: 'dsh-better-grill-0.2.0.tgz' },
   { dir: path.join(repoRoot, 'packages', 'dsh-better-view'), outName: 'dsh-better-view-0.1.2.tgz' },
-  { dir: path.join(repoRoot, 'packages', 'dsh-agent-toolkit'), outName: 'dsh-agent-toolkit-0.1.2.tgz' },
-  { dir: path.join(repoRoot, 'packages', 'dsh-agents-debate'), outName: 'dsh-agents-debate-0.1.0.tgz' },
-  { dir: path.join(repoRoot, 'packages', 'dsh-better-experience'), outName: 'dsh-better-experience-0.1.6.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-plan'), outName: 'dsh-better-plan-0.1.14.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-ssh'), outName: 'dsh-better-ssh-0.6.3.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-git'), outName: 'dsh-better-git-0.4.6.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-notice'), outName: 'dsh-better-notice-0.1.0.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-presets'), outName: 'dsh-better-presets-1.0.0.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-toolkit'), outName: 'dsh-better-toolkit-0.2.0.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-debate'), outName: 'dsh-better-debate-0.2.0.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-experience'), outName: 'dsh-better-experience-0.2.0.tgz' },
 ];
-
-import { existsSync } from 'node:fs';
 
 async function packPackage(pkgDir, destDir, desiredName) {
   const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
@@ -55,4 +59,4 @@ for (const target of TARGETS) {
 }
 
 await writeFile(path.join(distDir, 'SHA256SUMS.txt'), checksumLines.join('\n') + '\n');
-console.log('Packed release tarballs into dist/:\n' + checksumLines.map(l => '  ' + l).join('\n'));
+console.log('Packed 10 release tarballs into dist/:\n' + checksumLines.map(l => '  ' + l).join('\n'));

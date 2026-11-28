@@ -177,9 +177,9 @@ export function SuiteComposerHub(props) {
           const isModActive = pkg => data.modules.some(m => m.packageName === pkg && m.state !== 'disabled');
           setCapFlags(prev => ({
             ...prev,
-            grill: isModActive('@local/dsh-grill-me'),
-            boost: isModActive('@local/dsh-agent-toolkit'),
-            supervise: isModActive('@local/dsh-agents-debate'),
+            grill: isModActive('@local/dsh-better-grill'),
+            boost: isModActive('@local/dsh-better-toolkit'),
+            supervise: isModActive('@local/dsh-better-debate'),
           }));
         }
       } catch {

@@ -1,0 +1,85 @@
+.dbp-seg {
+  display: inline-flex;
+  gap: 2px;
+}
+
+/* Mermaid diagrams & modal */
+.dbp-mermaid-canvas {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 12px;
+  overflow: auto;
+  cursor: zoom-in;
+}
+.dbp-mermaid-canvas[hidden] {
+  display: none;
+}
+.dbp-mermaid-canvas svg {
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
+.dbp-mermaid-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  background: rgba(12, 14, 18, 0.84);
+  backdrop-filter: blur(2px);
+}
+.dbp-mermaid-modal-toolbar {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 10000;
+  display: flex;
+  gap: 6px;
+}
+.dbp-mermaid-modal-toolbar button {
+  appearance: none;
+  min-inline-size: 32px;
+  block-size: 32px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, .2);
+  background: rgba(24, 27, 34, .92);
+  color: #f3f5f8;
+  font-size: 15px;
+  cursor: pointer;
+}
+.dbp-mermaid-modal-toolbar button:hover {
+  background: rgba(46, 52, 64, .96);
+}
+.dbp-mermaid-modal-toolbar button:focus-visible {
+  outline: 2px solid #8ab4f8;
+  outline-offset: 2px;
+}
+.dbp-mermaid-modal-stage {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: grab;
+  padding: 28px;
+}
+.dbp-mermaid-modal-stage:active { cursor: grabbing; }
+.dbp-mermaid-modal-stage svg {
+  flex: 0 0 auto;
+  max-inline-size: none;
+  max-block-size: none;
+  transform-origin: center center;
+}
+.dbp-mermaid-modal-hint {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(24, 27, 34, .88);
+  color: #d6dce6;
+  font-size: 12px;
+  pointer-events: none;
+}

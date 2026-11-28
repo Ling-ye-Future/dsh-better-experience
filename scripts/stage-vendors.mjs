@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const suiteDir = path.join(repoRoot, 'packages', 'dsh-better-experience');
 const suiteNodeModules = path.join(suiteDir, 'node_modules');
 
-// 3 npm registry plugins + transitive npm runtime dependencies needed by bundled @local/dsh-better-ssh & @local/dsh-git-scm
+// 3 npm registry plugins + transitive npm runtime dependencies needed by bundled @local/dsh-better-ssh
 const NPM_DEPENDENCIES = {
   'dsh-better-sidebar': '^0.33.0',
   'dsh-capability-panel': '^1.4.2',
@@ -26,25 +26,17 @@ const NPM_DEPENDENCIES = {
   'yauzl': '^3.4.0',
 };
 
-const PREBUILT_TARBALLS = [
-  {
-    pkgName: '@local/dsh-better-plan',
-    sourceTgz: 'C:/workspace/tools/dsh-better-plan/dist/dsh-better-plan-0.1.14.tgz',
-  },
-  {
-    pkgName: '@local/dsh-better-ssh',
-    sourceTgz: 'C:/workspace/tools/dsh-better-ssh/local-dsh-better-ssh-0.6.3.tgz',
-  },
-];
-
+// 100% self-contained workspace packages — zero external machine paths!
 const PACK_DIRECTORIES = [
-  { pkgName: '@local/dsh-git-scm', sourceDir: 'C:/workspace/tools/dsh-git' },
-  { pkgName: 'dsh-notice', sourceDir: 'C:/workspace/tools/dsh-notice' },
-  { pkgName: 'dsh-preset-collaboration-prompt', sourceDir: 'C:/workspace/tools/presets' },
-  { pkgName: '@local/dsh-grill-me', sourceDir: path.join(repoRoot, 'packages', 'dsh-grill-me') },
+  { pkgName: '@local/dsh-better-plan', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-plan') },
+  { pkgName: '@local/dsh-better-ssh', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-ssh') },
+  { pkgName: '@local/dsh-better-git', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-git') },
+  { pkgName: '@local/dsh-better-notice', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-notice') },
+  { pkgName: '@local/dsh-better-presets', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-presets') },
+  { pkgName: '@local/dsh-better-grill', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-grill') },
   { pkgName: '@local/dsh-better-view', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-view') },
-  { pkgName: '@local/dsh-agent-toolkit', sourceDir: path.join(repoRoot, 'packages', 'dsh-agent-toolkit') },
-  { pkgName: '@local/dsh-agents-debate', sourceDir: path.join(repoRoot, 'packages', 'dsh-agents-debate') },
+  { pkgName: '@local/dsh-better-toolkit', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-toolkit') },
+  { pkgName: '@local/dsh-better-debate', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-debate') },
 ];
 
 async function runNpmPackReadOnly(sourceDir, destinationDir) {
@@ -82,9 +74,13 @@ function jsExpr(expr) {
   return scalar;
 }
 
-function guardForModule(pkgName, expId) {
+function guardForModule(pkgName, expId, legacyNames = []) {
+  const names = [pkgName, ...legacyNames];
+  const nameMatch = names.length === 1
+    ? `e.options.name === '${pkgName}'`
+    : `[${names.map(n => `'${n}'`).join(', ')}].includes(e.options.name)`;
   return jsExpr(
-    `(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === '${expId}'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '${pkgName}' && e.options.disabled !== true); })()`,
+    `(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === '${expId}'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ${nameMatch} && e.options.disabled !== true); })()`,
   );
 }
 
@@ -94,11 +90,6 @@ await mkdir(suiteNodeModules, { recursive: true });
 
 const bundledVersions = {};
 try {
-  for (const item of PREBUILT_TARBALLS) {
-    const stagedTgz = path.join(tmpStage, path.basename(item.sourceTgz));
-    await copyFile(item.sourceTgz, stagedTgz);
-    bundledVersions[item.pkgName] = await extractTarballIntoBundledModule(stagedTgz, item.pkgName);
-  }
   for (const item of PACK_DIRECTORIES) {
     const packedTgz = await runNpmPackReadOnly(item.sourceDir, tmpStage);
     bundledVersions[item.pkgName] = await extractTarballIntoBundledModule(packedTgz, item.pkgName);
@@ -117,11 +108,12 @@ suitePkg.dependencies = {
 suitePkg.bundledDependencies = bundledNames;
 await writeFile(suitePkgPath, JSON.stringify(suitePkg, null, 2) + '\n');
 
-const presetPatchRaw = await readFile('C:/workspace/tools/presets/cordis.patch.yml', 'utf8');
+const presetPatchPath = path.join(repoRoot, 'packages', 'dsh-better-presets', 'cordis.patch.yml');
+const presetPatchRaw = await readFile(presetPatchPath, 'utf8');
 const presetDoc = YAML.parseDocument(presetPatchRaw);
 const presetInsertSeq = presetDoc.contents?.items?.[0]?.get?.('insert', true)?.items?.[0];
 if (!presetInsertSeq) {
-  throw new Error('Failed to extract preset-collaboration-prompt row from presets/cordis.patch.yml');
+  throw new Error('Failed to extract collaboration-prompt row from packages/dsh-better-presets/cordis.patch.yml');
 }
 const presetConfigNode = presetInsertSeq.get('config', true);
 
@@ -134,19 +126,19 @@ const outDoc = new YAML.Document([
         disabled: guardForModule('dsh-better-sidebar', 'exp-better-sidebar'),
       },
       {
-        id: 'exp-grill-me',
-        name: '@local/dsh-grill-me',
-        disabled: guardForModule('@local/dsh-grill-me', 'exp-grill-me'),
+        id: 'exp-better-grill',
+        name: '@local/dsh-better-grill',
+        disabled: guardForModule('@local/dsh-better-grill', 'exp-better-grill', ['@local/dsh-grill-me']),
       },
       {
-        id: 'exp-agent-toolkit',
-        name: '@local/dsh-agent-toolkit',
-        disabled: guardForModule('@local/dsh-agent-toolkit', 'exp-agent-toolkit'),
+        id: 'exp-better-toolkit',
+        name: '@local/dsh-better-toolkit',
+        disabled: guardForModule('@local/dsh-better-toolkit', 'exp-better-toolkit', ['@local/dsh-agent-toolkit']),
       },
       {
-        id: 'exp-agents-debate',
-        name: '@local/dsh-agents-debate',
-        disabled: guardForModule('@local/dsh-agents-debate', 'exp-agents-debate'),
+        id: 'exp-better-debate',
+        name: '@local/dsh-better-debate',
+        disabled: guardForModule('@local/dsh-better-debate', 'exp-better-debate', ['@local/dsh-agents-debate']),
       },
       {
         id: 'exp-better-view',
@@ -164,9 +156,9 @@ const outDoc = new YAML.Document([
         disabled: guardForModule('@local/dsh-better-ssh', 'exp-better-ssh'),
       },
       {
-        id: 'exp-git-scm',
-        name: '@local/dsh-git-scm',
-        disabled: guardForModule('@local/dsh-git-scm', 'exp-git-scm'),
+        id: 'exp-better-git',
+        name: '@local/dsh-better-git',
+        disabled: guardForModule('@local/dsh-better-git', 'exp-better-git', ['@local/dsh-git-scm']),
         config: { maxDiffBytes: 262144 },
       },
       {
@@ -180,15 +172,15 @@ const outDoc = new YAML.Document([
         disabled: guardForModule('dsh-context', 'exp-context'),
       },
       {
-        id: 'exp-notice',
-        name: 'dsh-notice',
-        disabled: guardForModule('dsh-notice', 'exp-notice'),
+        id: 'exp-better-notice',
+        name: '@local/dsh-better-notice',
+        disabled: guardForModule('@local/dsh-better-notice', 'exp-better-notice', ['dsh-notice']),
       },
       {
         id: 'exp-preset-collaboration-prompt',
         name: '@deepseek-ai/dsh-agent-preset',
         disabled: jsExpr(
-          "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-preset-collaboration-prompt'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.disabled !== true && (e.options.id === 'preset-collaboration-prompt' || (e.options.name === '@deepseek-ai/dsh-agent-preset' && e.options.config?.id === 'collaboration-prompt'))); })()",
+          "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-preset-collaboration-prompt'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.disabled !== true && (e.options.id === 'preset-collaboration-prompt' || e.options.id === 'better-presets' || (e.options.name === '@deepseek-ai/dsh-agent-preset' && e.options.config?.id === 'collaboration-prompt'))); })()",
         ),
         config: presetConfigNode,
       },
@@ -202,9 +194,9 @@ const outDoc = new YAML.Document([
 ]);
 
 outDoc.commentBefore = [
-  ' @local/dsh-better-experience aggregate bundle patch',
-  ' Mounts all 12 included experience plugins plus the suite status overview,',
-  ' with automatic double-mount guards when any module is already installed standalone.',
+  ' @local/dsh-better-experience aggregate bundle patch (v0.2.0)',
+  ' Mounts all 12 included experience modules plus the suite status overview & composer hub,',
+  ' with automatic double-mount guards when any module (current or legacy ID) is already active standalone.',
 ].join('\n');
 
 await writeFile(path.join(suiteDir, 'cordis.patch.yml'), outDoc.toString({ lineWidth: 0 }));

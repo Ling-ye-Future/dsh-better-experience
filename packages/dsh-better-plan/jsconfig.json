@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "ES2022",
+    "jsx": "react-jsx",
+    "checkJs": false
+  },
+  "include": [
+    "index.js",
+    "src/**/*.js",
+    "src/**/*.jsx",
+    "scripts/**/*.mjs",
+    "test/**/*.mjs"
+  ],
+  "exclude": [
+    "lib",
+    "node_modules",
+    ".archify"
+  ]
+}

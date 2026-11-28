@@ -1,0 +1,7 @@
+# Bundle patch for @local/dsh-better-git (formerly @local/dsh-git-scm).
+- insert:
+    - id: better-git
+      name: '@local/dsh-better-git'
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'better-git'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-git', '@local/dsh-git-scm'].includes(e.options.name) && e.options.disabled !== true); })()"
+      config:
+        maxDiffBytes: 262144

@@ -1,0 +1,82 @@
+/**
+ * Host plugin entry: the module the Cordis loader imports for the `git-scm`
+ * row.
+ *
+ * The transport is HTTP, not a Typert Remote namespace. The Host registers
+ * exact Fetch routes on Connection's shared `/api` channel
+ * (`ctx.connection.fetch.register`), and the browser calls them with a
+ * same-origin `fetch`. Connection's `/api` prefix route applies the Host/Origin
+ * fence and browser authentication before dispatch, so a route handler only
+ * ever sees an already-authenticated request.
+ *
+ * ## Why an object plugin rather than the retired service class
+ *
+ * The previous revision exported a `TypertRemoteService` subclass, because it
+ * expected the browser to call a generated Remote namespace. That generator is
+ * not part of the installed DSH runtime, so the class could never have been
+ * reachable from the client — and a service class is a poor fit for HTTP routes
+ * anyway. The loader accepts an object plugin carrying `apply` (and reads
+ * `inject` and `Config` off the same object), which is exactly the shape this
+ * half needs: one `apply` that registers all Git routes.
+ *
+ * ## Why the routes are registered inside `ctx.effect`
+ *
+ * `ctx.connection.fetch.register` returns an asynchronous disposer that deletes
+ * the route from Connection's own map. Nothing calls that disposer unless the
+ * registration is bound to this plugin's fiber, and a leaked route would make
+ * the *next* load of this plugin throw — registering the same path twice is an
+ * error. `registerGitScmRoutes` wraps each registration, so unloading releases
+ * the routes together.
+ * @module @local/dsh-git-scm
+ */
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+
+import { registerGitScmRoutes, type Config as GitScmConfig } from './host/service.js'
+import { GIT_IDENTITY_LIMIT } from './shared/index.js'
+
+export type Config = GitScmConfig
+
+/** The identity list is read through a stable reference and does not restart routes on edit. */
+export const Config = z.object({
+  maxDiffBytes: z.number(),
+  deadlineMs: z.number(),
+  commitIdentities: z.array(z.object({
+    id: z.string().required(),
+    name: z.string().required(),
+    email: z.string().required(),
+  })).max(GIT_IDENTITY_LIMIT).default([]).volatile(),
+})
+export { registerGitScmRoutes }
+
+/** Stable plugin name, for the loader's diagnostics. */
+export const name = 'git-scm'
+
+/**
+ * Services this plugin requires before it activates.
+ *
+ * - `connection` provides the `/api` Fetch-route registry every request arrives
+ *   through. Without it there is no transport at all, so it is a hard
+ *   dependency rather than a runtime check.
+ * - `subprocess` resolves the git executable and spawns every git process.
+ * - `sessions` is the live Session store: it resolves a Session identity to its
+ *   working directory through `get(sessionId).header.cwd`, which is the fence
+ *   that keeps a request inside a real workspace.
+ *
+ * `sessionPersistence` is deliberately **not** listed. A Cordis `inject` entry
+ * is a hard activation dependency, so requiring persistence would stop this
+ * plugin from loading at all on a deployment with no persistence backend. It is
+ * instead read leniently through `services.sessionPersistence()` and used only
+ * as the cold-Session fallback: without it the plugin still resolves live
+ * Sessions and degrades to "live sessions only".
+ */
+export const inject: readonly string[] = ['connection', 'subprocess', 'sessions']
+
+/**
+ * Host plugin body: register the Git routes on Connection's API channel.
+ * @param ctx - the plugin's own Host context.
+ * @param config - deployment policy from the `git-scm` row.
+ */
+export function apply(ctx: Context, config: Config = {}): void {
+  registerGitScmRoutes(ctx, config)
+}
