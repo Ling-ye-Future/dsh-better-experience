@@ -1,0 +1,4 @@
+- insert:
+    - id: agents-debate
+      name: '@local/dsh-agents-debate'
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'agents-debate'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-agents-debate' && e.options.disabled !== true); })()"

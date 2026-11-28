@@ -4,7 +4,35 @@ import { SUITE_MODULES } from './catalog.js';
 export const Config = z.object({
   showSettingsOverview: z.boolean().default(true).volatile()
     .description('Display the Better Experience suite status dashboard in DSH Settings.'),
+  showComposerHub: z.boolean().default(true).volatile()
+    .description('Display the unified compact [P&G | ▾] collaboration & supervision capsule in the session composer.'),
 });
+
+function readVolatile(value, fallback) {
+  const resolved = typeof value?.get === 'function' ? value.get() : value;
+  return resolved === undefined ? fallback : resolved;
+}
+
+function readSuiteConfig(rawConfig) {
+  return {
+    showSettingsOverview: readVolatile(rawConfig?.showSettingsOverview, true) !== false,
+    showComposerHub: readVolatile(rawConfig?.showComposerHub, true) !== false,
+  };
+}
+
+function readService(ctx, name) {
+  try {
+    const direct = ctx?.[name];
+    if (direct !== undefined) return direct;
+  } catch {
+    // Uninjected Cordis property access throws; fall back to optional ctx.get.
+  }
+  try {
+    return ctx?.get?.(name, false);
+  } catch {
+    return undefined;
+  }
+}
 
 function checkAdmission(connection, req) {
   if (!connection) return undefined;
@@ -63,7 +91,8 @@ export function inspectSuiteEntries(loaderEntries) {
   });
 }
 
-export function apply(ctx) {
+export function apply(ctx, rawConfig) {
+  const getCfg = () => readSuiteConfig(rawConfig);
   if (typeof ctx?.inject !== 'function') return;
 
   ctx.inject(['webServer'], (webScope) => {
@@ -71,7 +100,7 @@ export function apply(ctx) {
       kind: 'exact',
       path: '/better-experience/api/status',
       handler: (req, res) => {
-        const rejection = checkAdmission(webScope.get?.('connection'), req);
+        const rejection = checkAdmission(readService(webScope, 'connection'), req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
         if (req.method !== 'GET' && req.method !== 'POST') {
           return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
@@ -81,7 +110,7 @@ export function apply(ctx) {
             ? [...webScope.loader.entries()]
             : [];
           const modules = inspectSuiteEntries(rawEntries);
-          return sendJson(res, 200, { ok: true, modules });
+          return sendJson(res, 200, { ok: true, config: getCfg(), modules });
         } catch (error) {
           return sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
         }

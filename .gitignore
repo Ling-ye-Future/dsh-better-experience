@@ -6,4 +6,5 @@ packages/*/vendor/
 packages/*/*.tgz
 *.log
 .tmp/
+.agents/
 测试清单.md

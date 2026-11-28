@@ -9,6 +9,8 @@
     "grillLabel": "Grill",
     "grillTitleOn": "Grill-Me interview mode active — click to turn off (/grill-me off)",
     "grillTitleOff": "Click to enable Grill-Me interview mode (/grill-me)",
+    "moreTitle": "Open individual Plan / Grill switches",
+    "menuHeading": "Collaboration Modes",
     "pendingSuffix": " (pending)",
     "toggleFailed": "Failed to switch mode"
   }

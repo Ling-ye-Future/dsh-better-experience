@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-better-experience",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
-  "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Plan, Better View, Grill-Me, Better SSH, Git SCM, Capability Panel, Notice, Collaboration Preset, and Context.",
+  "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Plan, Better View, Grill-Me, Agent Toolkit, Agents Debate, Better SSH, Git SCM, Capability Panel, Notice, Collaboration Preset, and Context.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -41,9 +41,14 @@
       "platform": "web",
       "immediately": true,
       "inject": [
+        "dsh-better-sidebar",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-connection"
       ]
     }
@@ -68,9 +73,10 @@
     "@local/dsh-git-scm": "0.4.6",
     "dsh-notice": "0.1.0",
     "dsh-preset-collaboration-prompt": "1.0.0",
-    "@local/dsh-grill-me": "0.1.1",
+    "@local/dsh-grill-me": "0.1.2",
     "@local/dsh-better-view": "0.1.2",
-    "@local/dsh-agent-toolkit": "0.1.1"
+    "@local/dsh-agent-toolkit": "0.1.2",
+    "@local/dsh-agents-debate": "0.1.0"
   },
   "bundledDependencies": [
     "@local/dsh-better-plan",
@@ -80,6 +86,7 @@
     "dsh-preset-collaboration-prompt",
     "@local/dsh-grill-me",
     "@local/dsh-better-view",
-    "@local/dsh-agent-toolkit"
+    "@local/dsh-agent-toolkit",
+    "@local/dsh-agents-debate"
   ]
 }

@@ -8,6 +8,8 @@ export const GRILL_SECTION_NAME = 'grill-me:policy';
 export const Config = z.object({
   autoExitWithPlan: z.boolean().default(true).volatile()
     .description('Automatically exit Grill-Me mode when Plan Mode exits (e.g. after plan approval).'),
+  showComposerCapsule: z.boolean().default(true).volatile()
+    .description('Display the P&G collaboration capsule in the session composer toolbar.'),
   customGrillPrompt: z.string().max(2000).default('').volatile()
     .description('Optional additional instructions appended while Grill-Me mode is active.'),
 });
@@ -15,6 +17,20 @@ export const Config = z.object({
 function readVolatile(value, fallback) {
   const resolved = typeof value?.get === 'function' ? value.get() : value;
   return resolved === undefined ? fallback : resolved;
+}
+
+function readService(ctx, name) {
+  try {
+    const direct = ctx?.[name];
+    if (direct !== undefined) return direct;
+  } catch {
+    // Uninjected Cordis property access throws; fall back to optional ctx.get.
+  }
+  try {
+    return ctx?.get?.(name, false);
+  } catch {
+    return undefined;
+  }
 }
 
 const stateSchema = {
@@ -216,23 +232,26 @@ function sendJson(res, status, payload) {
 }
 
 async function resolveSessionAgent(ctx, sessionId) {
-  if (typeof ctx.typert?.lookups?.resolve === 'function') {
-    return ctx.typert.lookups.resolve('agent', sessionId);
+  const typert = readService(ctx, 'typert');
+  if (typeof typert?.lookups?.resolve === 'function') {
+    return typert.lookups.resolve('agent', sessionId);
   }
-  const direct = ctx.agents?.get?.(sessionId);
+  const direct = readService(ctx, 'agents')?.get?.(sessionId);
   if (direct) return direct;
   throw new Error(`Unable to resolve live agent for session "${sessionId}"`);
 }
 
 function readModeSnapshot(ctx, sessionId) {
-  const session = ctx.sessions?.get?.(sessionId);
-  if (!session || !ctx.sessionProjections) {
+  const sessions = readService(ctx, 'sessions');
+  const projections = readService(ctx, 'sessionProjections');
+  const session = sessions?.get?.(sessionId);
+  if (!session || !projections) {
     return {
       plan: { active: false, pending: false },
       grill: { active: false, pending: false },
     };
   }
-  const snap = ctx.sessionProjections.snapshot(session, ['plan', GRILL_PROJECTION_KEY]);
+  const snap = projections.snapshot(session, ['plan', GRILL_PROJECTION_KEY]);
   return {
     plan: snap?.values?.plan ?? { active: false, pending: false },
     grill: snap?.values?.[GRILL_PROJECTION_KEY] ?? { active: false, pending: false },
@@ -245,6 +264,10 @@ export function apply(ctx, rawConfig) {
     const val = readVolatile(customRef, '');
     return typeof val === 'string' ? val : '';
   };
+  const getCfg = () => ({
+    autoExitWithPlan: readVolatile(rawConfig?.autoExitWithPlan, true) !== false,
+    showComposerCapsule: readVolatile(rawConfig?.showComposerCapsule, true) !== false,
+  });
 
   if (typeof ctx?.inject !== 'function') return;
 
@@ -316,12 +339,12 @@ export function apply(ctx, rawConfig) {
     }
   });
 
-  ctx.inject(['webServer'], (webScope) => {
+  ctx.inject(['webServer', 'sessions'], (webScope) => {
     const disposeState = webScope.webServer.register({
       kind: 'exact',
       path: '/grill-me/api/state',
       handler: async (req, res) => {
-        const rejection = checkAdmission(webScope.get?.('connection'), req);
+        const rejection = checkAdmission(readService(webScope, 'connection'), req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
         try {
@@ -329,7 +352,7 @@ export function apply(ctx, rawConfig) {
           if (typeof sessionId !== 'string' || !sessionId) {
             return sendJson(res, 400, { ok: false, error: 'missing-session-id' });
           }
-          return sendJson(res, 200, { ok: true, ...readModeSnapshot(webScope, sessionId) });
+          return sendJson(res, 200, { ok: true, config: getCfg(), ...readModeSnapshot(webScope, sessionId) });
         } catch (error) {
           return sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
         }
@@ -340,7 +363,7 @@ export function apply(ctx, rawConfig) {
       kind: 'exact',
       path: '/grill-me/api/toggle',
       handler: async (req, res) => {
-        const rejection = checkAdmission(webScope.get?.('connection'), req);
+        const rejection = checkAdmission(readService(webScope, 'connection'), req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
         try {
@@ -359,7 +382,7 @@ export function apply(ctx, rawConfig) {
             ? active
             : (target === 'both' ? !(curPlan && curGrill) : target === 'plan' ? !curPlan : !curGrill);
 
-          const commands = agent?.ctx?.get?.('commands') ?? webScope.get?.('commands');
+          const commands = readService(agent?.ctx, 'commands') ?? readService(webScope, 'commands');
           if (!commands || typeof commands.execute !== 'function') {
             throw new Error('Commands runtime is unavailable');
           }

@@ -10,6 +10,24 @@
     "stateDisabled": "Disabled",
     "hintBundled": "Mounted via Better Experience suite",
     "hintStandalone": "Active via standalone plugin (suite copy backed off)",
-    "hintDisabled": "Disabled"
+    "hintDisabled": "Disabled",
+    "hubComboLabel": "P&G",
+    "hubComboOn": "Plan + Grill-Me active — click to turn both off",
+    "hubComboOff": "One-click enable both /plan and /grill-me",
+    "hubPlanLabel": "Plan",
+    "hubPlanDesc": "Plan review mode",
+    "hubGrillLabel": "Grill",
+    "hubGrillDesc": "Decision-tree interview",
+    "hubBoostLabel": "Boost",
+    "hubBoostDesc": "Deep reasoning & verification",
+    "hubSuperviseLabel": "Supervise",
+    "hubSuperviseWarn": "Warn",
+    "hubSuperviseCritical": "Alert",
+    "hubSuperviseDesc": "Experiment guardrail supervisor",
+    "hubMoreTitle": "Open all collaboration, Boost, and supervision switches",
+    "hubMenuHeading": "Collaboration & Supervision",
+    "hubOpenDebateBtn": "Open Debate & Supervisor Workbench →",
+    "hubPendingSuffix": " (pending)",
+    "hubToggleError": "Switch failed"
   }
 }

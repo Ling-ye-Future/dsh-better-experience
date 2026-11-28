@@ -1,0 +1,431 @@
+import { appendFile, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+const GLOBAL_DIR_DEFAULT = path.join(os.homedir(), '.dsh', 'agents-debate');
+const WORKSPACE_REL_ROOT = path.join('.agents', 'debate');
+
+export const DEFAULT_SUPERVISOR_SETTINGS = Object.freeze({
+  stepAuditInterval: 4,
+  autoInterruptOnCritical: false,
+  autoSteerOnCritical: true,
+});
+
+function sanitizeFileSegment(raw = 'default') {
+  const cleaned = String(raw).replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 96);
+  return cleaned || 'default';
+}
+
+export async function writeAtomicText(filePath, content) {
+  const dir = path.dirname(filePath);
+  await mkdir(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  await writeFile(tmpPath, content, 'utf8');
+  try {
+    await rename(tmpPath, filePath);
+  } catch {
+    // Windows file-indexer / AV transient lock fallback.
+    await writeFile(filePath, content, 'utf8');
+  }
+}
+
+export async function writeAtomicJson(filePath, value) {
+  await writeAtomicText(filePath, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+async function readJsonSafe(filePath, fallback = null) {
+  try {
+    const raw = await readFile(filePath, 'utf8');
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+export function normalizeGlobalSettings(raw = {}) {
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const rawBindings = input.roleBindings && typeof input.roleBindings === 'object' ? input.roleBindings : {};
+  const roleBindings = {};
+  for (const [roleId, val] of Object.entries(rawBindings)) {
+    if (!roleId) continue;
+    if (val === null || val === undefined) {
+      roleBindings[roleId] = null;
+      continue;
+    }
+    if (typeof val === 'object') {
+      const provider = typeof val.provider === 'string' ? val.provider.trim() : '';
+      const model = typeof val.model === 'string' ? val.model.trim() : '';
+      roleBindings[roleId] = provider && model ? { provider, model } : null;
+    }
+  }
+
+  const rolePromptOverrides = {};
+  if (input.rolePromptOverrides && typeof input.rolePromptOverrides === 'object') {
+    for (const [k, v] of Object.entries(input.rolePromptOverrides)) {
+      if (typeof v === 'string' && v.trim()) rolePromptOverrides[k] = v.trim();
+    }
+  }
+
+  const customRoles = Array.isArray(input.customRoles)
+    ? input.customRoles
+      .filter(item => item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim())
+      .map(item => ({
+        id: String(item.id || '').trim(),
+        name: item.name.trim(),
+        badge: typeof item.badge === 'string' ? item.badge.trim() : 'CUSTOM',
+        color: typeof item.color === 'string' ? item.color.trim() : '#14b8a6',
+        isSkeptic: Boolean(item.isSkeptic),
+        description: typeof item.description === 'string' ? item.description.trim() : '',
+        systemPrompt: typeof item.systemPrompt === 'string' ? item.systemPrompt.trim() : '',
+      }))
+    : [];
+
+  const sup = input.supervisorDefaults && typeof input.supervisorDefaults === 'object'
+    ? input.supervisorDefaults
+    : {};
+
+  return {
+    version: 1,
+    roleBindings,
+    rolePromptOverrides,
+    customRoles,
+    supervisorDefaults: {
+      stepAuditInterval: Math.max(1, Math.min(20, Number(sup.stepAuditInterval) || DEFAULT_SUPERVISOR_SETTINGS.stepAuditInterval)),
+      autoInterruptOnCritical: typeof sup.autoInterruptOnCritical === 'boolean'
+        ? sup.autoInterruptOnCritical
+        : DEFAULT_SUPERVISOR_SETTINGS.autoInterruptOnCritical,
+      autoSteerOnCritical: typeof sup.autoSteerOnCritical === 'boolean'
+        ? sup.autoSteerOnCritical
+        : DEFAULT_SUPERVISOR_SETTINGS.autoSteerOnCritical,
+    },
+  };
+}
+
+export async function readGlobalSettings({ globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const settingsPath = path.join(globalDir, 'settings.json');
+  const parsed = await readJsonSafe(settingsPath, {});
+  return normalizeGlobalSettings(parsed);
+}
+
+export async function saveGlobalSettings(patch = {}, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const current = await readGlobalSettings({ globalDir });
+  const merged = normalizeGlobalSettings({
+    ...current,
+    ...patch,
+    roleBindings: patch.roleBindings !== undefined
+      ? { ...current.roleBindings, ...patch.roleBindings }
+      : current.roleBindings,
+    rolePromptOverrides: patch.rolePromptOverrides !== undefined
+      ? { ...current.rolePromptOverrides, ...patch.rolePromptOverrides }
+      : current.rolePromptOverrides,
+    supervisorDefaults: patch.supervisorDefaults !== undefined
+      ? { ...current.supervisorDefaults, ...patch.supervisorDefaults }
+      : current.supervisorDefaults,
+  });
+  const settingsPath = path.join(globalDir, 'settings.json');
+  await writeAtomicJson(settingsPath, merged);
+  return merged;
+}
+
+export function workspaceDebateRoot(cwd) {
+  if (!cwd || typeof cwd !== 'string') return '';
+  return path.join(cwd, WORKSPACE_REL_ROOT);
+}
+
+export function formatDebateMarkdown(record) {
+  const lines = [
+    `# 科研群组思辨纪要：${record.topic || '(未命名议题)'}`,
+    '',
+    `- **讨论 ID**：\`${record.id}\``,
+    `- **状态**：\`${record.phase}\``,
+    `- **阵容模板**：\`${record.templateId}\``,
+    `- **创建时间**：${record.createdAt}`,
+    `- **更新时间**：${record.updatedAt}`,
+    '',
+  ];
+
+  if (Array.isArray(record.blindEntries) && record.blindEntries.length > 0) {
+    lines.push('## 一、首轮物理盲审独立立论（互不可见）', '');
+    for (const item of record.blindEntries) {
+      const routeLabel = item.modelRoute ? `${item.modelRoute.provider}/${item.modelRoute.model}` : 'default';
+      lines.push(`### [${item.roleBadge || item.roleId}] ${item.roleName} (\`${routeLabel}\`)`, '');
+      if (Array.isArray(item.evidence) && item.evidence.length > 0) {
+        lines.push(`> 只读取证：${item.evidence.map(e => `\`${e.summary}\``).join(' · ')}`, '');
+      }
+      lines.push(item.text || '(无内容)', '');
+    }
+  }
+
+  const chatMessages = Array.isArray(record.messages)
+    ? record.messages.filter(m => !m.isBlindOpening)
+    : [];
+  if (chatMessages.length > 0) {
+    lines.push('## 二、混合调度群组交锋记录', '');
+    for (const msg of chatMessages) {
+      const speaker = msg.roleId === 'user'
+        ? '👤 人类研究者（插话/纠偏）'
+        : msg.roleId === 'empirical-feedback'
+          ? '📊 实验实证回流反馈'
+          : `🤖 ${msg.roleName || msg.roleId}${msg.modelRoute ? ` (\`${msg.modelRoute.provider}/${msg.modelRoute.model}\`)` : ''}`;
+      const mentionNote = Array.isArray(msg.mentions) && msg.mentions.length > 0
+        ? ` → 定向质询: ${msg.mentions.map(m => `@${m}`).join(', ')}`
+        : '';
+      lines.push(`### ${speaker}${mentionNote}`, '');
+      lines.push(msg.text || '', '');
+    }
+  }
+
+  if (record.synthesis) {
+    const syn = record.synthesis;
+    lines.push('## 三、反和稀泥终局收敛与证伪标准', '');
+    lines.push('### 3.1 推荐优化方向与最小可行实验（MVP）', '', syn.recommendedDirection || '(待生成)', '');
+    if (Array.isArray(syn.evidenceSummary) && syn.evidenceSummary.length > 0) {
+      lines.push('### 3.2 已核实代码/论文依据', '');
+      for (const ev of syn.evidenceSummary) lines.push(`- ${ev}`);
+      lines.push('');
+    }
+    lines.push('### 3.3 保留的少数派异议与潜在风险（Preserved Dissent）', '');
+    if (Array.isArray(syn.preservedDissent) && syn.preservedDissent.length > 0) {
+      for (const dis of syn.preservedDissent) lines.push(`- ⚠️ ${dis}`);
+    } else if (typeof syn.preservedDissent === 'string' && syn.preservedDissent.trim()) {
+      lines.push(syn.preservedDissent.trim());
+    } else {
+      lines.push('- 暂无未决阻塞性异议。');
+    }
+    lines.push('', '### 3.4 明确证伪与止损条件', '', syn.falsificationCriteria || '(未指定)', '');
+  }
+
+  return `${lines.join('\n').trim()}\n`;
+}
+
+export async function saveDebateRecord(cwd, record) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root) throw new Error('Workspace cwd is required to save debate record');
+  const debatesDir = path.join(root, 'debates');
+  const safeId = sanitizeFileSegment(record.id);
+  const jsonPath = path.join(debatesDir, `${safeId}.json`);
+  const mdPath = path.join(debatesDir, `${safeId}.md`);
+  await Promise.all([
+    writeAtomicJson(jsonPath, record),
+    writeAtomicText(mdPath, formatDebateMarkdown(record)),
+  ]);
+  return {
+    jsonPath,
+    mdPath,
+    relMdPath: path.posix.join('.agents/debate/debates', `${safeId}.md`),
+  };
+}
+
+export async function readDebateRecord(cwd, debateId) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root || !debateId) return null;
+  const jsonPath = path.join(root, 'debates', `${sanitizeFileSegment(debateId)}.json`);
+  return readJsonSafe(jsonPath, null);
+}
+
+export async function listDebateRecords(cwd, limit = 15) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root) return [];
+  const debatesDir = path.join(root, 'debates');
+  try {
+    const names = (await readdir(debatesDir)).filter(n => n.endsWith('.json'));
+    const stats = await Promise.all(names.map(async (name) => {
+      const full = path.join(debatesDir, name);
+      const info = await stat(full).catch(() => null);
+      return info ? { name, full, mtimeMs: info.mtimeMs } : null;
+    }));
+    const sorted = stats.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit);
+    const loaded = await Promise.all(sorted.map(item => readJsonSafe(item.full, null)));
+    return loaded.filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export function normalizeSupervisionContract(raw = {}) {
+  const toList = (val) => {
+    if (Array.isArray(val)) return val.map(v => String(v).trim()).filter(Boolean);
+    if (typeof val === 'string') {
+      return val.split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean);
+    }
+    return [];
+  };
+
+  const now = new Date().toISOString();
+  return {
+    id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `contract_${Date.now()}`,
+    sourceDebateId: typeof raw.sourceDebateId === 'string' && raw.sourceDebateId.trim() ? raw.sourceDebateId.trim() : null,
+    active: raw.active !== false,
+    objective: typeof raw.objective === 'string' && raw.objective.trim()
+      ? raw.objective.trim()
+      : '复现或优化论文实验，保持评测口径与控制变量严格一致。',
+    immutablePaths: toList(raw.immutablePaths ?? ['eval.py', 'evaluate.py', 'test.py', 'metrics/', 'splits/']),
+    allowedPaths: toList(raw.allowedPaths ?? []),
+    lockedInvariants: toList(raw.lockedInvariants ?? [
+      '严禁篡改验证集/测试集划分、评测指标公式或使用子集冒充全量汇报指标',
+      '遵循消融单变量控制原则：未经声明不得混改基础学习率、batch size、训练轮数或随机种子',
+      '关键数学公式、张量维度与损失项系数需与论文/契约严格对齐，禁止用常数桩代码糊弄',
+    ]),
+    falsificationRule: typeof raw.falsificationRule === 'string' && raw.falsificationRule.trim()
+      ? raw.falsificationRule.trim()
+      : '连续 3 次无新假设重复报错或核心验证指标显著劣化时停止盲调，携带日志回流群组复盘。',
+    preservedRisks: toList(raw.preservedRisks ?? []),
+    createdAt: raw.createdAt || now,
+    updatedAt: now,
+  };
+}
+
+export function formatContractMarkdown(contract) {
+  const lines = [
+    `# 实验执行监督契约（Supervision Contract）`,
+    '',
+    `- **契约 ID**：\`${contract.id}\``,
+    `- **来源研讨**：${contract.sourceDebateId ? `\`${contract.sourceDebateId}\`` : '独立督导创建'}`,
+    `- **启用状态**：${contract.active ? '✅ 生效中' : '⏸ 已暂停'}`,
+    `- **更新时间**：${contract.updatedAt}`,
+    '',
+    '## 1. 实验核心目标',
+    '',
+    contract.objective,
+    '',
+    '## 2. 不可变评测与数据路径（触碰即触发红线告警）',
+    '',
+    ...(contract.immutablePaths.length > 0 ? contract.immutablePaths.map(p => `- \`${p}\``) : ['- (未限定)']),
+    '',
+    '## 3. 允许改动范围',
+    '',
+    ...(contract.allowedPaths.length > 0 ? contract.allowedPaths.map(p => `- \`${p}\``) : ['- 工作区内除不可变评测路径外的受控实验模块']),
+    '',
+    '## 4. 控制变量与科研硬红线（Invariants）',
+    '',
+    ...contract.lockedInvariants.map(item => `- ${item}`),
+    '',
+  ];
+
+  if (contract.preservedRisks.length > 0) {
+    lines.push('## 5. 群组研讨保留风险提示', '');
+    for (const r of contract.preservedRisks) lines.push(`- ⚠️ ${r}`);
+    lines.push('');
+  }
+
+  lines.push('## 6. 证伪与止损回流条件', '', contract.falsificationRule, '');
+  return `${lines.join('\n').trim()}\n`;
+}
+
+export async function saveActiveContract(cwd, rawContract) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root) throw new Error('Workspace cwd is required to save supervision contract');
+  const contract = normalizeSupervisionContract(rawContract);
+  const contractsDir = path.join(root, 'contracts');
+  const jsonPath = path.join(contractsDir, 'active-contract.json');
+  const mdPath = path.join(contractsDir, 'active-contract.md');
+  await Promise.all([
+    writeAtomicJson(jsonPath, contract),
+    writeAtomicText(mdPath, formatContractMarkdown(contract)),
+  ]);
+  return {
+    contract,
+    jsonPath,
+    mdPath,
+    relMdPath: '.agents/debate/contracts/active-contract.md',
+  };
+}
+
+export async function readActiveContract(cwd) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root) return null;
+  const jsonPath = path.join(root, 'contracts', 'active-contract.json');
+  const raw = await readJsonSafe(jsonPath, null);
+  return raw ? normalizeSupervisionContract(raw) : null;
+}
+
+export async function appendAuditRecord(cwd, sessionId, audit) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root) return null;
+  const auditsDir = path.join(root, 'audits');
+  await mkdir(auditsDir, { recursive: true });
+  const filePath = path.join(auditsDir, `${sanitizeFileSegment(sessionId)}.jsonl`);
+  const entry = {
+    id: audit.id || `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: audit.timestamp || new Date().toISOString(),
+    ...audit,
+  };
+  await appendFile(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+  return entry;
+}
+
+export async function readAuditRecords(cwd, sessionId, limit = 30) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root || !sessionId) return [];
+  const filePath = path.join(root, 'audits', `${sanitizeFileSegment(sessionId)}.jsonl`);
+  try {
+    const raw = await readFile(filePath, 'utf8');
+    const parsed = raw
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        try { return JSON.parse(line); } catch { return null; }
+      })
+      .filter(Boolean);
+    return parsed.slice(-limit).reverse();
+  } catch {
+    return [];
+  }
+}
+
+export function formatLedgerMarkdown(entries = []) {
+  const lines = [
+    '# 实验对比与督导台账（Experiment Ledger）',
+    '',
+    '| 时间 | 回合 | 假设 / 改动摘要 | 关键指标结果 | 督导结论 | 证据 / 日志 |',
+    '| :--- | :--- | :--- | :--- | :--- | :--- |',
+  ];
+  for (const row of entries) {
+    const cell = v => String(v ?? '-').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    lines.push(`| ${cell(row.timestamp?.slice(0, 19))} | ${cell(row.turn ?? '-')} | ${cell(row.hypothesisOrChange)} | ${cell(row.metrics)} | ${cell(row.verdict)} | ${cell(row.logRef)} |`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+export async function readLedgerEntries(cwd, limit = 50) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root) return [];
+  const jsonlPath = path.join(root, 'ledger', 'experiments.jsonl');
+  try {
+    const raw = await readFile(jsonlPath, 'utf8');
+    return raw
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        try { return JSON.parse(line); } catch { return null; }
+      })
+      .filter(Boolean)
+      .slice(-limit);
+  } catch {
+    return [];
+  }
+}
+
+export async function appendLedgerEntry(cwd, entry) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root) return null;
+  const ledgerDir = path.join(root, 'ledger');
+  await mkdir(ledgerDir, { recursive: true });
+  const jsonlPath = path.join(ledgerDir, 'experiments.jsonl');
+  const mdPath = path.join(ledgerDir, 'EXPERIMENTS.md');
+
+  const record = {
+    id: entry.id || `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: entry.timestamp || new Date().toISOString(),
+    turn: entry.turn ?? null,
+    hypothesisOrChange: String(entry.hypothesisOrChange || '未命名实验步').trim(),
+    metrics: String(entry.metrics || '待评测').trim(),
+    verdict: entry.verdict || 'PASS',
+    logRef: String(entry.logRef || '-').trim(),
+  };
+
+  await appendFile(jsonlPath, `${JSON.stringify(record)}\n`, 'utf8');
+  const allEntries = await readLedgerEntries(cwd, 100);
+  await writeAtomicText(mdPath, formatLedgerMarkdown(allEntries));
+  return record;
+}

@@ -9,6 +9,8 @@
     "grillLabel": "Grill",
     "grillTitleOn": "深度访谈澄清已开启 — 点击关闭 (/grill-me off)",
     "grillTitleOff": "点击启用深度访谈澄清 (/grill-me)",
+    "moreTitle": "展开细分模式开关（单开 Plan 或 Grill）",
+    "menuHeading": "细分协作开关",
     "pendingSuffix": "（待生效）",
     "toggleFailed": "模式切换失败"
   }

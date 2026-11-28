@@ -1,5 +1,5 @@
 # @local/dsh-better-experience aggregate bundle patch
-# Mounts all 10 included experience plugins plus the suite status overview,
+# Mounts all 12 included experience plugins plus the suite status overview,
 # with automatic double-mount guards when any module is already installed standalone.
 
 - insert:
@@ -12,6 +12,9 @@
     - id: exp-agent-toolkit
       name: "@local/dsh-agent-toolkit"
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-agent-toolkit'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-agent-toolkit' && e.options.disabled !== true); })()"
+    - id: exp-agents-debate
+      name: "@local/dsh-agents-debate"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-agents-debate'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-agents-debate' && e.options.disabled !== true); })()"
     - id: exp-better-view
       name: "@local/dsh-better-view"
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-view'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-view' && e.options.disabled !== true); })()"

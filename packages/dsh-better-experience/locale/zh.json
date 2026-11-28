@@ -10,6 +10,24 @@
     "stateDisabled": "停用",
     "hintBundled": "由套件挂载生效",
     "hintStandalone": "独立插件实例已接管，套件副本自动让出",
-    "hintDisabled": "未启用"
+    "hintDisabled": "未启用",
+    "hubComboLabel": "P&G",
+    "hubComboOn": "联合协作已开启（Plan + Grill-Me）— 点击同时关闭",
+    "hubComboOff": "一键同时开启 /plan 与 /grill-me 澄清与规划",
+    "hubPlanLabel": "Plan",
+    "hubPlanDesc": "计划审批模式",
+    "hubGrillLabel": "Grill",
+    "hubGrillDesc": "决策树单题访谈",
+    "hubBoostLabel": "Boost",
+    "hubBoostDesc": "多假设深度推演",
+    "hubSuperviseLabel": "督导",
+    "hubSuperviseWarn": "提醒",
+    "hubSuperviseCritical": "告警",
+    "hubSuperviseDesc": "科研实验红线督导",
+    "hubMoreTitle": "展开全部会话协作与实验督导开关",
+    "hubMenuHeading": "会话模式与督导开关",
+    "hubOpenDebateBtn": "打开科研群聊与督导台 →",
+    "hubPendingSuffix": "（待生效）",
+    "hubToggleError": "切换失败"
   }
 }

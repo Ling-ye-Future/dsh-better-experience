@@ -1,8 +1,8 @@
 {
   "name": "dsh-better-experience-monorepo",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
-  "description": "Monorepo for DSH Better Experience suite and its standalone plugins (@local/dsh-grill-me, @local/dsh-better-view, @local/dsh-agent-toolkit, @local/dsh-better-experience).",
+  "description": "Monorepo for DSH Better Experience suite and its standalone plugins (@local/dsh-grill-me, @local/dsh-better-view, @local/dsh-agent-toolkit, @local/dsh-agents-debate, @local/dsh-better-experience).",
   "type": "module",
   "license": "MIT",
   "workspaces": [
@@ -15,10 +15,11 @@
     "build:grill-me": "npm --workspace @local/dsh-grill-me run build",
     "build:better-view": "npm --workspace @local/dsh-better-view run build",
     "build:agent-toolkit": "npm --workspace @local/dsh-agent-toolkit run build",
+    "build:agents-debate": "npm --workspace @local/dsh-agents-debate run build",
     "stage:vendors": "node scripts/stage-vendors.mjs",
     "build:suite": "npm --workspace @local/dsh-better-experience run build",
     "pack:all": "node scripts/pack-all.mjs",
-    "build": "npm run build:grill-me && npm run build:better-view && npm run build:agent-toolkit && npm run stage:vendors && npm run build:suite && npm run pack:all",
+    "build": "npm run build:grill-me && npm run build:better-view && npm run build:agent-toolkit && npm run build:agents-debate && npm run stage:vendors && npm run build:suite && npm run pack:all",
     "test:unit": "node --test packages/*/test/*.test.mjs",
     "test": "npm run build && npm run test:unit"
   },

@@ -282,8 +282,9 @@ test('boost projection, host slash commands, and built client bundle register cl
 
   const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
   let captured;
+  const sandboxWindow = { __ModuleLoader__: { load(spec) { captured = spec; } } };
   vm.runInNewContext(clientCode, {
-    window: { __ModuleLoader__: { load(spec) { captured = spec; } } },
+    window: sandboxWindow,
     console,
     URL,
   });
@@ -320,6 +321,19 @@ test('boost projection, host slash commands, and built client bundle register cl
   );
   assert.match(boostHtml, /data-active="true"/);
   assert.match(boostHtml, /Boost/);
+
+  sandboxWindow.__DSH_EXPERIENCE_COMPOSER_HUB__ = true;
+  try {
+    const yielded = renderToStaticMarkup(
+      React.createElement(clientExports.BoostCapsuleControl, {
+        sessionId: 's1',
+        useProjection: () => ({ active: true, pending: false }),
+      }),
+    );
+    assert.equal(yielded, '');
+  } finally {
+    delete sandboxWindow.__DSH_EXPERIENCE_COMPOSER_HUB__;
+  }
 
   const panelHtml = renderToStaticMarkup(
     React.createElement(clientExports.ToolkitSidebarPanel, {

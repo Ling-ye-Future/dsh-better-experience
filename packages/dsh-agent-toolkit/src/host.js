@@ -52,6 +52,8 @@ export const Config = z.object({
     .description('Enable layered workspace memory (/remember, /learn, /init) and sidebar manager.'),
   enableBoost: z.boolean().default(true).volatile()
     .description('Enable /boost deep-reasoning mode and composer Boost capsule.'),
+  showBoostCapsule: z.boolean().default(true).volatile()
+    .description('Display the Boost capsule button in the session composer toolbar.'),
 });
 
 function readVolatile(value, fallback) {
@@ -66,6 +68,7 @@ function readToolkitConfig(rawConfig) {
     enableReview: readVolatile(rawConfig?.enableReview, true) !== false,
     enableMemory: readVolatile(rawConfig?.enableMemory, true) !== false,
     enableBoost: readVolatile(rawConfig?.enableBoost, true) !== false,
+    showBoostCapsule: readVolatile(rawConfig?.showBoostCapsule, true) !== false,
   };
 }
 

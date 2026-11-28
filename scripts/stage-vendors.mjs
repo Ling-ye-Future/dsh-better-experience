@@ -44,6 +44,7 @@ const PACK_DIRECTORIES = [
   { pkgName: '@local/dsh-grill-me', sourceDir: path.join(repoRoot, 'packages', 'dsh-grill-me') },
   { pkgName: '@local/dsh-better-view', sourceDir: path.join(repoRoot, 'packages', 'dsh-better-view') },
   { pkgName: '@local/dsh-agent-toolkit', sourceDir: path.join(repoRoot, 'packages', 'dsh-agent-toolkit') },
+  { pkgName: '@local/dsh-agents-debate', sourceDir: path.join(repoRoot, 'packages', 'dsh-agents-debate') },
 ];
 
 async function runNpmPackReadOnly(sourceDir, destinationDir) {
@@ -143,6 +144,11 @@ const outDoc = new YAML.Document([
         disabled: guardForModule('@local/dsh-agent-toolkit', 'exp-agent-toolkit'),
       },
       {
+        id: 'exp-agents-debate',
+        name: '@local/dsh-agents-debate',
+        disabled: guardForModule('@local/dsh-agents-debate', 'exp-agents-debate'),
+      },
+      {
         id: 'exp-better-view',
         name: '@local/dsh-better-view',
         disabled: guardForModule('@local/dsh-better-view', 'exp-better-view'),
@@ -197,7 +203,7 @@ const outDoc = new YAML.Document([
 
 outDoc.commentBefore = [
   ' @local/dsh-better-experience aggregate bundle patch',
-  ' Mounts all 10 included experience plugins plus the suite status overview,',
+  ' Mounts all 12 included experience plugins plus the suite status overview,',
   ' with automatic double-mount guards when any module is already installed standalone.',
 ].join('\n');
 

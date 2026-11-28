@@ -74,6 +74,23 @@ function ToolkitTabIcon({ size = 16 }) {
   );
 }
 
+const COMPOSER_HUB_FLAG = '__DSH_EXPERIENCE_COMPOSER_HUB__';
+const COMPOSER_HUB_EVENT = 'dsh-experience-composer-hub';
+
+function useComposerHubActive() {
+  const [hubActive, setHubActive] = useState(
+    () => typeof window !== 'undefined' && Boolean(window[COMPOSER_HUB_FLAG]),
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+    const sync = () => setHubActive(Boolean(window[COMPOSER_HUB_FLAG]));
+    sync();
+    window.addEventListener(COMPOSER_HUB_EVENT, sync);
+    return () => window.removeEventListener(COMPOSER_HUB_EVENT, sync);
+  }, []);
+  return hubActive;
+}
+
 export function BoostCapsuleControl(props) {
   const {
     sessionId: injectedSessionId,
@@ -84,6 +101,7 @@ export function BoostCapsuleControl(props) {
   } = props;
   const sessionId = injectedSessionId ?? props.session?.id;
   const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
+  const hubActive = useComposerHubActive();
 
   useEffect(ensureStyles, []);
 
@@ -92,14 +110,20 @@ export function BoostCapsuleControl(props) {
 
   const [fallbackBoost, setFallbackBoost] = useState({ active: false, pending: false });
   const [enabledInConfig, setEnabledInConfig] = useState(true);
+  const [showCapsuleInConfig, setShowCapsuleInConfig] = useState(true);
   const [busy, setBusy] = useState(false);
 
   const refreshState = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
     try {
       const data = await callToolkitRpc({ action: 'boost-state', sessionId });
-      if (data.config && typeof data.config.enableBoost === 'boolean') {
-        setEnabledInConfig(data.config.enableBoost);
+      if (data.config) {
+        if (typeof data.config.enableBoost === 'boolean') {
+          setEnabledInConfig(data.config.enableBoost);
+        }
+        if (typeof data.config.showBoostCapsule === 'boolean') {
+          setShowCapsuleInConfig(data.config.showBoostCapsule);
+        }
       }
       if (data.boost) setFallbackBoost(data.boost);
     } catch {
@@ -108,18 +132,20 @@ export function BoostCapsuleControl(props) {
   }, [sessionId]);
 
   useEffect(() => {
-    if (!sessionId || hasLiveProjection) return undefined;
+    if (!sessionId || hubActive) return undefined;
     void refreshState();
-    if (typeof window === 'undefined') return undefined;
+    if (hasLiveProjection || typeof window === 'undefined' || typeof window.setInterval !== 'function') {
+      return undefined;
+    }
     const timer = window.setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         void refreshState();
       }
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [sessionId, hasLiveProjection, refreshState]);
+  }, [sessionId, hubActive, hasLiveProjection, refreshState]);
 
-  if (!sessionId || !enabledInConfig) return null;
+  if (hubActive || !sessionId || !enabledInConfig || !showCapsuleInConfig) return null;
 
   const boostView = projectedBoost ?? fallbackBoost;
   const boostOn = effectiveActive(boostView);

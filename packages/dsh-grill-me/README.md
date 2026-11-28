@@ -9,7 +9,7 @@
 已取得本地 `.tgz` 时，可在 PowerShell 中执行：
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-grill-me-0.1.1.tgz" -ErrorAction Stop).Path
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-grill-me-0.1.2.tgz" -ErrorAction Stop).Path
 dsh plugin --profile desktop add "$archive"
 ```
 
@@ -17,13 +17,13 @@ dsh plugin --profile desktop add "$archive"
 
 ## 第一次使用
 
-输入框中的三个开关分别控制不同模式：
+输入框右侧展示紧凑的 `[⚡ P&G | ▾]` 组合胶囊（可通过 `showComposerCapsule` 配置隐藏）：
 
 | 开关 | 用途 |
 | --- | --- |
 | `P&G` | 同时切换计划模式和 Grill-Me。适合需要先澄清再提交计划的任务。 |
-| `Plan` | 只切换 DSH 计划模式。 |
-| `Grill` | 只切换 Grill-Me。适合先梳理取舍，不急于起草计划。 |
+| `▾ → Plan` | 只切换 DSH 计划模式（单开时自动外露 `Plan` 徽章）。 |
+| `▾ → Grill` | 只切换 Grill-Me（单开时自动外露 `Grill` 徽章）。适合先梳理取舍，不急于起草计划。 |
 
 在新会话点击 `P&G`，再发出需求。Grill-Me 会提示 Agent 先查可核实的事实，沿决策树一次澄清一个关键问题，并把推荐项放在前面。只想使用访谈时，在输入框发送 `/grill-me`，也可在命令后直接附上需求。
 

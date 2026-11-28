@@ -283,4 +283,28 @@ test('built client bundle loads via __ModuleLoader__ and renders capsule buttons
   );
   assert.match(html, /data-both-active="true"/);
   assert.match(html, /P&amp;G/);
+  assert.doesNotMatch(html, /dgm-btn-plan/);
+
+  // Single-mode active auto-exposes the active sub-mode badge beside P&G
+  const singlePlanHtml = renderToStaticMarkup(
+    React.createElement(exportsObj.GrillCapsuleControl, {
+      sessionId: 'session-demo',
+      useProjection: key => (key === 'plan' ? { active: true, pending: false } : { active: false, pending: false }),
+    }),
+  );
+  assert.match(singlePlanHtml, /dgm-btn-plan/);
+
+  // Yields cleanly when Suite Composer Hub is active
+  sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__ = true;
+  try {
+    const yielded = renderToStaticMarkup(
+      React.createElement(exportsObj.GrillCapsuleControl, {
+        sessionId: 'session-demo',
+        useProjection: () => ({ active: true, pending: false }),
+      }),
+    );
+    assert.equal(yielded, '');
+  } finally {
+    delete sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__;
+  }
 });
