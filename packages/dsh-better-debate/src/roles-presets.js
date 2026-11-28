@@ -266,6 +266,10 @@ export const DEFAULT_PATROL_TASKS = [
   '核查主对话最新执行进展、Git 代码改动、运行日志与目标完成度，必要时直接提醒主对话继续推进或纠偏',
 ];
 
+export const DEFAULT_BOT_TASKS = [
+  '根据主对话每轮回复中的下一步建议与整体目标，自动安排并派发下一项具体任务，全部完成后自动停止',
+];
+
 export function sanitizeCustomRoleId(rawName = '') {
   const base = String(rawName)
     .toLowerCase()

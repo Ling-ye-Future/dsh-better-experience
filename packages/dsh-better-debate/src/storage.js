@@ -134,21 +134,29 @@ export function workspaceDebateRoot(cwd) {
 
 export function formatDebateMarkdown(record) {
   if (record.patrol) {
+    const isBot = record.patrol.trigger === 'turn_end';
     const goal = record.participants?.[0]?.task || record.sharedGoal || record.topic || '(未设置)';
+    const channelLabel = record.patrol.targetChannel === 'group'
+      ? '指定群聊'
+      : record.patrol.targetChannel === 'auto'
+        ? '自动二选一（主会话 / 群聊）'
+        : '主会话';
     const lines = [
-      `# 定时巡检记录：${record.topic || '(未命名巡检)'}`,
+      `# ${isBot ? '自动推进 (Bot) 记录' : '定时巡检记录'}：${record.topic || '(未命名)'}`,
       '',
-      `- **巡检 ID**：\`${record.id}\``,
-      `- **状态**：\`${record.patrol.enabled ? '定时运行中' : record.phase}\``,
-      `- **巡检进度**：\`${record.patrol.runCount ?? 0}/${record.patrol.maxRuns ?? 0}\` 次（间隔 ${record.patrol.intervalMinutes ?? 5} 分钟）`,
+      `- **记录 ID**：\`${record.id}\``,
+      `- **状态**：\`${record.patrol.enabled ? (isBot ? '监听主会话中' : '定时运行中') : record.phase}\``,
+      isBot
+        ? `- **推进进度**：\`${record.patrol.runCount ?? 0}/${record.patrol.maxRuns ?? 0}\` 轮（派发通道：${channelLabel}）`
+        : `- **巡检进度**：\`${record.patrol.runCount ?? 0}/${record.patrol.maxRuns ?? 0}\` 次（间隔 ${record.patrol.intervalMinutes ?? 5} 分钟）`,
       `- **最近结论**：\`${record.patrol.lastVerdict || '-'}\``,
       `- **更新时间**：${record.updatedAt}`,
       '',
-      '## 巡检目标',
+      `## ${isBot ? '推进目标与要求' : '巡检目标'}`,
       '',
       goal,
       '',
-      '## 巡检时间线',
+      `## ${isBot ? '推进时间线' : '巡检时间线'}`,
       '',
     ];
 

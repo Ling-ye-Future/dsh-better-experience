@@ -152,6 +152,8 @@ function summarizeDebateList(records = []) {
     turnCount: d.turnCount ?? 0,
     maxTurns: d.maxTurns ?? 6,
     isPatrol: Boolean(d.patrol),
+    isBot: d.patrol?.trigger === 'turn_end',
+    targetChannel: d.patrol?.targetChannel || 'main',
     patrolEnabled: Boolean(d.patrol?.enabled),
     patrolRunCount: d.patrol?.runCount ?? 0,
     patrolMaxRuns: d.patrol?.maxRuns ?? 0,
@@ -293,11 +295,15 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
       if (!record?.sessionId) return { delivered: false };
       const msgBody = String(decision?.messageToMain ?? '').trim();
       if (!msgBody) return { delivered: false };
+      const isBot = record.patrol?.trigger === 'turn_end';
       const goal = record.participants?.[0]?.task || record.sharedGoal || record.topic;
-      const roundLabel = record.patrol?.runCount ? `第 ${record.patrol.runCount} 次巡检` : '巡检';
+      const roundNo = record.patrol?.runCount;
+      const header = isBot
+        ? `[自动推进 Bot · ${roundNo ? `第 ${roundNo} 步` : '下一步'}任务安排]`
+        : `[定时巡检 · ${roundNo ? `第 ${roundNo} 次巡检` : '巡检'}跟进提醒]`;
       const prompt = [
-        `[定时巡检 · ${roundLabel}跟进提醒]`,
-        goal ? `巡检目标：${goal}` : '',
+        header,
+        goal ? `${isBot ? '推进目标' : '巡检目标'}：${goal}` : '',
         '',
         msgBody,
       ].filter(Boolean).join('\n');
@@ -348,11 +354,22 @@ export function apply(ctx, rawConfig) {
     handoffDebateToSession,
   } = runtime;
 
-  // 1. Global session event listener for Execution Supervisor.
+  // 1. Global session event listener for Execution Supervisor & Auto-Advance Bot.
   if (typeof ctx.on === 'function') {
     const offEvent = ctx.on('session/event', (session, event) => {
-      if (!getCfg().enableSupervisor) return;
-      void supervisorEngine.handleSessionEvent(session, event).catch(() => {});
+      const cfg = getCfg();
+      if (cfg.enableSupervisor) {
+        void supervisorEngine.handleSessionEvent(session, event).catch(() => {});
+      }
+      if (cfg.enableDebate) {
+        debateEngine.observeSessionEvent(session, event, {
+          isPlanMode: () => {
+            const projections = readServiceSafe(ctx, 'sessionProjections');
+            const snap = projections?.snapshot?.(session, ['plan']);
+            return Boolean(snap?.values?.plan?.active);
+          },
+        });
+      }
     }, { global: true });
 
     if (typeof ctx.effect === 'function' && typeof offEvent === 'function') {

@@ -389,3 +389,193 @@ test('Scheduled Patrol runs streamlined single-agent check (2 LLM calls/tick), a
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gates, and dispatches tasks to Main Session or Group Chat', async () => {
+  const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-bot-global-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'dad-bot-ws-'));
+  await writeFile(path.join(cwd, 'api.js'), 'export const v = 1;\n', 'utf8');
+
+  let sessionEvents = [];
+  let botScenario = 'MAIN_NEXT';
+  let capturedBotPrompts = [];
+  const steeredMain = [];
+
+  const mockSession = {
+    header: { id: 'sess-bot', cwd },
+    snapshotEvents: () => sessionEvents,
+  };
+
+  const mockCtx = {
+    sessions: {
+      get: () => mockSession,
+    },
+    agents: {
+      get: () => ({
+        steer(msg) { steeredMain.push(msg); },
+      }),
+    },
+    agentDefaultModel: {
+      currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+    },
+    llm: {
+      async *stream({ system, messages }) {
+        const userText = messages[0]?.content?.[0]?.text || '';
+        if (system.includes('只读取证规划器')) {
+          yield { delta: '{"queries": []}' };
+          return;
+        }
+        if (userText.includes('自动推进总目标与准则')) {
+          capturedBotPrompts.push(`${system}\n${userText}`);
+          if (botScenario === 'MAIN_NEXT') {
+            yield {
+              delta: '主对话已完成核心路由，下一步按建议补齐单元测试。\n```json\n{"verdict":"PROGRESSING","target":"main","message":"请按你提出的下一步第 1 项，为 api.js 编写边界单元测试并运行验证。"}\n```',
+            };
+          } else if (botScenario === 'GROUP_DISPATCH') {
+            yield {
+              delta: '当前存在缓存一致性架构取舍，先派发到群聊由多角色评估。\n```json\n{"verdict":"PROGRESSING","target":"group","message":"请评估 api.js 引入本地缓存后的失效边界与并发一致性风险"}\n```',
+            };
+          } else {
+            yield {
+              delta: '全部步骤及单测均已验证通过，任务收官。\n```json\n{"verdict":"DONE","target":"none","message":""}\n```',
+            };
+          }
+          return;
+        }
+        if (system.includes('物理盲审隔离锁')) {
+          yield { delta: '群成员独立评估：建议采用写穿失效策略 [Verified: api.js#L1-L1]' };
+          return;
+        }
+        if (system.includes('你是群组交锋调度器')) {
+          yield { delta: '{"action": "converge", "reason": "群内评估完成"}' };
+          return;
+        }
+        if (system.includes('反和稀泥终局收敛')) {
+          yield {
+            delta: JSON.stringify({
+              recommendedDirection: '采用写穿缓存方案',
+              evidenceSummary: ['api.js'],
+              preservedDissent: [],
+              falsificationCriteria: '并发测试失败即回退',
+            }),
+          };
+          return;
+        }
+        yield { delta: '收到 Bot 任务，补充评估结论。' };
+      },
+    },
+  };
+
+  const runtime = createHostRuntime(mockCtx, { globalDir });
+  const { debateEngine: engine } = runtime;
+  engine.turnEndDebounceMs = 20;
+
+  const waitForMs = ms => new Promise(r => setTimeout(r, ms));
+
+  try {
+    // Pre-create an existing ordinary group chat in workspace to verify targeted group dispatch
+    const groupStarted = await engine.startDebate({
+      sessionId: 'sess-bot',
+      cwd,
+      mode: 'tasks',
+      agentTasks: [
+        { task: '负责接口架构审查' },
+        { task: '负责测试与边界核对' },
+      ],
+      maxTurns: 2,
+    });
+    await groupStarted.completion;
+
+    // Start Auto-Advance Bot in standby mode (runImmediately: false) waiting for main session turn/end
+    const botStarted = await engine.startDebate({
+      sessionId: 'sess-bot',
+      cwd,
+      patrol: {
+        enabled: true,
+        trigger: 'turn_end',
+        targetChannel: 'main',
+        maxRuns: 5,
+      },
+      runImmediately: false,
+    });
+    assert.equal(botStarted.record.patrol.trigger, 'turn_end');
+    assert.equal(engine.getLiveSessionSummary('sess-bot').patrolActive, true);
+
+    // 1. Gate test A: Main session calls `ask_user_question` via PTC `run_code` -> Bot MUST yield!
+    sessionEvents = [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'tool/call', data: { name: 'run_code', args: { code: 'return await tools.ask_user_question({ questions: [] })' } } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
+    ];
+    engine.observeSessionEvent(mockSession, sessionEvents[0]);
+    engine.observeSessionEvent(mockSession, sessionEvents[1]);
+    engine.observeSessionEvent(mockSession, sessionEvents[2]);
+    await waitForMs(60);
+    assert.equal(steeredMain.length, 0);
+    assert.ok(botStarted.record.messages.some(m => m.text.includes('等待你的回答')));
+
+    // 2. Gate test B: User manually stops turn (`aborted`) -> Bot MUST yield!
+    engine.observeSessionEvent(mockSession, { type: 'turn/start', data: { turn: 2 } });
+    engine.observeSessionEvent(mockSession, { type: 'turn/end', data: { turn: 2, reason: { kind: 'aborted' } } });
+    await waitForMs(60);
+    assert.equal(steeredMain.length, 0);
+
+    // 3. Normal turn/end with long reply + trailing "下一步建议" -> Bot captures tail & dispatches next task to Main Session!
+    const longPrefix = '已完成阶段一重构。\n'.repeat(40);
+    const tailNextStep = '### 下一步建议\n1. 为 api.js 编写边界单元测试\n2. 更新接口文档';
+    sessionEvents = [
+      { type: 'turn/start', data: { turn: 3 } },
+      {
+        type: 'response/message',
+        data: {
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: `${longPrefix}\n${tailNextStep}` }],
+          },
+        },
+      },
+      { type: 'turn/end', data: { turn: 3, reason: { kind: 'normal' } } },
+    ];
+    engine.observeSessionEvent(mockSession, sessionEvents[0]);
+    engine.observeSessionEvent(mockSession, sessionEvents[2]);
+    await waitForMs(120);
+
+    assert.equal(steeredMain.length, 1);
+    assert.match(capturedBotPrompts[0], /为 api\.js 编写边界单元测试/);
+    assert.match(steeredMain[0].content[0].text, /\[自动推进 Bot · 第 1 步任务安排\]/);
+    assert.match(steeredMain[0].content[0].text, /编写边界单元测试/);
+
+    // 4. Switch Bot targetChannel to `group` -> next turn/end dispatches task to the Group Chat (with BOT sender badge) and does NOT steer Main Session!
+    await engine.updatePatrol({
+      cwd,
+      sessionId: 'sess-bot',
+      debateId: botStarted.debateId,
+      patch: { targetChannel: 'group', targetDebateId: groupStarted.debateId },
+    });
+    botScenario = 'GROUP_DISPATCH';
+    engine.observeSessionEvent(mockSession, { type: 'turn/start', data: { turn: 4 } });
+    engine.observeSessionEvent(mockSession, { type: 'turn/end', data: { turn: 4, reason: { kind: 'normal' } } });
+    await waitForMs(180);
+
+    assert.equal(steeredMain.length, 1); // Main session NOT steered!
+    const updatedGroup = await engine.getSessionDebateSnapshot(cwd, 'sess-bot', groupStarted.debateId);
+    assert.ok(updatedGroup.messages.some(m => m.roleBadge === 'BOT' && m.text.includes('失效边界')));
+    const updatedBot = await engine.getSessionDebateSnapshot(cwd, 'sess-bot', botStarted.debateId);
+    assert.ok(updatedBot.messages.some(m => m.linkedDebateId === groupStarted.debateId));
+
+    // 5. DONE verdict -> automatically disables Bot!
+    botScenario = 'DONE';
+    engine.observeSessionEvent(mockSession, { type: 'turn/start', data: { turn: 5 } });
+    engine.observeSessionEvent(mockSession, { type: 'turn/end', data: { turn: 5, reason: { kind: 'normal' } } });
+    for (let i = 0; i < 30 && engine.getLiveSessionSummary('sess-bot').patrolActive; i += 1) {
+      await waitForMs(40);
+    }
+    const finalBot = await engine.getSessionDebateSnapshot(cwd, 'sess-bot', botStarted.debateId);
+    assert.equal(finalBot.patrol.lastVerdict, 'DONE');
+    assert.equal(finalBot.patrol.enabled, false);
+    assert.equal(engine.getLiveSessionSummary('sess-bot').patrolActive, false);
+  } finally {
+    engine.disposeAll();
+    await rm(globalDir, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

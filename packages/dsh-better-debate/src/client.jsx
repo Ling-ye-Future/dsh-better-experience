@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
-import { BUILTIN_ROLES, DEBATE_TEMPLATES, DEFAULT_PATROL_TASKS } from './roles-presets.js';
+import { BUILTIN_ROLES, DEBATE_TEMPLATES, DEFAULT_BOT_TASKS, DEFAULT_PATROL_TASKS } from './roles-presets.js';
 import css from './styles.css';
 
 const PLUGIN_ID = '@local/dsh-better-debate';
@@ -66,6 +66,13 @@ function decodeRouteValue(val) {
 
 function formatShortTime(iso) {
   if (!iso || typeof iso !== 'string') return '';
+  const parsed = new Date(iso);
+  if (!Number.isNaN(parsed.getTime())) {
+    const hh = String(parsed.getHours()).padStart(2, '0');
+    const mm = String(parsed.getMinutes()).padStart(2, '0');
+    const ss = String(parsed.getSeconds()).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
   const timePart = iso.slice(11, 19);
   if (timePart) return timePart;
   return iso.slice(0, 16);
@@ -278,6 +285,10 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
   const [patrolIntervalMin, setPatrolIntervalMin] = useState(5);
   const [patrolMaxRuns, setPatrolMaxRuns] = useState(12);
   const [patrolRunNow, setPatrolRunNow] = useState(true);
+  const [botTargetChannel, setBotTargetChannel] = useState('main');
+  const [botTargetDebateId, setBotTargetDebateId] = useState('');
+  const [botMaxRuns, setBotMaxRuns] = useState(10);
+  const [botRunNow, setBotRunNow] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [templateId, setTemplateId] = useState(DEFAULT_TEMPLATE.id);
@@ -463,6 +474,8 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
             turnCount: payload.record.turnCount ?? 0,
             maxTurns: payload.record.maxTurns ?? 6,
             isPatrol: Boolean(payload.record.patrol),
+            isBot: payload.record.patrol?.trigger === 'turn_end',
+            targetChannel: payload.record.patrol?.targetChannel || 'main',
             patrolEnabled: Boolean(payload.record.patrol?.enabled),
             patrolRunCount: payload.record.patrol?.runCount ?? 0,
             patrolMaxRuns: payload.record.patrol?.maxRuns ?? 0,
@@ -663,16 +676,17 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
 
   const handleSwitchSetupMode = (nextMode) => {
     setSetupMode(nextMode);
-    if (nextMode === 'patrol') {
+    const autoDefaults = new Set([...DEFAULT_PATROL_TASKS, ...DEFAULT_BOT_TASKS]);
+    if (nextMode === 'patrol' || nextMode === 'bot') {
+      const seed = nextMode === 'bot' ? DEFAULT_BOT_TASKS : DEFAULT_PATROL_TASKS;
       setTaskRows((prev) => {
-        const firstFilled = prev.find(r => r.task.trim() || r.route);
-        return firstFilled ? [firstFilled] : createInitialTaskRows(DEFAULT_PATROL_TASKS);
+        const firstCustom = prev.find(r => (r.task.trim() && !autoDefaults.has(r.task.trim())) || r.route);
+        return firstCustom ? [firstCustom] : createInitialTaskRows(seed);
       });
     } else if (nextMode === 'tasks') {
       setTaskRows((prev) => {
-        const isUnchangedPatrolDefault = prev.length === DEFAULT_PATROL_TASKS.length
-          && prev.every((r, i) => r.task === DEFAULT_PATROL_TASKS[i] && !r.route);
-        if (isUnchangedPatrolDefault) return createInitialTaskRows();
+        const isUnchangedAutoDefault = prev.length === 1 && autoDefaults.has(prev[0].task.trim()) && !prev[0].route;
+        if (isUnchangedAutoDefault) return createInitialTaskRows();
         return prev.length < 2
           ? [...prev, { id: `task_${Date.now()}_2`, task: '', showModel: false, route: '' }]
           : prev;
@@ -680,9 +694,14 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     }
   };
 
-  const visibleTaskRows = setupMode === 'patrol' ? taskRows.slice(0, 1) : taskRows;
+  const isSingleAutoSetup = setupMode === 'patrol' || setupMode === 'bot';
+  const visibleTaskRows = isSingleAutoSetup ? taskRows.slice(0, 1) : taskRows;
   const validTaskRows = visibleTaskRows.filter(r => r.task.trim().length > 0);
-  const isTaskBasedSetup = setupMode === 'tasks' || setupMode === 'patrol';
+  const isTaskBasedSetup = setupMode === 'tasks' || isSingleAutoSetup;
+  const availableGroupChats = useMemo(
+    () => recentDebates.filter(d => !d.isPatrol),
+    [recentDebates],
+  );
   const canStartSetup = isTaskBasedSetup
     ? validTaskRows.length > 0
     : topicInput.trim().length > 0;
@@ -698,23 +717,39 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
         ? {
           patrol: {
             enabled: true,
+            trigger: 'timer',
             intervalMinutes: patrolIntervalMin,
             maxRuns: patrolMaxRuns,
           },
           runImmediately: patrolRunNow,
         }
-        : {};
+        : setupMode === 'bot'
+          ? {
+            patrol: {
+              enabled: true,
+              trigger: 'turn_end',
+              targetChannel: botTargetChannel,
+              targetDebateId: botTargetChannel === 'main' ? '' : botTargetDebateId,
+              maxRuns: botMaxRuns,
+            },
+            runImmediately: botRunNow,
+          }
+          : {};
 
       const payload = isTaskBasedSetup
         ? {
           action: 'debate-start',
           sessionId,
           mode: 'tasks',
-          topic: setupMode === 'patrol' ? '' : sharedGoalInput.trim(),
-          maxTurns: setupMode === 'patrol' ? 1 : setupMaxTurns,
+          topic: isSingleAutoSetup ? '' : sharedGoalInput.trim(),
+          maxTurns: isSingleAutoSetup ? 1 : setupMaxTurns,
           agentTasks: validTaskRows.map((row, idx) => ({
-            name: setupMode === 'patrol' ? t('patrolAgentName') : t('agentLabel').replace('{num}', String(idx + 1)),
-            avatar: setupMode === 'patrol' ? '巡' : `A${idx + 1}`,
+            name: setupMode === 'bot'
+              ? t('botAgentName')
+              : setupMode === 'patrol'
+                ? t('patrolAgentName')
+                : t('agentLabel').replace('{num}', String(idx + 1)),
+            avatar: setupMode === 'bot' ? 'Bot' : setupMode === 'patrol' ? '巡' : `A${idx + 1}`,
             task: row.task.trim(),
             route: decodeRouteValue(row.route),
           })),
@@ -737,7 +772,12 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
       setGroupDrawerOpen(false);
       setChatCollapsed(false);
       if (isTaskBasedSetup) {
-        setTaskRows(createInitialTaskRows(setupMode === 'patrol' ? DEFAULT_PATROL_TASKS : ['', '']));
+        const resetSeed = setupMode === 'bot'
+          ? DEFAULT_BOT_TASKS
+          : setupMode === 'patrol'
+            ? DEFAULT_PATROL_TASKS
+            : ['', ''];
+        setTaskRows(createInitialTaskRows(resetSeed));
         setSharedGoalInput('');
       } else {
         setTopicInput('');
@@ -1068,16 +1108,17 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
   const showSetupView = subTab === 'debate' && (!activeDebate || setupOpen);
   const showChatRoom = subTab === 'debate' && Boolean(activeDebate) && !setupOpen;
   const isPatrolChat = Boolean(activeDebate?.patrol);
+  const isBotChat = activeDebate?.patrol?.trigger === 'turn_end';
 
   const phaseLabel = activeDebate
     ? isPatrolChat
       ? isDebateRunning
-        ? t('phasePatrolRunning')
+        ? t(isBotChat ? 'phaseBotRunning' : 'phasePatrolRunning')
         : activeDebate.phase === 'aborted'
           ? t('phaseAborted')
           : activeDebate.phase === 'error'
             ? t('phaseError')
-            : t('phasePatrolIdle')
+            : t(isBotChat ? 'phaseBotIdle' : 'phasePatrolIdle')
       : activeDebate.phase === 'blind_round'
         ? t('phaseBlind')
         : activeDebate.phase === 'free_debate'
@@ -1215,13 +1256,17 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                       )}
                     </div>
                     <div className="dad-subtle">
-                      {item.isPatrol
-                        ? t('patrolProgress')
+                      {item.isBot
+                        ? t('botProgress')
                           .replace('{current}', String(item.patrolRunCount ?? 0))
-                          .replace('{max}', String(item.patrolMaxRuns || 12))
-                        : t('stepsProgress')
-                          .replace('{current}', String(item.turnCount ?? 0))
-                          .replace('{max}', String(item.maxTurns ?? 6))}
+                          .replace('{max}', String(item.patrolMaxRuns || 10))
+                        : item.isPatrol
+                          ? t('patrolProgress')
+                            .replace('{current}', String(item.patrolRunCount ?? 0))
+                            .replace('{max}', String(item.patrolMaxRuns || 12))
+                          : t('stepsProgress')
+                            .replace('{current}', String(item.turnCount ?? 0))
+                            .replace('{max}', String(item.maxTurns ?? 6))}
                       {typeof item.messageCount === 'number' ? ` · ${item.messageCount} 条消息` : ''}
                       {item.updatedAt ? ` · ${formatShortTime(item.updatedAt)}` : ''}
                     </div>
@@ -1345,10 +1390,14 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 {(isDebateRunning || activeDebate.patrol?.enabled) && <span className="dad-dot" data-verdict="PASS" />}
                 <span className="dad-meta">
                   {activeDebate.patrol?.enabled && !isDebateRunning
-                    ? t('patrolActiveBadge')
-                      .replace('{next}', formatCountdown(activeDebate.patrol.nextRunAt, nowMs))
-                      .replace('{count}', String(activeDebate.patrol.runCount ?? 0))
-                      .replace('{max}', String(activeDebate.patrol.maxRuns ?? 12))
+                    ? (isBotChat
+                      ? t('botListeningBadge')
+                        .replace('{count}', String(activeDebate.patrol.runCount ?? 0))
+                        .replace('{max}', String(activeDebate.patrol.maxRuns ?? 10))
+                      : t('patrolActiveBadge')
+                        .replace('{next}', formatCountdown(activeDebate.patrol.nextRunAt, nowMs))
+                        .replace('{count}', String(activeDebate.patrol.runCount ?? 0))
+                        .replace('{max}', String(activeDebate.patrol.maxRuns ?? 12)))
                     : phaseLabel}
                 </span>
               </div>
@@ -1356,13 +1405,29 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
               <div className="dad-row" style={{ gap: 5 }}>
                 {isPatrolChat ? (
                   <>
+                    {isBotChat && (
+                      <select
+                        className="dad-select"
+                        style={{ width: 'auto', padding: '1px 6px', fontSize: 11 }}
+                        value={activeDebate.patrol?.targetChannel || 'main'}
+                        disabled={busy}
+                        onChange={(e) => {
+                          void handlePatchPatrol({ targetChannel: e.target.value });
+                        }}
+                        aria-label={t('botTargetLabel')}
+                      >
+                        <option value="main">{t('botTargetMain')}</option>
+                        <option value="group">{t('botTargetGroup')}</option>
+                        <option value="auto">{t('botTargetAuto')}</option>
+                      </select>
+                    )}
                     <button
                       type="button"
                       className="dad-btn dad-btn-xs"
                       disabled={busy || isDebateRunning}
                       onClick={() => { void handleContinueDebate(1, true); }}
                     >
-                      {t('patrolNowBtn')}
+                      {t(isBotChat ? 'botNowBtn' : 'patrolNowBtn')}
                     </button>
                     {activeDebate.patrol.enabled ? (
                       <button
@@ -1371,7 +1436,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                         disabled={busy}
                         onClick={() => { void handlePatchPatrol({ enabled: false }); }}
                       >
-                        {t('patrolPauseBtn')}
+                        {t(isBotChat ? 'botPauseBtn' : 'patrolPauseBtn')}
                       </button>
                     ) : (
                       <button
@@ -1381,15 +1446,18 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                         onClick={() => {
                           void handlePatchPatrol({
                             enabled: true,
+                            trigger: isBotChat ? 'turn_end' : 'timer',
                             intervalMinutes: activeDebate.patrol?.intervalMinutes || patrolIntervalMin,
-                            maxRuns: activeDebate.patrol?.maxRuns || patrolMaxRuns,
+                            maxRuns: activeDebate.patrol?.maxRuns || (isBotChat ? botMaxRuns : patrolMaxRuns),
                           });
                         }}
                       >
-                        {t('patrolEnableBtn').replace(
-                          '{min}',
-                          String(activeDebate.patrol?.intervalMinutes || patrolIntervalMin),
-                        )}
+                        {isBotChat
+                          ? t('botEnableBtn')
+                          : t('patrolEnableBtn').replace(
+                            '{min}',
+                            String(activeDebate.patrol?.intervalMinutes || patrolIntervalMin),
+                          )}
                       </button>
                     )}
                   </>
@@ -1484,16 +1552,28 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
             ) : (
               <>
                 <div className="dad-sys-tip">
-                  {isPatrolChat
-                    ? t('sysPatrolCreated').replace('{goal}', activeDebate.participants?.[0]?.task || activeDebate.topic)
-                    : t('sysGroupCreated').replace('{count}', String(activeDebate.participants?.length || 0))}
+                  {isBotChat
+                    ? t('sysBotCreated').replace('{goal}', activeDebate.participants?.[0]?.task || activeDebate.topic)
+                    : isPatrolChat
+                      ? t('sysPatrolCreated').replace('{goal}', activeDebate.participants?.[0]?.task || activeDebate.topic)
+                      : t('sysGroupCreated').replace('{count}', String(activeDebate.participants?.length || 0))}
                 </div>
 
                 {(activeDebate.messages || []).map((msg) => {
                   if (msg.roleId === 'system') {
                     return (
                       <div key={msg.id} className="dad-sys-tip">
-                        {msg.text}
+                        <span>{msg.text}</span>
+                        {msg.linkedDebateId && (
+                          <button
+                            type="button"
+                            className="dad-pill dad-pill-link"
+                            style={{ marginLeft: 6 }}
+                            onClick={() => { void loadOverview(msg.linkedDebateId); }}
+                          >
+                            {t('viewGroupChatBtn')}
+                          </button>
+                        )}
                       </div>
                     );
                   }
@@ -1512,7 +1592,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                             <div className="dad-msg-text">{msg.text}</div>
                           </div>
                         </div>
-                        <span className="dad-avatar dad-avatar-self">我</span>
+                        <span className="dad-avatar dad-avatar-self">{msg.roleAvatar || '我'}</span>
                       </div>
                     );
                   }
@@ -1692,7 +1772,13 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 type="text"
                 className="dad-input"
                 style={{ flex: 1 }}
-                placeholder={isPatrolChat ? t('patrolInterjectPlaceholder') : t('interjectPlaceholder')}
+                placeholder={
+                  isBotChat
+                    ? t('botInterjectPlaceholder')
+                    : isPatrolChat
+                      ? t('patrolInterjectPlaceholder')
+                      : t('interjectPlaceholder')
+                }
                 value={interjectInput}
                 onChange={e => setInterjectInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -1747,6 +1833,14 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                   >
                     {t('modePatrol')}
                   </button>
+                  <button
+                    type="button"
+                    className="dad-seg-btn"
+                    data-active={String(setupMode === 'bot')}
+                    onClick={() => handleSwitchSetupMode('bot')}
+                  >
+                    {t('modeBot')}
+                  </button>
                 </div>
 
                 {activeDebate && (
@@ -1763,21 +1857,29 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
               {isTaskBasedSetup ? (
                 <>
                   <div className="dad-meta">
-                    {setupMode === 'patrol' ? t('modePatrolHint') : t('modeTasksHint')}
+                    {setupMode === 'bot'
+                      ? t('modeBotHint')
+                      : setupMode === 'patrol'
+                        ? t('modePatrolHint')
+                        : t('modeTasksHint')}
                   </div>
 
                   {visibleTaskRows.map((row, idx) => (
                     <div key={row.id} className="dad-task-row">
                       <div className="dad-task-main">
-                        <span className="dad-avatar">{setupMode === 'patrol' ? '巡' : `A${idx + 1}`}</span>
+                        <span className="dad-avatar">
+                          {setupMode === 'bot' ? 'Bot' : setupMode === 'patrol' ? '巡' : `A${idx + 1}`}
+                        </span>
                         <input
                           type="text"
                           className="dad-input"
                           style={{ flex: 1 }}
                           placeholder={
-                            setupMode === 'patrol'
-                              ? t('patrolGoalPlaceholder')
-                              : t('agentTaskPlaceholder').replace('{num}', String(idx + 1))
+                            setupMode === 'bot'
+                              ? t('botGoalPlaceholder')
+                              : setupMode === 'patrol'
+                                ? t('patrolGoalPlaceholder')
+                                : t('agentTaskPlaceholder').replace('{num}', String(idx + 1))
                           }
                           value={row.task}
                           onChange={e => updateTaskRow(idx, { task: e.target.value })}
@@ -1796,7 +1898,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                         >
                           {t('agentModelBtn')}
                         </button>
-                        {setupMode !== 'patrol' && taskRows.length > 1 && (
+                        {!isSingleAutoSetup && taskRows.length > 1 && (
                           <button
                             type="button"
                             className="dad-btn dad-btn-xs dad-btn-ghost"
@@ -1827,7 +1929,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     </div>
                   ))}
 
-                  {setupMode !== 'patrol' && taskRows.length < 6 && (
+                  {!isSingleAutoSetup && taskRows.length < 6 && (
                     <button
                       type="button"
                       className="dad-btn"
@@ -1837,7 +1939,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     </button>
                   )}
 
-                  {setupMode !== 'patrol' && (
+                  {!isSingleAutoSetup && (
                     <input
                       type="text"
                       className="dad-input"
@@ -1914,6 +2016,77 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                       </label>
                     </div>
                   )}
+
+                  {setupMode === 'bot' && (
+                    <div className="dad-subbox">
+                      <div className="dad-space-between">
+                        <span className="dad-meta">{t('botTargetLabel')}</span>
+                        <div className="dad-row" style={{ gap: 4 }}>
+                          {[
+                            { id: 'main', label: t('botTargetMain') },
+                            { id: 'group', label: t('botTargetGroup') },
+                            { id: 'auto', label: t('botTargetAuto') },
+                          ].map(opt => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              className="dad-role-chip"
+                              data-selected={String(botTargetChannel === opt.id)}
+                              onClick={() => setBotTargetChannel(opt.id)}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {botTargetChannel !== 'main' && (
+                        <>
+                          <span className="dad-meta">{t('botGroupSelectLabel')}</span>
+                          <select
+                            className="dad-select"
+                            value={botTargetDebateId}
+                            onChange={e => setBotTargetDebateId(e.target.value)}
+                          >
+                            <option value="">{t('botGroupAutoOption')}</option>
+                            {availableGroupChats.map(g => (
+                              <option key={g.id} value={g.id}>{g.topic}</option>
+                            ))}
+                          </select>
+                        </>
+                      )}
+
+                      <div className="dad-space-between">
+                        <span className="dad-meta">{t('botMaxRunsLabel')}</span>
+                        <div className="dad-stepper-group">
+                          <button
+                            type="button"
+                            className="dad-step-op"
+                            onClick={() => setBotMaxRuns(n => Math.max(1, n - 1))}
+                          >
+                            −
+                          </button>
+                          <span className="dad-step-val">{botMaxRuns}{t('runsUnit')}</span>
+                          <button
+                            type="button"
+                            className="dad-step-op"
+                            onClick={() => setBotMaxRuns(n => Math.min(50, n + 1))}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+
+                      <label className="dad-row dad-meta">
+                        <input
+                          type="checkbox"
+                          checked={botRunNow}
+                          onChange={e => setBotRunNow(e.target.checked)}
+                        />
+                        <span>{t('botRunNowLabel')}</span>
+                      </label>
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
@@ -1969,7 +2142,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 </>
               )}
 
-              {setupMode !== 'patrol' && (
+              {!isSingleAutoSetup && (
                 <div className="dad-space-between">
                   <span className="dad-meta">{t('maxTurnsLabel')}</span>
                   <div className="dad-stepper-group">
@@ -2002,10 +2175,12 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 disabled={busy || !canStartSetup}
                 onClick={() => { void handleStartDebate(); }}
               >
-                {setupMode === 'patrol'
-                  ? t('startPatrolBtn').replace('{min}', String(patrolIntervalMin))
-                  : (setupMode === 'tasks' ? t('startGroupBtn') : t('startDebateBtn'))
-                    .replace('{turns}', String(setupMaxTurns))}
+                {setupMode === 'bot'
+                  ? t('startBotBtn').replace('{max}', String(botMaxRuns))
+                  : setupMode === 'patrol'
+                    ? t('startPatrolBtn').replace('{min}', String(patrolIntervalMin))
+                    : (setupMode === 'tasks' ? t('startGroupBtn') : t('startDebateBtn'))
+                      .replace('{turns}', String(setupMaxTurns))}
               </button>
             </div>
           )}

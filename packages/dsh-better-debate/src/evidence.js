@@ -454,14 +454,15 @@ export async function inspectGpuStatus() {
 
 export function summarizeMainSessionEvents(events = []) {
   if (!Array.isArray(events) || events.length === 0) {
-    return { isTurnActive: false, turnCount: 0, summaryText: '' };
+    return { isTurnActive: false, turnCount: 0, summaryText: '', latestAssistantReply: '' };
   }
   let lastStartIdx = -1;
   let lastEndIdx = -1;
   let turnCount = 0;
   let lastEndReason = 'idle';
   const recentTools = [];
-  const recentTexts = [];
+  let latestUserText = '';
+  let latestAssistantFull = '';
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
@@ -478,26 +479,43 @@ export function summarizeMainSessionEvents(events = []) {
       recentTools.push(target ? `${name}(${toPosixRelPath(target)})` : String(name));
     } else if (ev.type === 'message/append' || ev.type === 'response/message') {
       const msg = ev.data?.message ?? ev.data;
-      if (msg?.role === 'assistant' && Array.isArray(msg.content)) {
-        const txt = msg.content.map(c => (typeof c?.text === 'string' ? c.text : '')).join(' ').replace(/\s+/g, ' ').trim();
-        if (txt) recentTexts.push(txt.slice(0, 180));
+      if (Array.isArray(msg?.content)) {
+        const rawTxt = msg.content
+          .map(c => (typeof c?.text === 'string' ? c.text : ''))
+          .filter(Boolean)
+          .join('\n')
+          .trim();
+        if (!rawTxt) continue;
+        if (msg.role === 'user') {
+          latestUserText = rawTxt.replace(/\s+/g, ' ').slice(0, 400);
+        } else if (msg.role === 'assistant') {
+          latestAssistantFull = rawTxt;
+        }
       }
     }
   }
+
+  const clippedAssistant = latestAssistantFull.length > 2400
+    ? `${latestAssistantFull.slice(0, 600)}\n...(中间内容已省略)...\n${latestAssistantFull.slice(-1800)}`
+    : latestAssistantFull;
 
   const isTurnActive = lastStartIdx > lastEndIdx;
   const lines = [
     `主对话状态: ${isTurnActive ? '正在执行回合中' : `空闲（最近回合结束原因: ${lastEndReason}）`} · 累计 ${turnCount} 轮`,
   ];
+  if (latestUserText) {
+    lines.push(`主对话最近用户输入: ${latestUserText}`);
+  }
   if (recentTools.length > 0) {
     lines.push(`主对话最近工具调用: ${recentTools.slice(-5).join(', ')}`);
   }
-  if (recentTexts.length > 0) {
-    lines.push(`主对话最近回复摘要: ${recentTexts.slice(-2).join(' | ')}`);
+  if (clippedAssistant) {
+    lines.push(`主对话最新回复内容（含末尾下一步建议/安排）:\n${clippedAssistant}`);
   }
   return {
     isTurnActive,
     turnCount,
+    latestAssistantReply: clippedAssistant,
     summaryText: lines.join('\n'),
   };
 }
