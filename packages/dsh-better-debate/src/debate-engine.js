@@ -16,7 +16,6 @@ import {
 import {
   deleteDebateRecord,
   listDebateRecords,
-  normalizeSupervisionContract,
   readDebateRecord,
   readGlobalSettings,
   saveDebateRecord,
@@ -516,6 +515,7 @@ export class DebateEngine {
       cwd: cwd || record.cwd,
       sessionId: sessionId || record.sessionId,
       extraTurns: record.patrol ? 1 : Math.max(1, Math.min(20, Number(extraTurns) || (validMentions.length > 0 ? 2 : 3))),
+      skipSynthesis: Boolean(record.synthesis),
       pendingUserMessages: [msg],
     });
     return { debateId: record.id, message: msg, activeDebate: resumed.record, completion: resumed.completion };
@@ -785,6 +785,7 @@ export class DebateEngine {
     sessionId,
     extraTurns = 4,
     skipBlindRound = true,
+    skipSynthesis = false,
     patrolRound = 0,
     pendingUserMessages = [],
   }) {
@@ -799,6 +800,7 @@ export class DebateEngine {
 
     const runState = this.#createRunController(record.id, record, roster, settings, {
       skipBlindRound,
+      skipSynthesis,
       patrolRound,
       pendingUserMessages,
     });
@@ -815,6 +817,7 @@ export class DebateEngine {
 
   #createRunController(debateId, record, roster, settings, {
     skipBlindRound = false,
+    skipSynthesis = false,
     patrolRound = 0,
     pendingUserMessages = [],
   } = {}) {
@@ -824,6 +827,7 @@ export class DebateEngine {
       roster,
       settings,
       skipBlindRound,
+      skipSynthesis,
       patrolRound,
       paused: false,
       resumeResolver: null,
@@ -921,9 +925,11 @@ export class DebateEngine {
       }
 
       if (!run.abortController.signal.aborted) {
-        record.phase = 'synthesizing';
-        await this.#enqueuePersist(run);
-        await this.#runSynthesis(run);
+        if (!run.skipSynthesis || run.forceConverge || !record.synthesis) {
+          record.phase = 'synthesizing';
+          await this.#enqueuePersist(run);
+          await this.#runSynthesis(run);
+        }
         record.phase = 'completed';
         await this.#enqueuePersist(run);
       }
@@ -1498,21 +1504,11 @@ export class DebateEngine {
 
     const synthSystem = [
       roster.moderator.systemPrompt,
-      '现在请对整场群聊做【反和稀泥终局收敛与监督契约提取】。',
-      '铁律：整合清晰的下一步执行方案，并完整保留群内尚未被完全排除的风险提示或不同意见，严禁强行抹平！',
-      '请输出严格 JSON 对象，结构如下：',
+      '现在请对本轮群聊做【极简群小结】（不生成监督契约，不堆砌套话）。',
+      '请输出一个紧凑 JSON 对象（300 字以内），格式如下：',
       JSON.stringify({
-        recommendedDirection: '分步骤的可执行实施方案与最小验证步骤',
-        evidenceSummary: ['经核实的关键代码/配置/日志依据 1', '依据 2'],
-        preservedDissent: ['待留意的边界风险或不同意见 1'],
-        falsificationCriteria: '明确的测试/现象叫停条件与回群复盘判据',
-        draftContract: {
-          objective: '一句话执行核心目标',
-          immutablePaths: ['tests/', 'eval.py'],
-          allowedPaths: ['允许修改的模块/配置路径'],
-          lockedInvariants: ['变更边界约束 1', '验证完整性要求 2'],
-          falsificationRule: '验证未达预期触发回群重聊的具体判据',
-        },
+        recommendedDirection: '用 2~4 条简明要点列出讨论达成的核心结论与下一步建议',
+        preservedDissent: ['仅列出群内真实存在且尚未解决的分歧或关键边界风险（若全员一致或无实质冲突则输出空数组 []）'],
       }, null, 2),
     ].join('\n');
 
@@ -1520,42 +1516,22 @@ export class DebateEngine {
       const res = await streamRoleLlm(this.ctx, {
         route,
         system: synthSystem,
-        userText: `群聊主题：${record.topic}\n\n已核实工作区路径：${record.verifiedPathRegistry.join(', ') || '(无)'}\n\n完整群聊记录：\n${fullDigest}`,
-        maxTokens: 2200,
-        timeoutMs: 90_000,
+        userText: `群聊主题：${record.topic}\n\n已核实工作区路径：${record.verifiedPathRegistry.join(', ') || '(无)'}\n\n群聊记录：\n${fullDigest}`,
+        maxTokens: 900,
+        timeoutMs: 60_000,
         signal: run.abortController.signal,
       });
 
       const parsed = extractFirstJsonObject(res.text);
-      const skepticMsgs = record.messages.filter(m => m.roleId === 'skeptic');
-      const fallbackDissent = skepticMsgs.length > 0
-        ? [`红队审视员 (@skeptic) 提示风险：${skepticMsgs[skepticMsgs.length - 1].text.slice(0, 260)}`]
-        : [];
-
       const preservedDissent = Array.isArray(parsed?.preservedDissent)
-        ? parsed.preservedDissent.map(String).filter(Boolean)
-        : fallbackDissent;
-
-      const draftContract = normalizeSupervisionContract({
-        sourceDebateId: record.id,
-        objective: parsed?.draftContract?.objective || `按群聊结论执行：${record.topic}`,
-        immutablePaths: parsed?.draftContract?.immutablePaths,
-        allowedPaths: parsed?.draftContract?.allowedPaths,
-        lockedInvariants: parsed?.draftContract?.lockedInvariants,
-        falsificationRule: parsed?.draftContract?.falsificationRule || parsed?.falsificationCriteria,
-        preservedRisks: preservedDissent,
-      });
+        ? parsed.preservedDissent.map(s => String(s).trim()).filter(Boolean)
+        : [];
 
       record.synthesis = {
         recommendedDirection: typeof parsed?.recommendedDirection === 'string' && parsed.recommendedDirection.trim()
           ? parsed.recommendedDirection.trim()
-          : res.text,
-        evidenceSummary: Array.isArray(parsed?.evidenceSummary) ? parsed.evidenceSummary.map(String) : [],
+          : res.text.trim(),
         preservedDissent,
-        falsificationCriteria: typeof parsed?.falsificationCriteria === 'string' && parsed.falsificationCriteria.trim()
-          ? parsed.falsificationCriteria.trim()
-          : draftContract.falsificationRule,
-        draftContract,
         synthesizedBy: res.route,
         completedAt: new Date().toISOString(),
       };
@@ -1565,33 +1541,24 @@ export class DebateEngine {
   }
 }
 
-export function buildHandoffExecutionPrompt(debateRecord, contract) {
+export function buildHandoffExecutionPrompt(debateRecord) {
   const syn = debateRecord?.synthesis;
-  const dissentLines = (syn?.preservedDissent || contract.preservedRisks || [])
-    .map(d => `- ${d}`)
+  const fallbackBody = (debateRecord?.messages || [])
+    .filter(m => m.roleId !== 'system' && m.roleId !== 'user')
+    .slice(-3)
+    .map(m => `- **${m.roleName}**：${m.text}`)
     .join('\n');
-  const invariantLines = (contract.lockedInvariants || [])
-    .map(i => `- ${i}`)
+  const body = syn?.recommendedDirection || fallbackBody || debateRecord?.topic || '请结合上下文推进执行。';
+  const dissentLines = (syn?.preservedDissent || [])
+    .map(d => `- ${d}`)
     .join('\n');
 
   return [
-    `<debate_execution_handoff debate_id="${debateRecord?.id || 'manual'}" contract_id="${contract.id}">`,
-    `## 多 Agent 群聊移交执行任务：${debateRecord?.topic || contract.objective}`,
+    `<debate_execution_handoff debate_id="${debateRecord?.id || 'manual'}">`,
+    `## 群聊讨论结论：${debateRecord?.topic || '执行任务'}`,
     '',
-    '### 1. 讨论结论与实施步骤',
-    syn?.recommendedDirection || contract.objective,
-    '',
-    '### 2. 独立执行督导硬红线（后台 Supervisor Agent 已挂载实时巡检）',
-    `- **不可触碰的保护路径**：${contract.immutablePaths.map(p => `\`${p}\``).join(', ') || '(无)'}`,
-    contract.allowedPaths.length > 0
-      ? `- **允许修改范围**：${contract.allowedPaths.map(p => `\`${p}\``).join(', ')}`
-      : '',
-    invariantLines,
-    '',
-    dissentLines ? `### 3. 待留意的边界风险与不同意见\n${dissentLines}\n` : '',
-    `### 4. 叫停与止损条件\n${contract.falsificationRule}`,
-    '',
-    '> 请严格遵循上述变更边界与验证完整性要求开始执行，并在完成后汇报真实测试/验证结果与相关路径。',
+    body,
+    dissentLines ? `\n### 待留意的分歧与边界风险\n${dissentLines}` : '',
     '</debate_execution_handoff>',
   ].filter(Boolean).join('\n');
 }

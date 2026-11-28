@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-debate",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "private": true,
   "description": "Anti-misleading multi-agent deliberation and independent execution supervisor for DeepSeek Harness.",
   "type": "module",

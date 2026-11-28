@@ -200,7 +200,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(panelHtml, /群管理/);
     assert.match(panelHtml, /自由交锋步数上限/);
     assert.doesNotMatch(panelHtml, /科研群聊与督导/);
-    assert.equal(registeredDicts?.zh?.handoffBtn, '移交主对话执行');
+    assert.equal(registeredDicts?.zh?.handoffBtn, '发送结论给主对话');
     assert.equal(registeredDicts?.zh?.collapseChatBtn, '收起聊天 ▴');
     assert.equal(registeredDicts?.zh?.continueChatBtn, '继续讨论');
     assert.doesNotMatch(clientCode, /#6366f1|#10b981|#f59e0b|#ef4444/i);

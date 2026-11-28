@@ -1,6 +1,6 @@
 {
   "name": "dsh-better-experience-monorepo",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "private": true,
   "description": "Self-contained monorepo for DSH Better Experience suite and all 9 @local/dsh-better-* plugins.",
   "type": "module",

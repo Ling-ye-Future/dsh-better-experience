@@ -864,12 +864,11 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
         sessionId,
         debateId: activeDebate?.id || '',
       }, betterSidebar);
-      if (data.contract) syncContractForm(data.contract);
-      if (data.superviseStatus) setSuperviseState(data.superviseStatus);
-      setSubTab('supervise');
       setBanner({
         error: false,
-        text: `已将群聊结论移交主对话执行，并开启后台执行督导（${data.delivered ? '已自动发送给主对话' : '监督契约已就绪'}）。`,
+        text: data.delivered
+          ? '已将群聊结论发送至主对话。'
+          : '未能投递至主对话（请确认当前会话可用后重试）。',
       });
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
@@ -1631,27 +1630,18 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
               </>
             )}
 
-            {/* [群小结] Group Notice Summary Card + Plain-Language Handoff & Continue */}
+            {/* [群小结] Concise Group Summary Card + Direct Send to Main Session */}
             {!isPatrolChat && activeDebate.synthesis && (
               <div className="dad-summary-card">
                 <div className="dad-label">{t('consensusTitle')}</div>
                 <div className="dad-msg-text">{activeDebate.synthesis.recommendedDirection}</div>
 
-                {((activeDebate.synthesis.preservedDissent?.length > 0) || activeDebate.synthesis.falsificationCriteria) && (
+                {(activeDebate.synthesis.preservedDissent?.length > 0) && (
                   <div className="dad-subbox">
-                    {activeDebate.synthesis.preservedDissent?.length > 0 && (
-                      <>
-                        <div className="dad-label">{t('dissentTitle')}</div>
-                        {activeDebate.synthesis.preservedDissent.map((item, idx) => (
-                          <div key={idx} className="dad-msg-text">- {item}</div>
-                        ))}
-                      </>
-                    )}
-                    {activeDebate.synthesis.falsificationCriteria && (
-                      <div className="dad-meta">
-                        <strong>{t('stopLineLabel')}</strong>{activeDebate.synthesis.falsificationCriteria}
-                      </div>
-                    )}
+                    <div className="dad-label">{t('dissentTitle')}</div>
+                    {activeDebate.synthesis.preservedDissent.map((item, idx) => (
+                      <div key={idx} className="dad-msg-text">- {item}</div>
+                    ))}
                   </div>
                 )}
 

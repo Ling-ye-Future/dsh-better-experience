@@ -58,21 +58,12 @@ test('DebateEngine enforces blind Round 1 isolation, 2-hop @mention circuit brea
           return;
         }
 
-        // 3. Synthesis prompt
-        if (system.includes('反和稀泥终局收敛')) {
+        // 3. Concise synthesis prompt (no contract draft bloat)
+        if (system.includes('极简群小结')) {
           yield {
             delta: JSON.stringify({
               recommendedDirection: '使用平滑 Huber Loss 并在相同学习率下做 3-seed 消融对比',
-              evidenceSummary: ['model.py#L1-L2 当前使用纯 MSE'],
               preservedDissent: ['红队审稿人指出 delta 超参在分布偏移下可能导致梯度饱和'],
-              falsificationCriteria: '若验证集 RMSE 改善不足 1.5% 则回退 MSE',
-              draftContract: {
-                objective: '单变量替换 MSE 为 Huber Loss',
-                immutablePaths: ['eval.py'],
-                allowedPaths: ['model.py'],
-                lockedInvariants: ['固定 seed=42,43,44 且不改优化器'],
-                falsificationRule: 'RMSE 劣化即回流会诊',
-              },
             }),
           };
           return;
@@ -156,11 +147,12 @@ test('DebateEngine enforces blind Round 1 isolation, 2-hop @mention circuit brea
     assert.ok(freeDebatePrompts.length >= 3);
     assert.match(freeDebatePrompts[2].userText, /SKEPTIC_BLIND_UNIQUE_TOKEN/);
 
-    // Verify Dissent-Preserving Synthesis & Contract Draft
+    // Verify Concise Dissent-Preserving Summary WITHOUT Contract Bloat
     assert.ok(finished.synthesis);
     assert.ok(finished.synthesis.preservedDissent.length >= 1);
     assert.match(finished.synthesis.preservedDissent[0], /梯度饱和/);
-    assert.deepEqual(finished.synthesis.draftContract.immutablePaths, ['eval.py']);
+    assert.equal(finished.synthesis.draftContract, undefined);
+    assert.equal(finished.synthesis.falsificationCriteria, undefined);
 
     // Verify Post-Experiment Empirical Re-Deliberation Loop
     moderatorTurnCalls = 0; // Allow 1 round of diagnostic discussion then converge
@@ -211,7 +203,8 @@ test('DebateEngine enforces blind Round 1 isolation, 2-hop @mention circuit brea
     assert.equal(afterContinue.phase, 'completed');
     assert.ok(afterContinue.messages.some(m => m.roleId === 'system' && m.text.includes('续加 2 步')));
 
-    // Follow-up user message after completion (`sendUserMessage`)
+    // Follow-up user message after completion (`sendUserMessage`) MUST NOT redundantly re-run full synthesis!
+    const synthCallsBeforeFollowUp = capturedCalls.filter(c => c.system.includes('极简群小结')).length;
     const followUp = await engine.sendUserMessage({
       cwd,
       sessionId: 'sess-tasks-1',
@@ -222,6 +215,8 @@ test('DebateEngine enforces blind Round 1 isolation, 2-hop @mention circuit brea
     assert.equal(followUp.message.roleName, '我');
     const afterFollowUp = await followUp.completion;
     assert.equal(afterFollowUp.phase, 'completed');
+    const synthCallsAfterFollowUp = capturedCalls.filter(c => c.system.includes('极简群小结')).length;
+    assert.equal(synthCallsAfterFollowUp, synthCallsBeforeFollowUp);
 
     // Delete group chat (`deleteDebate`)
     const delOut = await engine.deleteDebate({
@@ -280,7 +275,7 @@ test('Scheduled Patrol runs streamlined single-agent check (2 LLM calls/tick), a
           yield { delta: '{"queries": [{"kind": "file_stat", "path": "run.log"}]}' };
           return;
         }
-        if (system.includes('反和稀泥终局收敛') || system.includes('你是群组交锋调度器')) {
+        if (system.includes('极简群小结') || system.includes('你是群组交锋调度器')) {
           throw new Error('Patrol MUST NOT invoke heavy moderator routing or synthesis LLM!');
         }
         if (currentRoundScenario === 'PROGRESSING') {

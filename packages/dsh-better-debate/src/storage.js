@@ -227,22 +227,14 @@ export function formatDebateMarkdown(record) {
 
   if (record.synthesis) {
     const syn = record.synthesis;
-    lines.push('## 三、反和稀泥终局收敛与止损标准', '');
-    lines.push('### 3.1 推荐实施方案与最小验证步骤', '', syn.recommendedDirection || '(待生成)', '');
-    if (Array.isArray(syn.evidenceSummary) && syn.evidenceSummary.length > 0) {
-      lines.push('### 3.2 已核实工作区依据', '');
-      for (const ev of syn.evidenceSummary) lines.push(`- ${ev}`);
-      lines.push('');
-    }
-    lines.push('### 3.3 保留的少数派异议与潜在风险（Preserved Dissent）', '');
+    lines.push('## 三、群小结', '', syn.recommendedDirection || '(待生成)', '');
     if (Array.isArray(syn.preservedDissent) && syn.preservedDissent.length > 0) {
+      lines.push('### 待留意的分歧与风险', '');
       for (const dis of syn.preservedDissent) lines.push(`- ${dis}`);
+      lines.push('');
     } else if (typeof syn.preservedDissent === 'string' && syn.preservedDissent.trim()) {
-      lines.push(syn.preservedDissent.trim());
-    } else {
-      lines.push('- 暂无未决阻塞性异议。');
+      lines.push('### 待留意的分歧与风险', '', syn.preservedDissent.trim(), '');
     }
-    lines.push('', '### 3.4 明确证伪与止损条件', '', syn.falsificationCriteria || '(未指定)', '');
   }
 
   return `${lines.join('\n').trim()}\n`;

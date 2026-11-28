@@ -88,15 +88,14 @@ test('Dual-layer storage persists global bindings and workspace research artifac
       messages: [],
       synthesis: {
         recommendedDirection: '先跑 10 epoch 小规模验证',
-        evidenceSummary: ['models/attn.py#L12-L30'],
         preservedDissent: ['红队提示长序列下门控方差偏大'],
-        falsificationCriteria: 'PPL 未降低超 0.2 则放弃',
       },
     });
     const loadedDebate = await readDebateRecord(cwd, 'debate_test_1');
     assert.equal(loadedDebate.topic, '改进稀疏注意力收敛速度');
     const debateMd = await readFile(debateRes.mdPath, 'utf8');
-    assert.match(debateMd, /保留的少数派异议/);
+    assert.match(debateMd, /## 三、群小结/);
+    assert.match(debateMd, /待留意的分歧与风险/);
   } finally {
     await rm(globalDir, { recursive: true, force: true });
     await rm(cwd, { recursive: true, force: true });

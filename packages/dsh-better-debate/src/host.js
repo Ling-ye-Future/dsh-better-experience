@@ -313,34 +313,16 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
     onEvent: (sessionId, payload) => sseHub.publish(sessionId, payload),
   });
 
-  const handoffDebateToSession = async ({ sessionId, cwd, debateId = '', customContract }) => {
+  const handoffDebateToSession = async ({ sessionId, cwd, debateId = '' }) => {
     const resolvedCwd = cwd || (await resolveSessionCwd(sessionId));
-    if (!resolvedCwd) throw new Error('无法解析当前会话的工作区目录（cwd）。');
-
-    const debate = debateId
+    const debate = debateId && resolvedCwd
       ? await readDebateRecord(resolvedCwd, debateId)
       : await debateEngine.getSessionDebateSnapshot(resolvedCwd, sessionId);
 
-    const draft = customContract
-      || debate?.synthesis?.draftContract
-      || {
-        sourceDebateId: debate?.id || null,
-        objective: debate?.topic || '按研讨共识推进实施与验证',
-      };
-
-    const { status, contract } = await supervisorEngine.setSupervisionActive(sessionId, true, {
-      cwd: resolvedCwd,
-      contractPatch: {
-        ...draft,
-        sourceDebateId: debate?.id ?? draft.sourceDebateId ?? null,
-        active: true,
-      },
-    });
-
-    const prompt = buildHandoffExecutionPrompt(debate, contract);
+    const prompt = buildHandoffExecutionPrompt(debate);
     const delivery = await deliverMessageToSession(sessionId, prompt, { allowInjectWhenBusy: true });
 
-    return { ok: true, contract, superviseStatus: status, delivered: delivery.delivered, prompt };
+    return { ok: true, delivered: delivery.delivered, mode: delivery.mode, prompt };
   };
 
   return {
@@ -452,10 +434,10 @@ export function apply(ctx, rawConfig) {
         }
 
         if (input === 'handoff' || input.startsWith('handoff ')) {
-          const res = await handoffDebateToSession({ sessionId, cwd });
+          await handoffDebateToSession({ sessionId, cwd });
           return {
             kind: 'success',
-            text: `已将研讨结论转化为监督契约 [${res.contract.id}]，开启后台执行督导并移交主会话执行。`,
+            text: '已将群聊核心结论发送至主会话执行。',
           };
         }
 
@@ -744,7 +726,6 @@ export function apply(ctx, rawConfig) {
               sessionId,
               cwd,
               debateId: body.debateId || '',
-              customContract: body.contract,
             });
             return sendJson(res, 200, out);
           }
