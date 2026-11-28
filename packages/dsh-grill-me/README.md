@@ -1,9 +1,38 @@
-# @local/dsh-grill-me · Plan + Grill-Me 协作模式增强
+# Grill-Me
 
-将 Antigravity 的 `/grill-me`（先检索代码确认事实、沿设计决策树单题递进提问、推荐项置顶标注 `(Recommended)`）原生移植到 DSH，并在会话输入框右下角提供 `[⚡ Plan+Grill | Plan | Grill]` 组合胶囊控件。
+在 DeepSeek Harness（DSH）中先查清事实，再逐项澄清会影响方案的决定。Grill-Me 可以单独使用，也可以和 DSH 的计划模式一起开启。
 
-## 核心特性
+## 安装
 
-- **一键双开 `/plan` + `/grill-me`**：绕过 DSH 单条消息仅识别首个斜杠命令的限制，点击 `⚡ Plan+Grill` 即可无损同时激活计划模式与深度澄清访谈模式（不改动输入框草稿、不拍平 `@文件` 引用 Chip、不产生冗余聊天消息）。
-- **独立子开关与斜杠命令**：支持单独点击 `Plan` 或 `Grill` 切换，同时注册全局 `/grill-me [off|message]` 命令（兼容附件与首条消息直接发送）。
-- **智能随计划审批退出**：当联合模式下计划经 `exit_plan_mode` 获批（`Approve`）或执行 `/plan off` 退出时，自动同步关闭 `Grill-Me`，确保实施阶段不再追问。
+包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。在支持计划模式的 DSH 会话中使用；组合控件位于 Web 会话的输入框。
+
+已取得本地 `.tgz` 时，可在 PowerShell 中执行：
+
+```powershell
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-grill-me-0.1.1.tgz" -ErrorAction Stop).Path
+dsh plugin --profile desktop add "$archive"
+```
+
+示例从仓库根目录运行，要求 `dsh` 在 PATH 中。归档不在 `dist/` 时使用实际文件路径，`desktop` 替换为你的目标 profile。
+
+## 第一次使用
+
+输入框中的三个开关分别控制不同模式：
+
+| 开关 | 用途 |
+| --- | --- |
+| `P&G` | 同时切换计划模式和 Grill-Me。适合需要先澄清再提交计划的任务。 |
+| `Plan` | 只切换 DSH 计划模式。 |
+| `Grill` | 只切换 Grill-Me。适合先梳理取舍，不急于起草计划。 |
+
+在新会话点击 `P&G`，再发出需求。Grill-Me 会提示 Agent 先查可核实的事实，沿决策树一次澄清一个关键问题，并把推荐项放在前面。只想使用访谈时，在输入框发送 `/grill-me`，也可在命令后直接附上需求。
+
+### 退出与限制
+
+- 发送 `/grill-me off` 手动退出访谈；关闭命令不接受附件。
+- 两种模式同时开启时，计划获批或 `/plan off` 使计划模式退出后，Grill-Me 也随之关闭。只开 Grill-Me 时，可以用 `Grill` 开关或关闭命令退出。
+- Grill-Me 引导提问和澄清，不代替 DSH 的计划审批。
+
+## 许可证
+
+[MIT](./LICENSE)。

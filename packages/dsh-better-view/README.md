@@ -1,9 +1,36 @@
-# @local/dsh-better-view · Antigravity 文档与工作流预览增强
+# Better View
 
-以 `dsh-better-sidebar`（`>=0.32.1`）为前置，将 Google Antigravity 风格的 Markdown、Artifact、Workflow、Skill 与 Rule 文档预览体验带入 DSH。
+在 DeepSeek Harness（DSH）的 Better Sidebar 中查看 Markdown 和交互式 HTML。读文档、给 Agent 留批注、切回编辑器，都能在同一侧栏完成。
 
-## 核心特性
+## 安装
 
-- **Antigravity 排版与富组件**：浅色/深色自适应，支持 GFM 五色提示块（`[!NOTE]` 等）、`[NEW]` / `[MODIFY]` / `[DELETE]` 动作徽章、```` ```carousel ````（`<!-- slide -->` 分页幻灯片）、按需分包加载的沙箱 Mermaid 图表与内嵌字体 KaTeX 公式、可折叠浮动目录大纲。
-- **Agent 体系文档专属卡片**：自动识别 Workflow（`.agent(s)/workflows/*.md`，含 `// turbo` 与 `// turbo-all` 步骤徽章）、Skill（`SKILL.md` 及同级 `scripts/`、`references/` 附属目录统计）、Rule（`AGENTS.md` / `GEMINI.md` / `rules/*.md`），支持一键插入斜杠命令或引用文档到输入框。
-- **双模编辑联动与划选/逐块批注**：无缝委托复用 Better Sidebar 原生 CodeMirror 6 编辑器实现「预览 ↔ 编辑」与 `Ctrl+S` 保存（支持 `#L行号` 跳转定位）；预览态支持划选片段一键生成引用 Chip 或收集多条行级批注汇总填入输入框。
+包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。先在同一 profile 启用 `dsh-better-sidebar`；聚合套件已声明该依赖。
+
+已取得本地 `.tgz` 时，可在 PowerShell 中执行：
+
+```powershell
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-view-0.1.2.tgz" -ErrorAction Stop).Path
+dsh plugin --profile desktop add "$archive"
+```
+
+示例从仓库根目录运行，要求 `dsh` 在 PATH 中。归档不在 `dist/` 时使用实际文件路径，`desktop` 替换为你的目标 profile。
+
+## 第一次使用
+
+1. 在 Better Sidebar 中打开工作区的一份 `.md` 文件。
+2. 在预览中查看排版、公式或图表；选中文本可将片段引用到输入框，也可以收集多条批注后一起填入。
+3. 需要修改时切到编辑视图，使用 Better Sidebar 的编辑器保存。
+
+## 支持的文档与边界
+
+| 文档 | 预览能力 |
+| --- | --- |
+| `.md`、`.markdown`、`.mdx` | Markdown 排版、目录、GFM 提示块、Mermaid 图表、KaTeX 公式，以及 `carousel` 分页内容。 |
+| Workflow、Skill、Rule | 对识别出的工作流、`SKILL.md`、`AGENTS.md` 等文件显示对应信息；可根据文档类型插入命令或引用。 |
+| `.html`、`.htm` | 在侧栏显示可交互的本地 HTML，例如架构图，支持放大查看。 |
+
+编辑功能依赖 Better Sidebar 的编辑器已启用。HTML 在允许脚本的沙箱中预览，不是通用网页浏览器；只打开可信来源的交互式文件。
+
+## 许可证
+
+[MIT](./LICENSE)。

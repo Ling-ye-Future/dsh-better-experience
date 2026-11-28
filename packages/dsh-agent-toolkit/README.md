@@ -1,8 +1,45 @@
-# @local/dsh-agent-toolkit · Agent 开发工具箱
+# Agent Toolkit
 
-将 Claude Code、OpenAI Codex 与 Google Antigravity 中最核心而 DSH 尚未内置的四项体验集中移植为统一插件：
+在 DeepSeek Harness（DSH）会话中保存或恢复 Git 工作区快照、发起代码审查、记录项目经验，或用 Boost 提示 Agent 做更深入的验证。
 
-- **时光机安全快照（`/checkpoint` & `/rewind`）**：每轮执行前通过临时 `GIT_INDEX_FILE` + `refs/dsh-checkpoints/` 自动去重保存工作区快照（含未跟踪文件、零污染暂存区与提交历史），回滚前自动生成保护备份。
-- **结构化代码审查（`/review`）**：一键采集未提交变更、分支对比或指定 Commit 的 Git Diff，启用只读 P0–P2 分级审查并输出可点击跳转行号的链接。
-- **项目记忆与经验沉淀（`/init`、`/remember`、`/learn`）**：分层维护根目录 `AGENTS.md` 与 `.agents/rules/*.md`，侧栏可视化增删管理。
-- **深度推演自证模式（`/boost`）**：输入框提供极简 `Boost` 胶囊开关，注入多假设推演、反例证伪与实测验证准则。
+## 安装
+
+包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。快照和审查需要可用的 Git，并从 Git 工作区启动会话。侧栏工具箱依赖 `dsh-better-sidebar`，斜杠命令可直接在会话中使用。
+
+已取得本地 `.tgz` 时，可在 PowerShell 中执行：
+
+```powershell
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-agent-toolkit-0.1.0.tgz" -ErrorAction Stop).Path
+dsh plugin --profile desktop add "$archive"
+```
+
+示例从仓库根目录运行，要求 `dsh` 在 PATH 中。归档不在 `dist/` 时使用实际文件路径，`desktop` 替换为你的目标 profile。
+
+## 第一次使用
+
+在有未提交变更的 Git 工作区中打开 DSH 会话，发送：
+
+```text
+/review uncommitted
+```
+
+插件会收集工作区变更，把它交给 Agent 做只读结构化审查。没有发现对应变更时，命令会给出提示，不启动审查。
+
+## 命令一览
+
+| 用途 | 命令 |
+| --- | --- |
+| 保存工作区快照 | `/checkpoint [标签]`；启用该功能时，插件也可在 Agent 执行前自动保存快照。 |
+| 恢复工作区 | `/rewind [快照 ID]`；不带参数时恢复当前会话最近的快照。 |
+| 审查代码 | `/review uncommitted`、`/review branch [基准]`、`/review commit [引用]`，对应未提交变更、分支或提交。 |
+| 保存项目规则 | `/remember <规则或偏好>` 直接记入项目的 `AGENTS.md`。 |
+| 整理项目记忆 | `/init [关注点]` 请 Agent 创建或更新 `AGENTS.md`；`/learn [主题]` 请 Agent 将会话经验整理到 `.agents/rules/`，并更新索引。 |
+| 开关 Boost | 使用 `/boost` 和 `/boost off`，或使用输入框的 `Boost` 开关。它增加验证和反例检查指引，不会切换模型。 |
+
+## 恢复前须知
+
+快照保存工作区内容，包括未被 Git 忽略的未跟踪文件，不改写原有暂存区或分支历史。`/rewind` 会覆盖文件，也可能删除目标快照中不存在的文件；当前工作区与目标不同时，插件会先尝试保存保护快照。被忽略的未跟踪文件不在常规快照范围内。回滚前仍应自行备份重要改动。
+
+## 许可证
+
+[MIT](./LICENSE)。
