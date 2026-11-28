@@ -7,7 +7,7 @@
 包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。安装时需要能从配置的 npm 源解析未内嵌的运行依赖（如 `dsh-better-sidebar`、`dsh-capability-panel`、`dsh-context` 及 Markdown/归档解析库）；其余 9 个 `@local/dsh-better-*` 模块均已完整内嵌在归档包内。
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-0.2.4.tgz" -ErrorAction Stop).Path
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-0.2.6.tgz" -ErrorAction Stop).Path
 dsh plugin --profile desktop add "$archive"
 ```
 

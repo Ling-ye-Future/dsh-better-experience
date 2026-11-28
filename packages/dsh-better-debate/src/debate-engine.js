@@ -442,6 +442,19 @@ export class DebateEngine {
     }
   }
 
+  getTurnGateState(sessionId) {
+    if (!sessionId) {
+      return { askedUser: false, exitedPlan: false, planActive: false, botPending: false };
+    }
+    const gate = this.turnGateStates.get(sessionId);
+    return {
+      askedUser: Boolean(gate?.askedUser),
+      exitedPlan: Boolean(gate?.exitedPlan),
+      planActive: Boolean(gate?.planActive),
+      botPending: this.botDebounceTimers.has(sessionId),
+    };
+  }
+
   getLiveSessionSummary(sessionId) {
     if (!sessionId) return { running: false, patrolActive: false, debateId: null, phase: null };
     let patrolActive = false;

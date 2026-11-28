@@ -95,6 +95,81 @@ function formatCountdown(nextIso, nowMs) {
   return `${mins}:${secs}`;
 }
 
+function summarizeClientRecord(rec, prevItem = null) {
+  const linkedSet = new Set(prevItem?.linkedDebateIds || []);
+  const milestones = [];
+  for (const m of rec.messages || []) {
+    if (m?.linkedDebateId) linkedSet.add(m.linkedDebateId);
+    if (!m || m.roleId !== 'system' || !m.text) continue;
+    const text = String(m.text).trim();
+    let kind = '';
+    if (m.linkedDebateId || /派发协作任务/.test(text)) kind = 'dispatch-group';
+    else if (/派发下一步任务|自动提醒主对话/.test(text)) kind = 'dispatch-main';
+    else if (/自动避让/.test(text)) kind = 'yield';
+    else if (/已自动完成|停表/.test(text)) kind = 'done';
+    else if (/群聊已建立|实证反馈/.test(text)) kind = 'group-lifecycle';
+    if (kind) {
+      milestones.push({
+        id: m.id || `${rec.id}_${milestones.length}`,
+        debateId: rec.id,
+        topic: rec.topic || '',
+        isBot: rec.patrol?.trigger === 'turn_end',
+        isPatrol: Boolean(rec.patrol),
+        kind,
+        text,
+        linkedDebateId: m.linkedDebateId || '',
+        createdAt: m.createdAt || rec.updatedAt || '',
+      });
+    }
+  }
+  if (!rec.patrol && rec.synthesis?.consensus) {
+    milestones.push({
+      id: `${rec.id}_synth`,
+      debateId: rec.id,
+      topic: rec.topic || '',
+      isBot: false,
+      isPatrol: false,
+      kind: 'summary',
+      text: `[群小结] ${String(rec.synthesis.consensus).replace(/\s+/g, ' ').slice(0, 96)}`,
+      linkedDebateId: '',
+      createdAt: rec.updatedAt || '',
+    });
+  }
+  return {
+    id: rec.id,
+    sessionId: rec.sessionId || prevItem?.sessionId || '',
+    mode: rec.mode || 'template',
+    topic: rec.topic,
+    phase: rec.phase,
+    running: ['blind_round', 'free_debate', 'synthesizing'].includes(rec.phase),
+    turnCount: rec.turnCount ?? 0,
+    maxTurns: rec.maxTurns ?? 6,
+    isPatrol: Boolean(rec.patrol),
+    isBot: rec.patrol?.trigger === 'turn_end',
+    targetChannel: rec.patrol?.targetChannel || 'main',
+    targetDebateId: rec.patrol?.targetDebateId || '',
+    patrolEnabled: Boolean(rec.patrol?.enabled),
+    patrolRunCount: rec.patrol?.runCount ?? 0,
+    patrolMaxRuns: rec.patrol?.maxRuns ?? 0,
+    intervalMinutes: rec.patrol?.intervalMinutes ?? prevItem?.intervalMinutes ?? 0,
+    nextRunAt: rec.patrol?.nextRunAt || null,
+    lastVerdict: rec.patrol?.lastVerdict || '',
+    membersCount: (rec.participants?.length || 0) + 1,
+    participantsBrief: (rec.participants || []).slice(0, 8).map(p => ({
+      id: p.id,
+      name: p.name,
+      badge: p.badge || '',
+      isSkeptic: Boolean(p.isSkeptic),
+      task: String(p.task || p.description || '').replace(/\s+/g, ' ').trim().slice(0, 64),
+      model: rec.taskModelOverrides?.[p.id]?.model || '',
+    })),
+    linkedDebateIds: [...linkedSet],
+    milestones: milestones.slice(-5).reverse(),
+    messageCount: (rec.messages || []).filter(m => m.roleId !== 'system').length,
+    updatedAt: rec.updatedAt,
+  };
+}
+
 function ShieldChatIcon({ size = 16 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -274,13 +349,1728 @@ function formatAuditTrigger(trigger, t) {
   return t('triggerManual');
 }
 
-export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSidebar, t: rawT }) {
+function buildWorkflowGraph({
+  t,
+  nowMs,
+  activeDebateId,
+  triggerItems,
+  groupItems,
+  mainInfo,
+  mainVerdict,
+  mainStatusLabel,
+  subagents,
+  superviseState,
+  activeVerdict,
+  contractObjective,
+  contractSourceId,
+  expandedGroupIds,
+  streamingMap,
+  activityMap,
+}) {
+  const COL_X = [28, 320, 616, 912];
+  const NODE_W = 216;
+  const SEAT_W = 192;
+  const GAP_Y = 18;
+  const PAD_TOP = 38;
+
+  const col0 = [];
+  if (triggerItems.length === 0) {
+    col0.push({
+      id: 'trigger:empty',
+      col: 0,
+      w: NODE_W,
+      h: 74,
+      kind: 'placeholder',
+      tone: 'idle',
+      placeholder: true,
+      hasIn: false,
+      hasOut: true,
+      outLive: false,
+    });
+  } else {
+    for (const item of triggerItems) {
+      const isLive = Boolean(item.running || item.patrolEnabled);
+      const statusText = item.running
+        ? t(item.isBot ? 'phaseBotRunning' : 'phasePatrolRunning')
+        : item.lastVerdict === 'DONE'
+          ? `${t('orchDoneTag')} · ${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
+          : item.isBot
+            ? item.patrolEnabled
+              ? t('botListeningBadge')
+                .replace('{count}', String(item.patrolRunCount ?? 0))
+                .replace('{max}', String(item.patrolMaxRuns || 10))
+              : t('phaseBotIdle')
+            : item.patrolEnabled
+              ? t('patrolActiveBadge')
+                .replace('{next}', formatCountdown(item.nextRunAt, nowMs))
+                .replace('{count}', String(item.patrolRunCount ?? 0))
+                .replace('{max}', String(item.patrolMaxRuns || 12))
+              : t('phasePatrolIdle');
+
+      col0.push({
+        id: `trigger:${item.id}`,
+        col: 0,
+        w: NODE_W,
+        h: 88,
+        kind: item.isBot ? 'bot' : 'patrol',
+        tone: isLive ? 'live' : 'idle',
+        current: item.id === activeDebateId,
+        hasIn: Boolean(item.isBot),
+        hasOut: true,
+        outLive: isLive,
+        item,
+        statusText,
+      });
+    }
+  }
+
+  const col1 = [
+    {
+      id: 'main:hub',
+      col: 1,
+      w: 224,
+      h: mainInfo?.recentTools?.length > 0 ? 96 : 80,
+      kind: 'main',
+      tone: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'live' : 'idle',
+      hasIn: true,
+      hasOut: true,
+      outLive: Boolean(mainInfo?.isTurnActive || subagents.some(s => s.isTurnActive)),
+      mainInfo,
+      mainVerdict,
+      mainStatusLabel,
+    },
+  ];
+
+  const col2 = [];
+  const subIdSet = new Set(subagents.map(s => s.id));
+  for (const sub of subagents) {
+    const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
+    col2.push({
+      id: `sub:${sub.id}`,
+      col: 2,
+      w: NODE_W,
+      h: 72,
+      kind: 'subagent',
+      tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
+      hasIn: true,
+      hasOut: subagents.some(c => c.parentSession === sub.id),
+      outLive: Boolean(sub.isTurnActive),
+      sub,
+      isSubErr,
+    });
+  }
+
+  const visibleGroups = groupItems.slice(0, 6);
+  for (const g of visibleGroups) {
+    const gLive = Boolean(g.running || ['blind_round', 'free_debate', 'synthesizing'].includes(g.phase));
+    const gPaused = g.phase === 'paused';
+    const expanded = Boolean(expandedGroupIds[g.id]);
+    col2.push({
+      id: `group:${g.id}`,
+      col: 2,
+      w: NODE_W,
+      h: 90,
+      kind: 'group',
+      tone: gLive ? 'live' : gPaused ? 'warn' : 'idle',
+      current: g.id === activeDebateId,
+      hasIn: true,
+      hasOut: Boolean(expanded || contractSourceId === g.id || mainInfo?.lastHandoff?.debateId === g.id),
+      outLive: gLive,
+      group: g,
+      gLive,
+      gPaused,
+      expanded,
+    });
+  }
+
+  col2.push({
+    id: 'supervise:hub',
+    col: 2,
+    w: NODE_W,
+    h: 88,
+    kind: 'supervise',
+    tone: activeVerdict === 'CRITICAL'
+      ? 'critical'
+      : activeVerdict === 'WARN'
+        ? 'warn'
+        : superviseState.active
+          ? 'live'
+          : 'idle',
+    hasIn: true,
+    hasOut: false,
+    outLive: false,
+  });
+
+  const calcStackHeight = list => (
+    list.length === 0
+      ? 0
+      : list.reduce((acc, n) => acc + n.h, 0) + (list.length - 1) * GAP_Y
+  );
+
+  const h0 = calcStackHeight(col0);
+  const h1 = calcStackHeight(col1);
+  const h2 = calcStackHeight(col2);
+  const maxCoreH = Math.max(200, h0, h1, h2);
+
+  const placeColumn = (list, colIdx, stackH) => {
+    let cursorY = PAD_TOP + Math.round((maxCoreH - stackH) / 2);
+    for (const n of list) {
+      n.x = COL_X[colIdx];
+      n.y = cursorY;
+      cursorY += n.h + GAP_Y;
+    }
+  };
+
+  placeColumn(col0, 0, h0);
+  placeColumn(col1, 1, h1);
+  placeColumn(col2, 2, h2);
+
+  // Stage 3: Expanded Group Chat Participant Seats (aligned near their parent group node)
+  const col3 = [];
+  let seatCursorY = PAD_TOP;
+  for (const gNode of col2) {
+    if (gNode.kind !== 'group' || !gNode.expanded) continue;
+    const g = gNode.group;
+    const seats = g.participantsBrief || [];
+    if (seats.length === 0) continue;
+    const seatBlockH = seats.length * 72 + (seats.length - 1) * 12;
+    let sy = Math.max(seatCursorY, Math.round(gNode.y + gNode.h / 2 - seatBlockH / 2));
+    for (const p of seats) {
+      const liveStream = streamingMap?.[p.id]?.debateId === g.id ? streamingMap[p.id] : null;
+      const liveAct = activityMap?.[p.id]?.debateId === g.id ? activityMap[p.id] : null;
+      const seatLive = Boolean(liveStream || liveAct?.detail);
+      col3.push({
+        id: `seat:${g.id}:${p.id}`,
+        col: 3,
+        x: COL_X[3],
+        y: sy,
+        w: SEAT_W,
+        h: 72,
+        kind: 'seat',
+        tone: seatLive ? 'live' : 'idle',
+        hasIn: true,
+        hasOut: false,
+        outLive: false,
+        parentGroupId: g.id,
+        seat: p,
+        seatDetail: liveStream ? t('speakingSuffix') : (liveAct?.detail || p.task || ''),
+      });
+      sy += 72 + 12;
+    }
+    seatCursorY = sy + GAP_Y;
+  }
+
+  const nodes = [...col0, ...col1, ...col2, ...col3];
+  const groupNodeIdSet = new Set(visibleGroups.map(g => `group:${g.id}`));
+  const edges = [];
+
+  if (triggerItems.length === 0) {
+    edges.push({
+      id: 'e_empty_main',
+      from: 'trigger:empty',
+      to: 'main:hub',
+      dashed: true,
+      tone: 'idle',
+      animated: false,
+      label: '',
+    });
+  } else {
+    for (const item of triggerItems) {
+      const srcId = `trigger:${item.id}`;
+      const isLive = Boolean(item.running || item.patrolEnabled);
+      if (item.isBot) {
+        const isYielding = Boolean(mainInfo?.askedUser || mainInfo?.planActive || mainInfo?.exitedPlan);
+        edges.push({
+          id: `e_watch_${item.id}`,
+          from: 'main:hub',
+          to: srcId,
+          isFeedback: true,
+          archDir: 'up',
+          dashed: true,
+          tone: isYielding ? 'warn' : item.patrolEnabled ? 'accent' : 'idle',
+          animated: Boolean(item.patrolEnabled && !isYielding && (mainInfo?.isTurnActive || mainInfo?.botPending)),
+          label: t(isYielding ? 'orchEdgeYield' : 'orchEdgeWatch'),
+        });
+
+        if (item.targetChannel !== 'group') {
+          edges.push({
+            id: `e_bot_main_${item.id}`,
+            from: srcId,
+            to: 'main:hub',
+            tone: isLive ? 'live' : 'idle',
+            animated: Boolean(item.running),
+            label: t('orchEdgeWake'),
+          });
+        }
+
+        const linkedGroups = new Set([
+          ...(item.targetDebateId ? [item.targetDebateId] : []),
+          ...(item.linkedDebateIds || []),
+        ]);
+        if (item.targetChannel === 'group' && linkedGroups.size === 0 && visibleGroups[0]?.id) {
+          linkedGroups.add(visibleGroups[0].id);
+        }
+        for (const gid of linkedGroups) {
+          if (groupNodeIdSet.has(`group:${gid}`)) {
+            edges.push({
+              id: `e_bot_grp_${item.id}_${gid}`,
+              from: srcId,
+              to: `group:${gid}`,
+              tone: isLive ? 'accent' : 'idle',
+              animated: Boolean(item.running),
+              label: t('orchEdgeBotGroup'),
+            });
+          }
+        }
+      } else {
+        edges.push({
+          id: `e_patrol_main_${item.id}`,
+          from: srcId,
+          to: 'main:hub',
+          dashed: !item.running,
+          tone: isLive ? 'live' : 'idle',
+          animated: Boolean(item.running),
+          label: t('orchEdgePatrol'),
+        });
+      }
+    }
+  }
+
+  for (const sub of subagents) {
+    const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
+    const fromId = sub.parentSession && subIdSet.has(sub.parentSession)
+      ? `sub:${sub.parentSession}`
+      : 'main:hub';
+    edges.push({
+      id: `e_sub_${sub.id}`,
+      from: fromId,
+      to: `sub:${sub.id}`,
+      tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
+      animated: Boolean(sub.isTurnActive),
+      label: t('orchEdgeDelegate'),
+    });
+  }
+
+  for (const g of visibleGroups) {
+    const gLive = Boolean(g.running || ['blind_round', 'free_debate', 'synthesizing'].includes(g.phase));
+    edges.push({
+      id: `e_main_grp_${g.id}`,
+      from: 'main:hub',
+      to: `group:${g.id}`,
+      tone: gLive ? 'live' : 'idle',
+      animated: gLive,
+      label: t('orchEdgeDeliberate'),
+    });
+
+    if (mainInfo?.lastHandoff?.debateId === g.id) {
+      edges.push({
+        id: `e_handoff_${g.id}`,
+        from: `group:${g.id}`,
+        to: 'main:hub',
+        isFeedback: true,
+        archDir: 'down',
+        dashed: true,
+        tone: 'accent',
+        animated: false,
+        label: t('orchEdgeHandoff'),
+      });
+    }
+
+    if (contractSourceId === g.id) {
+      edges.push({
+        id: `e_contract_${g.id}`,
+        from: `group:${g.id}`,
+        to: 'supervise:hub',
+        sameColLoop: true,
+        dashed: true,
+        tone: 'accent',
+        animated: false,
+        label: t('orchEdgeContract'),
+      });
+    }
+  }
+
+  edges.push({
+    id: 'e_main_sup',
+    from: 'main:hub',
+    to: 'supervise:hub',
+    dashed: !superviseState.active,
+    tone: activeVerdict === 'CRITICAL'
+      ? 'critical'
+      : activeVerdict === 'WARN'
+        ? 'warn'
+        : superviseState.active
+          ? 'live'
+          : 'idle',
+    animated: Boolean(superviseState.active && (superviseState.auditing || mainInfo?.isTurnActive)),
+    label: t('orchEdgeAudit'),
+  });
+
+  for (const seatNode of col3) {
+    edges.push({
+      id: `e_seat_${seatNode.id}`,
+      from: `group:${seatNode.parentGroupId}`,
+      to: seatNode.id,
+      tone: seatNode.tone === 'live' ? 'live' : 'idle',
+      animated: seatNode.tone === 'live',
+      label: '',
+    });
+  }
+
+  return { nodes, edges, contractObjective };
+}
+
+function computeWorkflowEdgePath(edge, rectMap) {
+  const src = rectMap.get(edge.from);
+  const dst = rectMap.get(edge.to);
+  if (!src || !dst) return null;
+
+  if (edge.isFeedback) {
+    const down = edge.archDir === 'down';
+    const sx = src.x + src.w * 0.36;
+    const sy = down ? src.y + src.h : src.y;
+    const tx = dst.x + dst.w * 0.64;
+    const ty = down ? dst.y + dst.h : dst.y;
+    const apexY = down ? Math.max(sy, ty) + 38 : Math.min(sy, ty) - 36;
+    const path = `M ${sx} ${sy} C ${sx} ${apexY}, ${tx} ${apexY}, ${tx} ${ty}`;
+    const mx = Math.round((sx + tx) / 2);
+    const my = Math.round(0.125 * sy + 0.75 * apexY + 0.125 * ty);
+    return { path, mx, my };
+  }
+
+  if (edge.sameColLoop && Math.abs(src.x - dst.x) < 48) {
+    const sx = src.x + src.w;
+    const sy = src.y + src.h * 0.65;
+    const tx = dst.x + dst.w;
+    const ty = dst.y + dst.h * 0.35;
+    const loopX = Math.max(sx, tx) + 44;
+    const path = `M ${sx} ${sy} C ${loopX} ${sy}, ${loopX} ${ty}, ${tx} ${ty}`;
+    return { path, mx: Math.round(loopX - 8), my: Math.round((sy + ty) / 2) };
+  }
+
+  const sx = src.x + src.w;
+  const sy = src.y + src.h / 2;
+  const tx = dst.x;
+  const ty = dst.y + dst.h / 2;
+  const dx = Math.max(52, Math.abs(tx - sx) * 0.46);
+  const path = `M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx} ${ty}`;
+  const mx = Math.round((sx + tx) / 2);
+  const my = Math.round((sy + ty) / 2);
+  return { path, mx, my };
+}
+
+function WorkflowCanvas(props) {
+  const {
+    t,
+    nowMs,
+    busy,
+    activeDebateId,
+    triggerItems,
+    groupItems,
+    mainInfo,
+    mainVerdict,
+    mainStatusLabel,
+    subagents,
+    superviseState,
+    activeVerdict,
+    contractObjective,
+    contractSourceId,
+    contractSourceGroup,
+    streamingMap,
+    activityMap,
+    onOpenDebate,
+    onOpenQuickSetup,
+    onOpenSupervise,
+    onPatchPatrol,
+    onContinueDebate,
+    onDebateControl,
+    onToggleSupervise,
+    onAuditNow,
+  } = props;
+
+  const [expandedGroupIds, setExpandedGroupIds] = useState({});
+  const [customPos, setCustomPos] = useState({});
+  const [measuredHeights, setMeasuredHeights] = useState({});
+  const [viewport, setViewport] = useState({ x: 16, y: 12, scale: 0.72 });
+  const [isPanning, setIsPanning] = useState(false);
+  const [draggingNodeId, setDraggingNodeId] = useState('');
+
+  const shellRef = useRef(null);
+  const nodeElsRef = useRef(new Map());
+  const dragRef = useRef(null);
+  const userAdjustedRef = useRef(false);
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+
+  const graph = useMemo(() => buildWorkflowGraph({
+    t,
+    nowMs,
+    activeDebateId,
+    triggerItems,
+    groupItems,
+    mainInfo,
+    mainVerdict,
+    mainStatusLabel,
+    subagents,
+    superviseState,
+    activeVerdict,
+    contractObjective,
+    contractSourceId,
+    expandedGroupIds,
+    streamingMap,
+    activityMap,
+  }), [
+    t,
+    nowMs,
+    activeDebateId,
+    triggerItems,
+    groupItems,
+    mainInfo,
+    mainVerdict,
+    mainStatusLabel,
+    subagents,
+    superviseState,
+    activeVerdict,
+    contractObjective,
+    contractSourceId,
+    expandedGroupIds,
+    streamingMap,
+    activityMap,
+  ]);
+
+  const resolvedRects = useMemo(() => {
+    const map = new Map();
+    let maxX = 400;
+    let maxY = 260;
+    let minX = Infinity;
+    let minY = Infinity;
+    for (const n of graph.nodes) {
+      const override = customPos[n.id];
+      const x = override ? override.x : n.x;
+      const y = override ? override.y : n.y;
+      const h = measuredHeights[n.id] || n.h;
+      map.set(n.id, { x, y, w: n.w, h });
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x + n.w > maxX) maxX = x + n.w;
+      if (y + h > maxY) maxY = y + h;
+    }
+    if (!Number.isFinite(minX)) {
+      minX = 0;
+      minY = 0;
+    }
+    return {
+      map,
+      minX: Math.min(0, minX - 10),
+      minY: Math.min(0, minY - 28),
+      maxX: maxX + 36,
+      maxY: maxY + 36,
+    };
+  }, [graph.nodes, customPos, measuredHeights]);
+
+  const fitView = useCallback((overrideMap = null) => {
+    const el = shellRef.current;
+    if (!el) return;
+    const cw = el.clientWidth || 420;
+    const ch = el.clientHeight || 320;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const posLookup = overrideMap !== null ? overrideMap : customPos;
+    for (const n of graph.nodes) {
+      const p = posLookup[n.id] || n;
+      const h = measuredHeights[n.id] || n.h;
+      if (p.x < minX) minX = p.x;
+      if (p.y - 24 < minY) minY = p.y - 24;
+      if (p.x + n.w > maxX) maxX = p.x + n.w;
+      if (p.y + h + 16 > maxY) maxY = p.y + h + 16;
+    }
+    if (!Number.isFinite(minX)) return;
+    const gw = Math.max(240, maxX - minX);
+    const gh = Math.max(160, maxY - minY);
+    const pad = 22;
+    const scale = Math.min(1.04, Math.max(0.38, Math.min((cw - pad * 2) / gw, (ch - pad * 2) / gh)));
+    const x = Math.round((cw - gw * scale) / 2 - minX * scale);
+    const y = Math.round((ch - gh * scale) / 2 - minY * scale);
+    setViewport({ x, y, scale: Number(scale.toFixed(3)) });
+  }, [graph.nodes, customPos, measuredHeights]);
+
+  // Measure actual rendered card heights so left/right ports align cleanly with Bezier endpoints
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let changed = false;
+    const next = { ...measuredHeights };
+    for (const [id, el] of nodeElsRef.current.entries()) {
+      if (el && el.offsetHeight > 20 && Math.abs((next[id] || 0) - el.offsetHeight) > 1) {
+        next[id] = el.offsetHeight;
+        changed = true;
+      }
+    }
+    if (changed) setMeasuredHeights(next);
+  });
+
+  // Auto-fit when mounted, resized, or node count changes (until user manually pans/zooms)
+  const nodeSignature = graph.nodes.map(n => n.id).join('|');
+  useEffect(() => {
+    if (!userAdjustedRef.current) {
+      fitView();
+    }
+  }, [nodeSignature, fitView]);
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => {
+      if (!userAdjustedRef.current) fitView();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fitView]);
+
+  // Smooth wheel zoom around cursor
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return undefined;
+    const onWheel = (ev) => {
+      ev.preventDefault();
+      userAdjustedRef.current = true;
+      const rect = el.getBoundingClientRect();
+      const cx = ev.clientX - rect.left;
+      const cy = ev.clientY - rect.top;
+      setViewport((prev) => {
+        const factor = ev.deltaY < 0 ? 1.1 : 0.91;
+        const nextScale = Math.min(1.65, Math.max(0.35, Number((prev.scale * factor).toFixed(3))));
+        const ratio = nextScale / prev.scale;
+        return {
+          scale: nextScale,
+          x: Math.round(cx - (cx - prev.x) * ratio),
+          y: Math.round(cy - (cy - prev.y) * ratio),
+        };
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const handlePointerMove = useCallback((ev) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = ev.clientX - d.startX;
+    const dy = ev.clientY - d.startY;
+    if (d.mode === 'pan') {
+      if (Math.hypot(dx, dy) >= 2) userAdjustedRef.current = true;
+      setViewport(prev => ({ ...prev, x: Math.round(d.origX + dx), y: Math.round(d.origY + dy) }));
+    } else if (d.mode === 'node') {
+      if (!d.moved && Math.hypot(dx, dy) >= 4) {
+        d.moved = true;
+      }
+      if (d.moved) {
+        const sc = viewportRef.current.scale || 1;
+        setCustomPos(prev => ({
+          ...prev,
+          [d.nodeId]: {
+            x: Math.round(d.origX + dx / sc),
+            y: Math.round(d.origY + dy / sc),
+          },
+        }));
+      }
+    }
+  }, []);
+
+  const finishDrag = useCallback(() => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    setIsPanning(false);
+    setDraggingNodeId('');
+    if (d && d.mode === 'node' && !d.moved && typeof d.onActivate === 'function') {
+      d.onActivate();
+    }
+  }, []);
+
+  const startCanvasPan = (ev) => {
+    if (ev.button !== undefined && ev.button !== 0) return;
+    if (ev.target.closest('.dad-wf-toolbar')) return;
+    dragRef.current = {
+      mode: 'pan',
+      startX: ev.clientX,
+      startY: ev.clientY,
+      origX: viewport.x,
+      origY: viewport.y,
+    };
+    setIsPanning(true);
+    ev.currentTarget.setPointerCapture?.(ev.pointerId);
+  };
+
+  const startNodeInteraction = (ev, node, pos, onActivate) => {
+    if (ev.button !== undefined && ev.button !== 0) return;
+    if (ev.target.closest('button')) return;
+    ev.stopPropagation();
+    dragRef.current = {
+      mode: 'node',
+      nodeId: node.id,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      origX: pos.x,
+      origY: pos.y,
+      moved: false,
+      onActivate,
+    };
+    setDraggingNodeId(node.id);
+    shellRef.current?.setPointerCapture?.(ev.pointerId);
+  };
+
+  const zoomBy = (factor) => {
+    const el = shellRef.current;
+    const cw = (el?.clientWidth || 400) / 2;
+    const ch = (el?.clientHeight || 300) / 2;
+    userAdjustedRef.current = true;
+    setViewport((prev) => {
+      const nextScale = Math.min(1.65, Math.max(0.35, Number((prev.scale * factor).toFixed(3))));
+      const ratio = nextScale / prev.scale;
+      return {
+        scale: nextScale,
+        x: Math.round(cw - (cw - prev.x) * ratio),
+        y: Math.round(ch - (ch - prev.y) * ratio),
+      };
+    });
+  };
+
+  const handleResetLayout = () => {
+    userAdjustedRef.current = false;
+    setCustomPos({});
+    fitView({});
+  };
+
+  const toggleGroupSeats = (groupId) => {
+    setExpandedGroupIds(prev => ({ ...prev, [groupId]: !prev[groupId] }));
+  };
+
+  const renderedEdges = useMemo(() => {
+    const out = [];
+    for (const edge of graph.edges) {
+      const geom = computeWorkflowEdgePath(edge, resolvedRects.map);
+      if (geom) out.push({ ...edge, ...geom });
+    }
+    return out;
+  }, [graph.edges, resolvedRects.map]);
+
+  const registerNodeRef = (id, el) => {
+    if (el) nodeElsRef.current.set(id, el);
+    else nodeElsRef.current.delete(id);
+  };
+
+  return (
+    <div
+      ref={shellRef}
+      className="dad-wf-shell"
+      data-panning={String(isPanning)}
+      onPointerDown={startCanvasPan}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+    >
+      {/* Floating Zoom / Fit / Auto-Layout Toolbar */}
+      <div className="dad-wf-toolbar" onPointerDown={e => e.stopPropagation()}>
+        <button
+          type="button"
+          className="dad-btn dad-btn-xs dad-btn-ghost"
+          onClick={() => zoomBy(0.88)}
+          aria-label="zoom out"
+        >
+          −
+        </button>
+        <span className="dad-wf-zoom-readout">{Math.round(viewport.scale * 100)}%</span>
+        <button
+          type="button"
+          className="dad-btn dad-btn-xs dad-btn-ghost"
+          onClick={() => zoomBy(1.14)}
+          aria-label="zoom in"
+        >
+          +
+        </button>
+        <button
+          type="button"
+          className="dad-btn dad-btn-xs"
+          onClick={() => {
+            userAdjustedRef.current = false;
+            fitView();
+          }}
+        >
+          {t('orchFitView')}
+        </button>
+        {Object.keys(customPos).length > 0 && (
+          <button
+            type="button"
+            className="dad-btn dad-btn-xs"
+            onClick={handleResetLayout}
+          >
+            {t('orchResetLayout')}
+          </button>
+        )}
+      </div>
+
+      <div className="dad-wf-hint">{t('orchCanvasHint')}</div>
+
+      <div
+        className="dad-wf-stage"
+        style={{
+          transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`,
+        }}
+      >
+        {/* SVG Directed Bezier Edges Layer */}
+        <svg
+          className="dad-wf-edges"
+          width={Math.max(480, resolvedRects.maxX)}
+          height={Math.max(320, resolvedRects.maxY)}
+        >
+          <defs>
+            <marker id="wf-arrow-idle" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.6))" />
+            </marker>
+            <marker id="wf-arrow-live" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--dsw-alias-state-success-primary, var(--dsw-alias-link))" />
+            </marker>
+            <marker id="wf-arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--dsw-alias-link, var(--dsw-alias-brand-primary))" />
+            </marker>
+            <marker id="wf-arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--dsw-alias-state-warn-primary)" />
+            </marker>
+            <marker id="wf-arrow-critical" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--dsw-alias-state-error-primary)" />
+            </marker>
+          </defs>
+          {renderedEdges.map(edge => (
+            <path
+              key={edge.id}
+              d={edge.path}
+              className="dad-wf-edge-path"
+              data-tone={edge.tone || 'idle'}
+              data-dashed={String(Boolean(edge.dashed))}
+              data-animated={String(Boolean(edge.animated))}
+              markerEnd={`url(#wf-arrow-${edge.tone || 'idle'})`}
+            />
+          ))}
+        </svg>
+
+        {/* Edge Midpoint Labels */}
+        {renderedEdges.map(edge => (
+          edge.label ? (
+            <span
+              key={`lbl_${edge.id}`}
+              className="dad-wf-edge-label"
+              data-tone={edge.tone || 'idle'}
+              style={{ left: edge.mx, top: edge.my }}
+            >
+              {edge.label}
+            </span>
+          ) : null
+        ))}
+
+        {/* Workflow Nodes Layer */}
+        {graph.nodes.map((node) => {
+          const rect = resolvedRects.map.get(node.id) || node;
+          const isDragging = draggingNodeId === node.id;
+
+          if (node.kind === 'placeholder') {
+            return (
+              <div
+                key={node.id}
+                ref={el => registerNodeRef(node.id, el)}
+                className="dad-wf-node"
+                data-placeholder="true"
+                data-dragging={String(isDragging)}
+                style={{ left: rect.x, top: rect.y, width: node.w, minHeight: node.h }}
+                onPointerDown={ev => startNodeInteraction(ev, node, rect, () => onOpenQuickSetup('bot'))}
+              >
+                <span className="dad-wf-port dad-wf-port-out" />
+                <div className="dad-wf-node-title">{t('orchEmptyTriggerNode')}</div>
+                <div className="dad-wf-node-sub">{t('orchEmptyTriggerSub')}</div>
+              </div>
+            );
+          }
+
+          if (node.kind === 'bot' || node.kind === 'patrol') {
+            const { item } = node;
+            const isLive = Boolean(item.running || item.patrolEnabled);
+            return (
+              <div
+                key={node.id}
+                ref={el => registerNodeRef(node.id, el)}
+                className="dad-wf-node"
+                data-kind={node.kind}
+                data-tone={node.tone}
+                data-current={String(Boolean(node.current))}
+                data-dragging={String(isDragging)}
+                style={{ left: rect.x, top: rect.y, width: node.w, minHeight: node.h }}
+                onPointerDown={ev => startNodeInteraction(ev, node, rect, () => onOpenDebate(item.id))}
+              >
+                {node.hasIn && <span className="dad-wf-port dad-wf-port-in" data-live={String(isLive)} />}
+                <span className="dad-wf-port dad-wf-port-out" data-live={String(isLive)} />
+
+                <div className="dad-wf-node-head">
+                  <div className="dad-row" style={{ gap: 4, flexWrap: 'nowrap', minInlineSize: 0, flex: '1 1 auto' }}>
+                    <span className="dad-dot" data-verdict={isLive ? 'PASS' : 'IDLE'} />
+                    <span className="dad-pill">{item.isBot ? t('orchUnitBot') : t('orchUnitPatrol')}</span>
+                    <span className="dad-wf-node-title" title={item.topic}>{item.topic}</span>
+                  </div>
+                </div>
+
+                <div className="dad-wf-node-sub" title={node.statusText}>{node.statusText}</div>
+
+                <div className="dad-row" style={{ gap: 4 }}>
+                  <button
+                    type="button"
+                    className="dad-btn dad-btn-xs"
+                    disabled={busy}
+                    onClick={() => { void onPatchPatrol({ enabled: !item.patrolEnabled }, item.id); }}
+                  >
+                    {item.isBot
+                      ? t(item.patrolEnabled ? 'botPauseBtn' : 'botEnableBtn')
+                      : item.patrolEnabled
+                        ? t('patrolPauseBtn')
+                        : t('patrolEnableBtn').replace('{min}', String(item.intervalMinutes || 5))}
+                  </button>
+                  <button
+                    type="button"
+                    className="dad-btn dad-btn-xs dad-btn-primary"
+                    disabled={busy || item.running}
+                    onClick={() => { void onContinueDebate(1, true, item.id); }}
+                  >
+                    {t(item.isBot ? 'botNowBtn' : 'patrolNowBtn')}
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (node.kind === 'main') {
+            return (
+              <div
+                key={node.id}
+                ref={el => registerNodeRef(node.id, el)}
+                className="dad-wf-node"
+                data-kind="main"
+                data-tone={node.tone}
+                data-dragging={String(isDragging)}
+                style={{ left: rect.x, top: rect.y, width: node.w, minHeight: node.h }}
+                onPointerDown={ev => startNodeInteraction(ev, node, rect, null)}
+              >
+                <span className="dad-wf-port dad-wf-port-in" data-live={String(node.tone === 'live')} />
+                <span className="dad-wf-port dad-wf-port-out" data-live={String(Boolean(node.outLive))} />
+
+                <div className="dad-wf-node-head">
+                  <div className="dad-row" style={{ gap: 5, flexWrap: 'nowrap', minInlineSize: 0, flex: '1 1 auto' }}>
+                    <span className="dad-dot" data-verdict={mainVerdict} />
+                    <span className="dad-wf-node-title" title={mainInfo?.title || t('orchMainLabel')}>
+                      {t('orchMainLabel')}
+                      {mainInfo?.title ? ` · ${mainInfo.title}` : ''}
+                    </span>
+                  </div>
+                  {(mainInfo?.turnCount || 0) > 0 && (
+                    <span className="dad-subtle dad-code">#{mainInfo.turnCount}</span>
+                  )}
+                </div>
+
+                <div className="dad-wf-node-sub">{mainStatusLabel}</div>
+
+                {mainInfo?.recentTools?.length > 0 && (
+                  <div className="dad-row" style={{ gap: 3 }}>
+                    {mainInfo.recentTools.slice(-3).map(tool => (
+                      <span key={tool} className="dad-role-tag dad-code" style={{ maxInlineSize: 92 }}>
+                        {tool}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          if (node.kind === 'subagent') {
+            const { sub, isSubErr } = node;
+            const subStatus = sub.isTurnActive
+              ? t('orchSubRunning')
+              : isSubErr
+                ? t('orchSubError').replace('{reason}', sub.lastEndReason)
+                : t('orchSubDone');
+            return (
+              <div
+                key={node.id}
+                ref={el => registerNodeRef(node.id, el)}
+                className="dad-wf-node"
+                data-kind="subagent"
+                data-tone={node.tone}
+                data-dragging={String(isDragging)}
+                style={{ left: rect.x, top: rect.y, width: node.w, minHeight: node.h }}
+                onPointerDown={ev => startNodeInteraction(ev, node, rect, null)}
+              >
+                <span className="dad-wf-port dad-wf-port-in" data-live={String(Boolean(sub.isTurnActive))} />
+                {node.hasOut && <span className="dad-wf-port dad-wf-port-out" data-live={String(Boolean(sub.isTurnActive))} />}
+
+                <div className="dad-wf-node-head">
+                  <div className="dad-row" style={{ gap: 4, flexWrap: 'nowrap', minInlineSize: 0, flex: '1 1 auto' }}>
+                    <span className="dad-dot" data-verdict={sub.isTurnActive ? 'PASS' : isSubErr ? 'CRITICAL' : 'IDLE'} />
+                    <span className="dad-pill dad-code">{sub.agentPreset || 'subagent'}</span>
+                    <span className="dad-wf-node-title" title={sub.title || sub.id}>
+                      {sub.title || sub.id.slice(0, 8)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="dad-wf-node-sub">
+                  {subStatus}
+                  {sub.turnCount > 0 ? ` · #${sub.turnCount}` : ''}
+                  {sub.updatedAt ? ` · ${formatShortTime(sub.updatedAt)}` : ''}
+                </div>
+              </div>
+            );
+          }
+
+          if (node.kind === 'group') {
+            const { group: g, gLive, gPaused, expanded } = node;
+            const seatCount = g.participantsBrief?.length || 0;
+            const phaseShort = g.phase === 'blind_round'
+              ? t('phaseBlind')
+              : g.phase === 'free_debate'
+                ? t('phaseFree')
+                : g.phase === 'synthesizing'
+                  ? t('phaseSynth')
+                  : gPaused
+                    ? t('phasePaused')
+                    : g.phase === 'completed'
+                      ? t('phaseCompleted')
+                      : g.phase;
+            return (
+              <div
+                key={node.id}
+                ref={el => registerNodeRef(node.id, el)}
+                className="dad-wf-node"
+                data-kind="group"
+                data-tone={node.tone}
+                data-current={String(Boolean(node.current))}
+                data-dragging={String(isDragging)}
+                style={{ left: rect.x, top: rect.y, width: node.w, minHeight: node.h }}
+                onPointerDown={ev => startNodeInteraction(ev, node, rect, () => onOpenDebate(g.id))}
+              >
+                <span className="dad-wf-port dad-wf-port-in" data-live={String(gLive)} />
+                {node.hasOut && <span className="dad-wf-port dad-wf-port-out" data-live={String(gLive)} />}
+
+                <div className="dad-wf-node-head">
+                  <div className="dad-row" style={{ gap: 4, flexWrap: 'nowrap', minInlineSize: 0, flex: '1 1 auto' }}>
+                    <span className="dad-dot" data-verdict={gLive ? 'PASS' : gPaused ? 'WARN' : 'IDLE'} />
+                    <span className="dad-pill">{t('orchUnitGroup')}</span>
+                    <span className="dad-wf-node-title" title={g.topic}>{g.topic}</span>
+                  </div>
+                </div>
+
+                <div className="dad-wf-node-sub" title={phaseShort}>
+                  {t('stepsProgress')
+                    .replace('{current}', String(g.turnCount ?? 0))
+                    .replace('{max}', String(g.maxTurns ?? 6))}
+                  {phaseShort ? ` · ${phaseShort}` : ''}
+                </div>
+
+                <div className="dad-space-between" style={{ gap: 4 }}>
+                  {seatCount > 0 ? (
+                    <button
+                      type="button"
+                      className="dad-btn dad-btn-xs"
+                      data-active={String(expanded)}
+                      onClick={() => toggleGroupSeats(g.id)}
+                    >
+                      {t(expanded ? 'orchSeatsCollapse' : 'orchSeatsExpand').replace('{count}', String(seatCount))}
+                    </button>
+                  ) : <span />}
+
+                  {(gLive || gPaused) && (
+                    <button
+                      type="button"
+                      className="dad-btn dad-btn-xs"
+                      disabled={busy}
+                      onClick={() => { void onDebateControl(gPaused ? 'resume' : 'pause', g.id); }}
+                    >
+                      {t(gPaused ? 'resumeBtn' : 'pauseBtn')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          }
+
+          if (node.kind === 'supervise') {
+            return (
+              <div
+                key={node.id}
+                ref={el => registerNodeRef(node.id, el)}
+                className="dad-wf-node"
+                data-kind="supervise"
+                data-tone={node.tone}
+                data-dragging={String(isDragging)}
+                style={{ left: rect.x, top: rect.y, width: node.w, minHeight: node.h }}
+                onPointerDown={ev => startNodeInteraction(ev, node, rect, onOpenSupervise)}
+              >
+                <span className="dad-wf-port dad-wf-port-in" data-live={String(Boolean(superviseState.active))} />
+
+                <div className="dad-wf-node-head">
+                  <div className="dad-row" style={{ gap: 4, flexWrap: 'nowrap', minInlineSize: 0, flex: '1 1 auto' }}>
+                    <span className="dad-dot" data-verdict={activeVerdict} />
+                    <span className="dad-wf-node-title">{t('orchSuperviseTitle')}</span>
+                  </div>
+                  <span
+                    className="dad-pill"
+                    data-tone={activeVerdict === 'CRITICAL' ? 'critical' : activeVerdict === 'WARN' ? 'warn' : undefined}
+                  >
+                    {superviseState.active ? activeVerdict : 'OFF'}
+                  </span>
+                </div>
+
+                <div className="dad-wf-node-sub" title={contractObjective || t('defaultRuleSummary')}>
+                  {contractSourceGroup
+                    ? t('orchSuperviseSource').replace('{topic}', contractSourceGroup.topic.slice(0, 16))
+                    : (contractObjective || t('defaultRuleSummary'))}
+                </div>
+
+                <div className="dad-row" style={{ gap: 4 }}>
+                  <button
+                    type="button"
+                    className={`dad-btn dad-btn-xs ${superviseState.active ? 'dad-btn-primary' : ''}`}
+                    disabled={busy}
+                    onClick={() => { void onToggleSupervise(); }}
+                  >
+                    {superviseState.active ? t('superviseToggleOn') : t('superviseToggleOff')}
+                  </button>
+                  <button
+                    type="button"
+                    className="dad-btn dad-btn-xs"
+                    disabled={busy || superviseState.auditing}
+                    onClick={() => { void onAuditNow(); }}
+                  >
+                    {superviseState.auditing ? t('auditingBtn') : t('auditNowBtn')}
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (node.kind === 'seat') {
+            const { seat, seatDetail, parentGroupId } = node;
+            const seatLive = node.tone === 'live';
+            return (
+              <div
+                key={node.id}
+                ref={el => registerNodeRef(node.id, el)}
+                className="dad-wf-node"
+                data-kind="seat"
+                data-tone={node.tone}
+                data-dragging={String(isDragging)}
+                style={{ left: rect.x, top: rect.y, width: node.w, minHeight: node.h }}
+                onPointerDown={ev => startNodeInteraction(ev, node, rect, () => onOpenDebate(parentGroupId))}
+              >
+                <span className="dad-wf-port dad-wf-port-in" data-live={String(seatLive)} />
+
+                <div className="dad-wf-node-head">
+                  <div className="dad-row" style={{ gap: 4, flexWrap: 'nowrap', minInlineSize: 0, flex: '1 1 auto' }}>
+                    <span className="dad-dot" data-verdict={seatLive ? 'PASS' : 'IDLE'} />
+                    <span className="dad-wf-node-title" title={seat.name}>{seat.name}</span>
+                  </div>
+                  {seat.isSkeptic && <span className="dad-pill" data-tone="warn">{t('skepticTag')}</span>}
+                </div>
+
+                <div className="dad-wf-node-sub" title={seatDetail || seat.model}>
+                  {seatDetail || seat.model || t('orchSeatDefaultModel')}
+                </div>
+              </div>
+            );
+          }
+
+          return null;
+        })}
+      </div>
+    </div>
+  );
+}
+
+function OrchestrationView(props) {
+  const {
+    t,
+    nowMs,
+    busy,
+    defaultOrchMode = 'graph',
+    activeDebateId,
+    recentDebates,
+    sessionOrch,
+    superviseState,
+    activeVerdict,
+    contractObjective,
+    activeContractMeta,
+    recentAudits,
+    streamingMap,
+    activityMap,
+    onOpenDebate,
+    onOpenQuickSetup,
+    onOpenSupervise,
+    onPatchPatrol,
+    onContinueDebate,
+    onDebateControl,
+    onToggleSupervise,
+    onAuditNow,
+  } = props;
+
+  const [viewMode, setViewMode] = useState(defaultOrchMode);
+
+  const triggerItems = useMemo(() => recentDebates.filter(d => d.isPatrol), [recentDebates]);
+  const groupItems = useMemo(() => recentDebates.filter(d => !d.isPatrol), [recentDebates]);
+
+  const botTargetIds = useMemo(() => {
+    const ids = new Set();
+    for (const item of triggerItems) {
+      if (item.targetDebateId) ids.add(item.targetDebateId);
+      for (const lid of item.linkedDebateIds || []) {
+        if (lid) ids.add(lid);
+      }
+    }
+    return ids;
+  }, [triggerItems]);
+
+  const contractSourceId = activeContractMeta?.sourceDebateId || '';
+  const contractSourceGroup = useMemo(
+    () => (contractSourceId ? groupItems.find(g => g.id === contractSourceId) || null : null),
+    [contractSourceId, groupItems],
+  );
+
+  const mainInfo = sessionOrch?.main || null;
+  const subagents = sessionOrch?.subagents || [];
+  const mainVerdict = mainInfo?.isTurnActive
+    ? 'PASS'
+    : (mainInfo?.askedUser || mainInfo?.planActive || mainInfo?.exitedPlan)
+      ? 'WARN'
+      : 'IDLE';
+  const mainStatusLabel = mainInfo?.isTurnActive
+    ? t('orchMainRunning').replace('{turn}', String(mainInfo.turnCount || 1))
+    : mainInfo?.askedUser
+      ? t('orchMainYieldAsk')
+      : (mainInfo?.planActive || mainInfo?.exitedPlan)
+        ? t('orchMainYieldPlan')
+        : mainInfo?.botPending
+          ? t('orchMainBotPending')
+          : t('orchMainIdle');
+
+  const triggerLive = triggerItems.some(d => d.running || d.patrolEnabled);
+  const collabLive = Boolean(
+    superviseState.active
+    || groupItems.some(g => g.running || ['blind_round', 'free_debate', 'synthesizing'].includes(g.phase)),
+  );
+
+  const timelineEvents = useMemo(() => {
+    const merged = [];
+    for (const ev of sessionOrch?.events || []) {
+      merged.push({
+        id: ev.id,
+        unit: ev.unit === 'subagent' ? 'subagent' : 'main',
+        tone: ev.kind === 'subagent-error' ? 'critical' : undefined,
+        text: ev.text,
+        createdAt: ev.createdAt || '',
+        debateId: ev.debateId || '',
+      });
+    }
+    for (const d of recentDebates) {
+      for (const m of d.milestones || []) {
+        merged.push({
+          id: m.id,
+          unit: d.isBot ? 'bot' : d.isPatrol ? 'patrol' : 'group',
+          tone: m.kind === 'yield' ? 'warn' : undefined,
+          text: m.text,
+          createdAt: m.createdAt || d.updatedAt || '',
+          debateId: m.linkedDebateId || m.debateId || d.id,
+        });
+      }
+    }
+    for (const a of (recentAudits || []).slice(0, 10)) {
+      merged.push({
+        id: `audit_${a.id}`,
+        unit: 'supervise',
+        tone: a.verdict === 'CRITICAL' ? 'critical' : a.verdict === 'WARN' ? 'warn' : undefined,
+        text: `[${a.verdict}] ${a.summary || ''}`,
+        createdAt: a.timestamp || '',
+        isSupervise: true,
+      });
+    }
+    return merged
+      .sort((x, y) => (Date.parse(y.createdAt || '') || 0) - (Date.parse(x.createdAt || '') || 0))
+      .slice(0, 25);
+  }, [sessionOrch?.events, recentDebates, recentAudits]);
+
+  const unitLabelOf = (unit) => {
+    if (unit === 'bot') return t('orchUnitBot');
+    if (unit === 'patrol') return t('orchUnitPatrol');
+    if (unit === 'subagent') return t('orchUnitSub');
+    if (unit === 'group') return t('orchUnitGroup');
+    if (unit === 'supervise') return t('orchUnitSupervise');
+    return t('orchUnitMain');
+  };
+
+  return (
+    <>
+      <div className="dad-wf-header">
+        <div className="dad-seg" role="tablist">
+          <button
+            type="button"
+            className="dad-seg-btn"
+            data-active={String(viewMode === 'graph')}
+            onClick={() => setViewMode('graph')}
+          >
+            {t('orchViewGraph')}
+          </button>
+          <button
+            type="button"
+            className="dad-seg-btn"
+            data-active={String(viewMode === 'list')}
+            onClick={() => setViewMode('list')}
+          >
+            {t('orchViewList')}
+          </button>
+        </div>
+
+        <div className="dad-row" style={{ gap: 4 }}>
+          <button
+            type="button"
+            className="dad-btn dad-btn-xs"
+            onClick={() => onOpenQuickSetup('bot')}
+          >
+            {t('orchQuickAddBot')}
+          </button>
+          <button
+            type="button"
+            className="dad-btn dad-btn-xs"
+            onClick={() => onOpenQuickSetup('patrol')}
+          >
+            {t('orchQuickAddPatrol')}
+          </button>
+        </div>
+      </div>
+
+      {viewMode === 'graph' ? (
+        <WorkflowCanvas
+          t={t}
+          nowMs={nowMs}
+          busy={busy}
+          activeDebateId={activeDebateId}
+          triggerItems={triggerItems}
+          groupItems={groupItems}
+          mainInfo={mainInfo}
+          mainVerdict={mainVerdict}
+          mainStatusLabel={mainStatusLabel}
+          subagents={subagents}
+          superviseState={superviseState}
+          activeVerdict={activeVerdict}
+          contractObjective={contractObjective}
+          contractSourceId={contractSourceId}
+          contractSourceGroup={contractSourceGroup}
+          streamingMap={streamingMap}
+          activityMap={activityMap}
+          onOpenDebate={onOpenDebate}
+          onOpenQuickSetup={onOpenQuickSetup}
+          onOpenSupervise={onOpenSupervise}
+          onPatchPatrol={onPatchPatrol}
+          onContinueDebate={onContinueDebate}
+          onDebateControl={onDebateControl}
+          onToggleSupervise={onToggleSupervise}
+          onAuditNow={onAuditNow}
+        />
+      ) : (
+      <div className="dad-orch-topology">
+        {/* Layer 1: Upstream Automation Triggers (Auto-Advance Bot & Scheduled Patrol) */}
+        <div className="dad-orch-lane">
+          <div className="dad-space-between">
+            <span className="dad-sec-title">{t('orchTriggersTitle')}</span>
+            <div className="dad-row" style={{ gap: 4 }}>
+              <button
+                type="button"
+                className="dad-btn dad-btn-xs"
+                onClick={() => onOpenQuickSetup('bot')}
+              >
+                {t('orchQuickAddBot')}
+              </button>
+              <button
+                type="button"
+                className="dad-btn dad-btn-xs"
+                onClick={() => onOpenQuickSetup('patrol')}
+              >
+                {t('orchQuickAddPatrol')}
+              </button>
+            </div>
+          </div>
+
+          {triggerItems.length === 0 ? (
+            <div className="dad-subtle">{t('orchTriggersEmpty')}</div>
+          ) : (
+            <div className="dad-orch-grid">
+              {triggerItems.map((item) => {
+                const isLive = Boolean(item.running || item.patrolEnabled);
+                const routeLabel = item.isBot
+                  ? item.targetChannel === 'group'
+                    ? t('orchRouteToGroup')
+                    : item.targetChannel === 'auto'
+                      ? t('orchRouteToAuto')
+                      : t('orchRouteToMain')
+                  : t('orchRouteToMain');
+                const statusText = item.running
+                  ? t(item.isBot ? 'phaseBotRunning' : 'phasePatrolRunning')
+                  : item.lastVerdict === 'DONE'
+                    ? `${t('orchDoneTag')} · ${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
+                    : item.isBot
+                      ? item.patrolEnabled
+                        ? t('botListeningBadge')
+                          .replace('{count}', String(item.patrolRunCount ?? 0))
+                          .replace('{max}', String(item.patrolMaxRuns || 10))
+                        : t('phaseBotIdle')
+                      : item.patrolEnabled
+                        ? t('patrolActiveBadge')
+                          .replace('{next}', formatCountdown(item.nextRunAt, nowMs))
+                          .replace('{count}', String(item.patrolRunCount ?? 0))
+                          .replace('{max}', String(item.patrolMaxRuns || 12))
+                        : t('phasePatrolIdle');
+
+                return (
+                  <div
+                    key={item.id}
+                    className="dad-orch-node"
+                    data-live={String(isLive)}
+                    data-current={String(item.id === activeDebateId)}
+                    onClick={() => onOpenDebate(item.id)}
+                  >
+                    <div className="dad-space-between" style={{ flexWrap: 'nowrap' }}>
+                      <div className="dad-row" style={{ flexWrap: 'nowrap', minInlineSize: 0, flex: '1 1 auto' }}>
+                        <span className="dad-dot" data-verdict={isLive ? 'PASS' : 'IDLE'} />
+                        <span className="dad-pill">{item.isBot ? t('orchUnitBot') : t('orchUnitPatrol')}</span>
+                        <span className="dad-orch-title" title={item.topic}>{item.topic}</span>
+                      </div>
+                      <span className="dad-subtle dad-code">{routeLabel}</span>
+                    </div>
+
+                    <div className="dad-space-between">
+                      <span className="dad-subtle">{statusText}</span>
+                      <div className="dad-row" style={{ gap: 4 }} onClick={e => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="dad-btn dad-btn-xs"
+                          disabled={busy}
+                          onClick={() => { void onPatchPatrol({ enabled: !item.patrolEnabled }, item.id); }}
+                        >
+                          {item.isBot
+                            ? t(item.patrolEnabled ? 'botPauseBtn' : 'botEnableBtn')
+                            : item.patrolEnabled
+                              ? t('patrolPauseBtn')
+                              : t('patrolEnableBtn').replace('{min}', String(item.intervalMinutes || 5))}
+                        </button>
+                        <button
+                          type="button"
+                          className="dad-btn dad-btn-xs dad-btn-primary"
+                          disabled={busy || item.running}
+                          onClick={() => { void onContinueDebate(1, true, item.id); }}
+                        >
+                          {t(item.isBot ? 'botNowBtn' : 'patrolNowBtn')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Directed Connector: Triggers <-> Main Session */}
+        <div className="dad-orch-connector" data-live={String(triggerLive)}>
+          <span className="dad-orch-edge-pill" data-live={String(triggerLive)}>
+            {t('orchFlowTriggerToMain')}
+          </span>
+        </div>
+
+        {/* Layer 2: Core Session Hub (Main Session + Native Subagent Children) */}
+        <div className="dad-orch-lane dad-orch-lane-hub">
+          <div className="dad-space-between">
+            <div className="dad-row" style={{ minInlineSize: 0, flex: '1 1 auto' }}>
+              <span className="dad-dot" data-verdict={mainVerdict} />
+              <span className="dad-sec-title">{t('orchMainLabel')}</span>
+              {mainInfo?.title && (
+                <span className="dad-orch-title dad-meta" title={mainInfo.title}>
+                  · {mainInfo.title}
+                </span>
+              )}
+            </div>
+            <div className="dad-row" style={{ gap: 5 }}>
+              <span
+                className="dad-pill"
+                data-tone={mainVerdict === 'WARN' ? 'warn' : undefined}
+              >
+                {mainStatusLabel}
+              </span>
+              {(mainInfo?.turnCount || 0) > 0 && (
+                <span className="dad-subtle">
+                  {t('orchTurnBadge').replace('{turn}', String(mainInfo.turnCount))}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {mainInfo?.recentTools?.length > 0 && (
+            <div className="dad-row" style={{ gap: 4 }}>
+              {mainInfo.recentTools.map(tool => (
+                <span key={tool} className="dad-pill dad-code">{tool}</span>
+              ))}
+            </div>
+          )}
+
+          <div className="dad-subtle">
+            {t('orchSubagentsTitle').replace('{count}', String(subagents.length))}
+          </div>
+          {subagents.length === 0 ? (
+            <div className="dad-subtle">{t('orchSubagentsEmpty')}</div>
+          ) : (
+            <div className="dad-orch-sublist">
+              {subagents.map((sub) => {
+                const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
+                const subDot = sub.isTurnActive ? 'PASS' : isSubErr ? 'CRITICAL' : 'IDLE';
+                const subStatus = sub.isTurnActive
+                  ? t('orchSubRunning')
+                  : isSubErr
+                    ? t('orchSubError').replace('{reason}', sub.lastEndReason)
+                    : t('orchSubDone');
+                return (
+                  <div key={sub.id} className="dad-orch-subitem">
+                    <div className="dad-row" style={{ minInlineSize: 0, flex: '1 1 auto', flexWrap: 'nowrap' }}>
+                      <span className="dad-dot" data-verdict={subDot} />
+                      <span className="dad-pill dad-code">
+                        {sub.agentPreset || 'subagent'}
+                        {sub.delegationDepth > 1 ? ` · L${sub.delegationDepth}` : ''}
+                      </span>
+                      <span className="dad-orch-title" title={sub.title || sub.id}>
+                        {sub.title || sub.id.slice(0, 10)}
+                      </span>
+                    </div>
+                    <span className="dad-subtle">
+                      {subStatus}
+                      {sub.turnCount > 0 ? ` · #${sub.turnCount}` : ''}
+                      {sub.updatedAt ? ` · ${formatShortTime(sub.updatedAt)}` : ''}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Directed Connector: Main Session <-> Group Chats & Execution Supervisor */}
+        <div className="dad-orch-connector" data-live={String(collabLive)}>
+          <span className="dad-orch-edge-pill" data-live={String(collabLive)}>
+            {t('orchFlowMainToCollab')}
+          </span>
+        </div>
+
+        {/* Layer 3: Parallel Group Chats & Execution Supervisor */}
+        <div className="dad-orch-split">
+          <div className="dad-orch-lane">
+            <div className="dad-space-between">
+              <span className="dad-sec-title">
+                {t('orchGroupsTitle').replace('{count}', String(groupItems.length))}
+              </span>
+              <button
+                type="button"
+                className="dad-btn dad-btn-xs"
+                onClick={() => onOpenQuickSetup('tasks')}
+              >
+                {t('orchQuickAddGroup')}
+              </button>
+            </div>
+
+            {groupItems.length === 0 ? (
+              <div className="dad-subtle">{t('orchGroupsEmpty')}</div>
+            ) : (
+              groupItems.slice(0, 6).map((g) => {
+                const gLive = Boolean(g.running || ['blind_round', 'free_debate', 'synthesizing'].includes(g.phase));
+                const gPaused = g.phase === 'paused';
+                const phaseText = g.phase === 'blind_round'
+                  ? t('phaseBlind')
+                  : g.phase === 'free_debate'
+                    ? t('phaseFree')
+                    : g.phase === 'synthesizing'
+                      ? t('phaseSynth')
+                      : gPaused
+                        ? t('phasePaused')
+                        : g.phase === 'completed'
+                          ? t('phaseCompleted')
+                          : g.phase;
+                return (
+                  <div
+                    key={g.id}
+                    className="dad-orch-node"
+                    data-live={String(gLive)}
+                    data-current={String(g.id === activeDebateId)}
+                    onClick={() => onOpenDebate(g.id)}
+                  >
+                    <div className="dad-space-between" style={{ flexWrap: 'nowrap' }}>
+                      <div className="dad-row" style={{ flexWrap: 'nowrap', minInlineSize: 0, flex: '1 1 auto' }}>
+                        <span className="dad-dot" data-verdict={gLive ? 'PASS' : gPaused ? 'WARN' : 'IDLE'} />
+                        <span className="dad-orch-title" title={g.topic}>{g.topic}</span>
+                        {g.membersCount > 0 && <span className="dad-subtle">({g.membersCount})</span>}
+                      </div>
+                      <div className="dad-row" style={{ gap: 3, flex: 'none' }}>
+                        {botTargetIds.has(g.id) && <span className="dad-pill">{t('orchBotLinkedTag')}</span>}
+                        {contractSourceId === g.id && <span className="dad-pill">{t('orchContractLinkedTag')}</span>}
+                      </div>
+                    </div>
+
+                    {g.participantsBrief?.length > 0 && (
+                      <div className="dad-row" style={{ gap: 4 }}>
+                        {g.participantsBrief.slice(0, 4).map(p => (
+                          <span key={p.id} className="dad-role-tag">
+                            {p.name}{p.model ? ` · ${p.model}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="dad-space-between">
+                      <span className="dad-subtle">
+                        {t('stepsProgress')
+                          .replace('{current}', String(g.turnCount ?? 0))
+                          .replace('{max}', String(g.maxTurns ?? 6))}
+                        {phaseText ? ` · ${phaseText}` : ''}
+                      </span>
+                      {(gLive || gPaused) && (
+                        <div className="dad-row" style={{ gap: 4 }} onClick={e => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            className="dad-btn dad-btn-xs"
+                            disabled={busy}
+                            onClick={() => { void onDebateControl(gPaused ? 'resume' : 'pause', g.id); }}
+                          >
+                            {t(gPaused ? 'resumeBtn' : 'pauseBtn')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="dad-orch-lane">
+            <div className="dad-space-between">
+              <span className="dad-sec-title">{t('orchSuperviseTitle')}</span>
+              {recentAudits.length > 0 && (
+                <span className="dad-subtle">
+                  {t('orchAuditCount').replace('{count}', String(recentAudits.length))}
+                </span>
+              )}
+            </div>
+
+            <div
+              className="dad-orch-node"
+              data-live={String(Boolean(superviseState.active))}
+              onClick={onOpenSupervise}
+            >
+              <div className="dad-space-between">
+                <span
+                  className="dad-pill"
+                  data-tone={activeVerdict === 'CRITICAL' ? 'critical' : activeVerdict === 'WARN' ? 'warn' : undefined}
+                >
+                  <span className="dad-dot" data-verdict={activeVerdict} />
+                  <span>{superviseState.active ? activeVerdict : 'OFF'}</span>
+                </span>
+                {contractSourceGroup && (
+                  <span className="dad-subtle" title={contractSourceGroup.topic}>
+                    {t('orchSuperviseSource').replace('{topic}', contractSourceGroup.topic.slice(0, 18))}
+                  </span>
+                )}
+              </div>
+
+              <div className="dad-meta">
+                {contractObjective || t('defaultRuleSummary')}
+              </div>
+
+              <div className="dad-row" style={{ gap: 5 }} onClick={e => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className={`dad-btn dad-btn-xs ${superviseState.active ? 'dad-btn-primary' : ''}`}
+                  disabled={busy}
+                  onClick={() => { void onToggleSupervise(); }}
+                >
+                  {superviseState.active ? t('superviseToggleOn') : t('superviseToggleOff')}
+                </button>
+                <button
+                  type="button"
+                  className="dad-btn dad-btn-xs"
+                  disabled={busy || superviseState.auditing}
+                  onClick={() => { void onAuditNow(); }}
+                >
+                  {superviseState.auditing ? t('auditingBtn') : t('auditNowBtn')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      )}
+
+      {/* Unified Cross-Unit Orchestration Event Timeline */}
+      <div className="dad-sec-title" style={{ marginTop: 2 }}>{t('orchTimelineTitle')}</div>
+      {timelineEvents.length === 0 ? (
+        <div className="dad-empty">{t('orchTimelineEmpty')}</div>
+      ) : (
+        <div className="dad-orch-timeline">
+          {timelineEvents.map(ev => (
+            <div key={ev.id} className="dad-orch-event">
+              <div className="dad-orch-event-main">
+                {ev.createdAt && (
+                  <span className="dad-subtle dad-code" style={{ flex: 'none', marginTop: 1 }}>
+                    {formatShortTime(ev.createdAt)}
+                  </span>
+                )}
+                <span className="dad-pill" data-tone={ev.tone} style={{ flex: 'none' }}>
+                  {unitLabelOf(ev.unit)}
+                </span>
+                <span className="dad-orch-event-text">{ev.text}</span>
+              </div>
+              {(ev.debateId || ev.isSupervise) && (
+                <button
+                  type="button"
+                  className="dad-btn dad-btn-xs dad-btn-ghost"
+                  style={{ flex: 'none' }}
+                  onClick={() => {
+                    if (ev.isSupervise) onOpenSupervise();
+                    else if (ev.debateId) onOpenDebate(ev.debateId);
+                  }}
+                >
+                  {t('orchJumpBtn')}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function DebateWorkbenchPanel({
+  scope,
+  sessionId: propSessionId,
+  betterSidebar,
+  t: rawT,
+  defaultSubTab = 'debate',
+  defaultOrchMode = 'graph',
+}) {
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
 
   useEffect(ensureStyles, []);
 
-  const [subTab, setSubTab] = useState('debate');
+  const [subTab, setSubTab] = useState(defaultSubTab);
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
 
@@ -333,6 +2123,8 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
   });
   const [recentAudits, setRecentAudits] = useState([]);
   const [ledgerEntries, setLedgerEntries] = useState([]);
+  const [activeContractMeta, setActiveContractMeta] = useState(null);
+  const [sessionOrch, setSessionOrch] = useState({ main: null, subagents: [], events: [] });
 
   // Role-Model Binding & Custom Role state
   const [draftBindings, setDraftBindings] = useState({});
@@ -393,8 +2185,12 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
         }
       }
       if (data.recentDebates) setRecentDebates(data.recentDebates);
+      if (data.sessionOrchestration) setSessionOrch(data.sessionOrchestration);
       if (data.supervise) setSuperviseState(data.supervise);
-      if (data.activeContract) syncContractForm(data.activeContract);
+      if (data.activeContract !== undefined) {
+        setActiveContractMeta(data.activeContract);
+        if (data.activeContract) syncContractForm(data.activeContract);
+      }
       if (data.recentAudits) setRecentAudits(data.recentAudits);
       if (data.ledgerEntries) setLedgerEntries(data.ledgerEntries);
     } catch (err) {
@@ -478,23 +2274,8 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
           return prev;
         });
         setRecentDebates((prev) => {
-          const item = {
-            id: payload.record.id,
-            mode: payload.record.mode || 'template',
-            topic: payload.record.topic,
-            phase: payload.record.phase,
-            turnCount: payload.record.turnCount ?? 0,
-            maxTurns: payload.record.maxTurns ?? 6,
-            isPatrol: Boolean(payload.record.patrol),
-            isBot: payload.record.patrol?.trigger === 'turn_end',
-            targetChannel: payload.record.patrol?.targetChannel || 'main',
-            patrolEnabled: Boolean(payload.record.patrol?.enabled),
-            patrolRunCount: payload.record.patrol?.runCount ?? 0,
-            patrolMaxRuns: payload.record.patrol?.maxRuns ?? 0,
-            membersCount: (payload.record.participants?.length || 0) + 1,
-            messageCount: (payload.record.messages || []).filter(m => m.roleId !== 'system').length,
-            updatedAt: payload.record.updatedAt,
-          };
+          const prevItem = prev.find(d => d.id === payload.record.id) || null;
+          const item = summarizeClientRecord(payload.record, prevItem);
           const filtered = prev.filter(d => d.id !== item.id);
           return [item, ...filtered].slice(0, 15);
         });
@@ -509,9 +2290,14 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
         setRecentDebates(prev => prev.filter(d => d.id !== payload.debateId));
         setStreamingMap({});
         setActivityMap({});
+      } else if (payload.type === 'orchestration/session' && payload.sessionOrchestration) {
+        setSessionOrch(payload.sessionOrchestration);
       } else if (payload.type === 'supervise/state') {
         if (payload.status) setSuperviseState(payload.status);
-        if (payload.contract) syncContractForm(payload.contract);
+        if (payload.contract) {
+          setActiveContractMeta(payload.contract);
+          syncContractForm(payload.contract);
+        }
       } else if (payload.type === 'supervise/audit' && payload.audit) {
         if (payload.status) setSuperviseState(payload.status);
         setRecentAudits(prev => [payload.audit, ...prev.filter(a => a.id !== payload.audit.id)].slice(0, 30));
@@ -553,14 +2339,18 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
   }, [sessionId, isDebateRunning, activeDebate?.id, betterSidebar]);
 
   // Countdown clock & auto-fold older patrol rounds (reusing foldedMsgIds)
+  const hasActivePatrolTimer = Boolean(
+    (activeDebate?.patrol?.enabled && activeDebate?.patrol?.nextRunAt)
+    || (subTab === 'orchestrate' && recentDebates.some(d => d.isPatrol && !d.isBot && d.patrolEnabled && d.nextRunAt)),
+  );
   useEffect(() => {
-    if (!activeDebate?.patrol?.enabled || !activeDebate?.patrol?.nextRunAt || typeof window === 'undefined') {
+    if (!hasActivePatrolTimer || typeof window === 'undefined') {
       return undefined;
     }
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [activeDebate?.patrol?.enabled, activeDebate?.patrol?.nextRunAt]);
+  }, [hasActivePatrolTimer]);
 
   const latestPatrolRound = useMemo(() => {
     let maxR = activeDebate?.patrol?.runCount || 0;
@@ -801,21 +2591,23 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     }
   };
 
-  const handleContinueDebate = async (extra = continueSteps, isPatrolTick = false) => {
-    if (!activeDebate?.id || busy) return;
+  const handleContinueDebate = async (extra = continueSteps, isPatrolTick = false, targetDebateId = activeDebate?.id) => {
+    if (!targetDebateId || busy) return;
     setBusy(true);
     setBanner(null);
     try {
       const data = await callDebateRpc({
         action: 'debate-continue',
         sessionId,
-        debateId: activeDebate.id,
+        debateId: targetDebateId,
         extraTurns: extra,
         isPatrolTick,
       }, betterSidebar);
-      if (data.activeDebate) setActiveDebate(data.activeDebate);
+      if (data.activeDebate && (!activeDebate || activeDebate.id === data.activeDebate.id)) {
+        setActiveDebate(data.activeDebate);
+      }
       if (data.recentDebates) setRecentDebates(data.recentDebates);
-      setChatCollapsed(false);
+      if (activeDebate?.id === targetDebateId) setChatCollapsed(false);
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -823,19 +2615,22 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     }
   };
 
-  const handlePatchPatrol = async (patrolPatch) => {
-    if (!activeDebate?.id || busy) return;
+  const handlePatchPatrol = async (patrolPatch, targetDebateId = activeDebate?.id) => {
+    if (!targetDebateId || busy) return;
     setBusy(true);
     setBanner(null);
     try {
       const data = await callDebateRpc({
         action: 'debate-control',
         sessionId,
-        debateId: activeDebate.id,
+        debateId: targetDebateId,
         op: 'patrol',
         patrol: patrolPatch,
       }, betterSidebar);
-      if (data.activeDebate) setActiveDebate(data.activeDebate);
+      if (data.activeDebate && (!activeDebate || activeDebate.id === data.activeDebate.id)) {
+        setActiveDebate(data.activeDebate);
+      }
+      if (data.recentDebates) setRecentDebates(data.recentDebates);
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -866,23 +2661,49 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     }
   };
 
-  const handleDebateControl = async (op) => {
-    if (!activeDebate?.id || busy) return;
+  const handleDebateControl = async (op, targetDebateId = activeDebate?.id) => {
+    if (!targetDebateId || busy) return;
     setBusy(true);
     try {
       const data = await callDebateRpc({
         action: 'debate-control',
         sessionId,
-        debateId: activeDebate.id,
+        debateId: targetDebateId,
         op,
       }, betterSidebar);
-      if (data.activeDebate) setActiveDebate(data.activeDebate);
+      if (data.activeDebate && (!activeDebate || activeDebate.id === data.activeDebate.id)) {
+        setActiveDebate(data.activeDebate);
+      }
+      if (data.recentDebates) setRecentDebates(data.recentDebates);
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
       setBusy(false);
     }
   };
+
+  const openDebateFromOrch = useCallback((targetId) => {
+    if (!targetId) return;
+    setSubTab('debate');
+    setSetupOpen(false);
+    setGroupDrawerOpen(false);
+    setChatCollapsed(false);
+    void loadOverview(targetId);
+  }, [loadOverview]);
+
+  const openQuickSetup = useCallback((mode) => {
+    setSetupMode(mode);
+    if (mode === 'bot') {
+      setTaskRows(createInitialTaskRows(DEFAULT_BOT_TASKS));
+    } else if (mode === 'patrol') {
+      setTaskRows(createInitialTaskRows(DEFAULT_PATROL_TASKS));
+    } else if (mode === 'tasks') {
+      setTaskRows(prev => (prev.length >= 2 ? prev : createInitialTaskRows(['', ''])));
+    }
+    setSetupOpen(true);
+    setGroupDrawerOpen(false);
+    setSubTab('debate');
+  }, []);
 
   const handleInterject = async () => {
     if (!activeDebate?.id || !interjectInput.trim() || busy) return;
@@ -972,7 +2793,10 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
           supervisorDefaults: draftSupDefaults,
         }, betterSidebar),
       ]);
-      if (contractRes.activeContract) syncContractForm(contractRes.activeContract);
+      if (contractRes.activeContract) {
+        setActiveContractMeta(contractRes.activeContract);
+        syncContractForm(contractRes.activeContract);
+      }
       if (bindRes.settings) setSettings(bindRes.settings);
       setRulesOpen(false);
       setBanner({ error: false, text: t('rulesSavedBanner') });
@@ -1159,6 +2983,14 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     a => a.detail && (!activeDebate || a.debateId === activeDebate.id) && !streamingMap[a.roleId],
   );
 
+  const hasActiveOrch = Boolean(
+    isDebateRunning
+    || superviseState.active
+    || sessionOrch.main?.isTurnActive
+    || sessionOrch.subagents?.some(s => s.isTurnActive)
+    || recentDebates.some(d => d.running || d.patrolEnabled),
+  );
+
   return (
     <div className="dad-panel" data-plugin={PLUGIN_ID}>
       {/* Top Sub-Tab & Group Management Bar */}
@@ -1172,6 +3004,15 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
           >
             {isDebateRunning && <span className="dad-dot" data-verdict="PASS" />}
             <span>{t('subTabDebate')}</span>
+          </button>
+          <button
+            type="button"
+            className="dad-tab"
+            data-active={String(subTab === 'orchestrate')}
+            onClick={() => setSubTab('orchestrate')}
+          >
+            {hasActiveOrch && <span className="dad-dot" data-verdict="PASS" />}
+            <span>{t('subTabOrchestrate')}</span>
           </button>
           <button
             type="button"
@@ -1215,6 +3056,24 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                   {setupOpen ? t('backToChatBtn') : t('newGroupBtn')}
                 </button>
               )}
+            </>
+          ) : subTab === 'orchestrate' ? (
+            <>
+              <button
+                type="button"
+                className="dad-btn"
+                disabled={busy}
+                onClick={() => { void loadOverview(); }}
+              >
+                {t('refresh')}
+              </button>
+              <button
+                type="button"
+                className="dad-btn dad-btn-primary"
+                onClick={() => openQuickSetup('tasks')}
+              >
+                {t('newGroupBtn')}
+              </button>
             </>
           ) : (
             <button
@@ -2213,6 +4072,34 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
             </div>
           )}
 
+          {/* ==================== SUB-TAB: ORCHESTRATION VIEWER PANEL ==================== */}
+          {subTab === 'orchestrate' && (
+            <OrchestrationView
+              t={t}
+              nowMs={nowMs}
+              busy={busy}
+              defaultOrchMode={defaultOrchMode}
+              activeDebateId={activeDebate?.id || ''}
+              recentDebates={recentDebates}
+              sessionOrch={sessionOrch}
+              superviseState={superviseState}
+              activeVerdict={activeVerdict}
+              contractObjective={contractDraft.objective.trim()}
+              activeContractMeta={activeContractMeta}
+              recentAudits={recentAudits}
+              streamingMap={streamingMap}
+              activityMap={activityMap}
+              onOpenDebate={openDebateFromOrch}
+              onOpenQuickSetup={openQuickSetup}
+              onOpenSupervise={() => setSubTab('supervise')}
+              onPatchPatrol={handlePatchPatrol}
+              onContinueDebate={handleContinueDebate}
+              onDebateControl={handleDebateControl}
+              onToggleSupervise={handleToggleSupervise}
+              onAuditNow={handleAuditNow}
+            />
+          )}
+
           {/* ==================== SUB-TAB 2: STREAMLINED EXECUTION SUPERVISOR ==================== */}
           {subTab === 'supervise' && (
             <>
@@ -2366,7 +4253,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                             </span>
                           )}
                         </div>
-                        <span className="dad-subtle dad-code">{String(audit.timestamp || '').slice(11, 19)}</span>
+                        <span className="dad-subtle dad-code">{formatShortTime(audit.timestamp)}</span>
                       </div>
 
                       {audit.guardrailsTriggered?.length > 0 && (

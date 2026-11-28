@@ -143,24 +143,389 @@ async function readJsonBody(req, maxBytes = 65_536) {
   return raw ? JSON.parse(raw) : {};
 }
 
-function summarizeDebateList(records = []) {
-  return records.map(d => ({
+function extractRecordMilestones(d) {
+  const milestones = [];
+  for (const m of Array.isArray(d?.messages) ? d.messages : []) {
+    if (!m || m.roleId !== 'system' || !m.text) continue;
+    const text = String(m.text).trim();
+    let kind = '';
+    if (m.linkedDebateId || /派发协作任务/.test(text)) {
+      kind = 'dispatch-group';
+    } else if (/派发下一步任务|自动提醒主对话/.test(text)) {
+      kind = 'dispatch-main';
+    } else if (/自动避让/.test(text)) {
+      kind = 'yield';
+    } else if (/已自动完成|停表/.test(text)) {
+      kind = 'done';
+    } else if (/群聊已建立|实证反馈/.test(text)) {
+      kind = 'group-lifecycle';
+    }
+    if (kind) {
+      milestones.push({
+        id: m.id || `${d.id}_${milestones.length}`,
+        debateId: d.id,
+        topic: d.topic || '',
+        isBot: d.patrol?.trigger === 'turn_end',
+        isPatrol: Boolean(d.patrol),
+        kind,
+        text,
+        linkedDebateId: m.linkedDebateId || '',
+        createdAt: m.createdAt || d.updatedAt || '',
+      });
+    }
+  }
+  if (!d?.patrol && d?.synthesis?.consensus) {
+    milestones.push({
+      id: `${d.id}_synth`,
+      debateId: d.id,
+      topic: d.topic || '',
+      isBot: false,
+      isPatrol: false,
+      kind: 'summary',
+      text: `[群小结] ${String(d.synthesis.consensus).replace(/\s+/g, ' ').slice(0, 96)}`,
+      linkedDebateId: '',
+      createdAt: d.updatedAt || '',
+    });
+  }
+  return milestones.slice(-5).reverse();
+}
+
+function summarizeDebateRecord(d, debateEngine = null) {
+  const liveRec = debateEngine?.patrolRecords?.get?.(d.id) || d;
+  const patrol = liveRec?.patrol || d.patrol || null;
+  const linkedSet = new Set();
+  for (const m of Array.isArray(d.messages) ? d.messages : []) {
+    if (m?.linkedDebateId) linkedSet.add(m.linkedDebateId);
+  }
+  const participantsBrief = (Array.isArray(d.participants) ? d.participants : []).slice(0, 8).map(p => ({
+    id: p.id,
+    name: p.name,
+    badge: p.badge || '',
+    isSkeptic: Boolean(p.isSkeptic),
+    task: String(p.task || p.description || '').replace(/\s+/g, ' ').trim().slice(0, 64),
+    model: d.taskModelOverrides?.[p.id]?.model || '',
+  }));
+
+  return {
     id: d.id,
+    sessionId: d.sessionId || '',
     mode: d.mode || 'template',
     topic: d.topic,
-    phase: d.phase,
-    turnCount: d.turnCount ?? 0,
-    maxTurns: d.maxTurns ?? 6,
-    isPatrol: Boolean(d.patrol),
-    isBot: d.patrol?.trigger === 'turn_end',
-    targetChannel: d.patrol?.targetChannel || 'main',
-    patrolEnabled: Boolean(d.patrol?.enabled),
-    patrolRunCount: d.patrol?.runCount ?? 0,
-    patrolMaxRuns: d.patrol?.maxRuns ?? 0,
+    phase: liveRec?.phase || d.phase,
+    running: Boolean(debateEngine?.activeRuns?.has?.(d.id)),
+    turnCount: liveRec?.turnCount ?? d.turnCount ?? 0,
+    maxTurns: liveRec?.maxTurns ?? d.maxTurns ?? 6,
+    isPatrol: Boolean(patrol),
+    isBot: patrol?.trigger === 'turn_end',
+    targetChannel: patrol?.targetChannel || 'main',
+    targetDebateId: patrol?.targetDebateId || '',
+    patrolEnabled: Boolean(patrol?.enabled),
+    patrolRunCount: patrol?.runCount ?? 0,
+    patrolMaxRuns: patrol?.maxRuns ?? 0,
+    intervalMinutes: patrol?.intervalMinutes ?? 0,
+    nextRunAt: patrol?.nextRunAt || null,
+    lastVerdict: patrol?.lastVerdict || '',
     membersCount: (Array.isArray(d.participants) ? d.participants.length : 0) + 1,
+    participantsBrief,
+    linkedDebateIds: [...linkedSet],
+    milestones: extractRecordMilestones(liveRec || d),
     messageCount: Array.isArray(d.messages) ? d.messages.filter(m => m.roleId !== 'system').length : 0,
-    updatedAt: d.updatedAt,
-  }));
+    updatedAt: liveRec?.updatedAt || d.updatedAt,
+  };
+}
+
+function summarizeDebateList(records = [], debateEngine = null) {
+  return records.map(d => summarizeDebateRecord(d, debateEngine));
+}
+
+function extractTitleFromEvents(events = []) {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (ev?.type === 'session/title' && typeof ev.data?.title === 'string' && ev.data.title.trim()) {
+      return ev.data.title.trim();
+    }
+  }
+  return '';
+}
+
+class SessionLineageTracker {
+  constructor(maxEntries = 256) {
+    this.maxEntries = maxEntries;
+    /** sessionId -> node */
+    this.nodes = new Map();
+  }
+
+  #ensureNode(sessionOrId, headerHint = null) {
+    const isObj = sessionOrId && typeof sessionOrId === 'object';
+    const header = isObj ? sessionOrId.header : headerHint;
+    const id = isObj ? header?.id : String(sessionOrId || '');
+    if (!id) return null;
+
+    let node = this.nodes.get(id);
+    if (!node) {
+      if (this.nodes.size >= this.maxEntries) {
+        const oldestKey = this.nodes.keys().next().value;
+        if (oldestKey) this.nodes.delete(oldestKey);
+      }
+      node = {
+        id,
+        origin: header?.origin || 'main',
+        parentSession: header?.parentSession || '',
+        agentPreset: header?.agentPreset || '',
+        delegationDepth: Number(header?.delegationDepth) || 0,
+        cwd: header?.cwd || '',
+        title: (isObj && typeof sessionOrId.title === 'string' ? sessionOrId.title.trim() : '')
+          || (typeof header?.title === 'string' ? header.title.trim() : ''),
+        isTurnActive: false,
+        turnCount: 0,
+        lastEndReason: '',
+        recentTools: [],
+        lastHandoff: null,
+        events: [],
+        createdAt: header?.createdAt || new Date().toISOString(),
+        updatedAt: header?.createdAt || new Date().toISOString(),
+      };
+      this.nodes.set(id, node);
+    } else if (header) {
+      if (header.origin) node.origin = header.origin;
+      if (header.parentSession) node.parentSession = header.parentSession;
+      if (header.agentPreset) node.agentPreset = header.agentPreset;
+      if (header.delegationDepth !== undefined) node.delegationDepth = Number(header.delegationDepth) || 0;
+      if (header.cwd) node.cwd = header.cwd;
+      const directTitle = (isObj && typeof sessionOrId.title === 'string' ? sessionOrId.title.trim() : '')
+        || (typeof header.title === 'string' ? header.title.trim() : '');
+      if (directTitle) node.title = directTitle;
+    }
+    return node;
+  }
+
+  #pushRootEvent(rootId, entry) {
+    const root = this.#ensureNode(rootId);
+    if (!root) return;
+    root.events = [entry, ...root.events.filter(e => e.id !== entry.id)].slice(0, 18);
+  }
+
+  resolveRootSessionId(sessionId, sessionsService = null) {
+    let curId = sessionId;
+    const visited = new Set();
+    for (let depth = 0; depth < 8 && curId && !visited.has(curId); depth += 1) {
+      visited.add(curId);
+      const liveSession = sessionsService?.get?.(curId);
+      const node = liveSession ? this.#ensureNode(liveSession) : this.nodes.get(curId);
+      if (!node || node.origin !== 'subagent' || !node.parentSession) {
+        return curId;
+      }
+      curId = node.parentSession;
+    }
+    return curId || sessionId;
+  }
+
+  observe(session, event, sessionsService = null) {
+    const node = this.#ensureNode(session);
+    if (!node || !event || typeof event.type !== 'string') {
+      return { rootSessionId: '', shouldPublish: false };
+    }
+    const nowIso = new Date().toISOString();
+    node.updatedAt = nowIso;
+    const rootSessionId = this.resolveRootSessionId(node.id, sessionsService);
+    const isSub = node.origin === 'subagent';
+
+    if (event.type === 'session/title') {
+      const nextTitle = typeof event.data?.title === 'string' ? event.data.title.trim() : '';
+      if (nextTitle && nextTitle !== node.title) {
+        node.title = nextTitle;
+        return { rootSessionId, shouldPublish: true };
+      }
+      return { rootSessionId, shouldPublish: false };
+    }
+
+    if (event.type === 'turn/start') {
+      node.isTurnActive = true;
+      node.turnCount = Number.isSafeInteger(event.data?.turn) ? event.data.turn : node.turnCount + 1;
+      if (isSub && rootSessionId) {
+        const label = node.title || node.agentPreset || node.id.slice(0, 8);
+        this.#pushRootEvent(rootSessionId, {
+          id: `sub_start_${node.id}_${node.turnCount}_${Date.now()}`,
+          kind: 'subagent-start',
+          unit: 'subagent',
+          subagentId: node.id,
+          preset: node.agentPreset || 'subagent',
+          text: `派生子代理「${label}」开始执行（第 ${node.turnCount} 轮）`,
+          createdAt: nowIso,
+        });
+      }
+      return { rootSessionId, shouldPublish: true };
+    }
+
+    if (event.type === 'turn/end') {
+      node.isTurnActive = false;
+      node.lastEndReason = event.data?.reason?.kind || 'normal';
+      if (isSub && rootSessionId) {
+        const label = node.title || node.agentPreset || node.id.slice(0, 8);
+        const abnormal = ['error', 'blocked', 'max-tokens', 'aborted'].includes(node.lastEndReason);
+        this.#pushRootEvent(rootSessionId, {
+          id: `sub_end_${node.id}_${node.turnCount}_${Date.now()}`,
+          kind: abnormal ? 'subagent-error' : 'subagent-end',
+          unit: 'subagent',
+          subagentId: node.id,
+          preset: node.agentPreset || 'subagent',
+          text: abnormal
+            ? `子代理「${label}」回合中止（${node.lastEndReason}）`
+            : `子代理「${label}」完成第 ${node.turnCount || 1} 轮任务`,
+          createdAt: nowIso,
+        });
+      }
+      return { rootSessionId, shouldPublish: true };
+    }
+
+    if (event.type === 'plan/mode') {
+      return { rootSessionId, shouldPublish: true };
+    }
+
+    if (event.type === 'tool/call') {
+      const toolName = String(event.data?.name || event.data?.toolName || '').trim();
+      if (toolName) {
+        node.recentTools = [...node.recentTools.filter(t => t !== toolName), toolName].slice(-5);
+      }
+      const args = event.data?.args ?? event.data?.input ?? event.data?.arguments ?? {};
+      const codeStr = typeof args?.code === 'string' ? args.code : '';
+      const isGateTool = (
+        toolName === 'ask_user_question'
+        || toolName === 'ask_question'
+        || toolName === 'exit_plan_mode'
+        || /\b(?:ask_user_question|exit_plan_mode)\s*\(/.test(codeStr)
+      );
+      return { rootSessionId, shouldPublish: isGateTool };
+    }
+
+    return { rootSessionId, shouldPublish: false };
+  }
+
+  recordHandoff(sessionId, { debateId = '', topic = '', delivered = false, mode = '' } = {}) {
+    if (!sessionId) return;
+    const nowIso = new Date().toISOString();
+    const node = this.#ensureNode(sessionId);
+    if (!node) return;
+    node.lastHandoff = { debateId, topic, delivered, mode, at: nowIso };
+    node.updatedAt = nowIso;
+    this.#pushRootEvent(sessionId, {
+      id: `handoff_${debateId || 'latest'}_${Date.now()}`,
+      kind: 'handoff',
+      unit: 'handoff',
+      debateId,
+      text: delivered
+        ? `群聊「${topic || debateId || '当前讨论'}」结论已移交主对话执行`
+        : `群聊「${topic || debateId || '当前讨论'}」尝试移交主对话（未送达：${mode || 'busy'}）`,
+      createdAt: nowIso,
+    });
+  }
+
+  #hydrateFromLiveSession(node, liveSession) {
+    if (!node || !liveSession) return;
+    const events = typeof liveSession.snapshotEvents === 'function' ? liveSession.snapshotEvents() : [];
+    if (events.length > 0) {
+      const summary = summarizeMainSessionEvents(events);
+      node.isTurnActive = summary.isTurnActive;
+      if (summary.turnCount > 0) node.turnCount = summary.turnCount;
+      if (summary.recentTools?.length > 0) node.recentTools = summary.recentTools.slice(-5);
+      if (!node.title) {
+        const evTitle = extractTitleFromEvents(events);
+        if (evTitle) node.title = evTitle;
+      }
+    }
+  }
+
+  #scanLiveSubagents(rootSessionId, sessionsService) {
+    if (!sessionsService) return;
+    try {
+      let candidates = null;
+      if (typeof sessionsService.values === 'function') {
+        candidates = sessionsService.values();
+      } else if (typeof sessionsService.list === 'function') {
+        candidates = sessionsService.list();
+      } else if (sessionsService instanceof Map) {
+        candidates = sessionsService.values();
+      }
+      if (!candidates || typeof candidates[Symbol.iterator] !== 'function') return;
+      for (const item of candidates) {
+        const sess = Array.isArray(item) ? item[1] : item;
+        if (sess?.header?.origin !== 'subagent' || !sess?.header?.id) continue;
+        const node = this.#ensureNode(sess);
+        if (this.resolveRootSessionId(node.id, sessionsService) === rootSessionId) {
+          this.#hydrateFromLiveSession(node, sess);
+        }
+      }
+    } catch {
+      // Optional iterator surface varies across DSH versions.
+    }
+  }
+
+  getSnapshot(sessionId, { ctx, debateEngine } = {}) {
+    if (!sessionId) {
+      return { main: null, subagents: [], events: [] };
+    }
+    const sessionsService = readServiceSafe(ctx, 'sessions');
+    const liveMain = sessionsService?.get?.(sessionId);
+    const mainNode = this.#ensureNode(liveMain || sessionId);
+    if (liveMain) {
+      this.#hydrateFromLiveSession(mainNode, liveMain);
+    }
+    this.#scanLiveSubagents(sessionId, sessionsService);
+
+    const projections = readServiceSafe(ctx, 'sessionProjections');
+    const projPlanActive = liveMain
+      ? Boolean(projections?.snapshot?.(liveMain, ['plan'])?.values?.plan?.active)
+      : false;
+    const gate = debateEngine?.getTurnGateState?.(sessionId) || {
+      askedUser: false,
+      exitedPlan: false,
+      planActive: false,
+      botPending: false,
+    };
+
+    const subagents = [];
+    for (const node of this.nodes.values()) {
+      if (node.origin !== 'subagent' || node.id === sessionId) continue;
+      if (this.resolveRootSessionId(node.id, sessionsService) !== sessionId) continue;
+      const liveSub = sessionsService?.get?.(node.id);
+      if (liveSub) this.#hydrateFromLiveSession(node, liveSub);
+      subagents.push({
+        id: node.id,
+        parentSession: node.parentSession,
+        agentPreset: node.agentPreset || 'subagent',
+        delegationDepth: node.delegationDepth || 1,
+        title: node.title || '',
+        isTurnActive: Boolean(node.isTurnActive),
+        turnCount: node.turnCount || 0,
+        lastEndReason: node.lastEndReason || '',
+        recentTools: node.recentTools || [],
+        updatedAt: node.updatedAt,
+      });
+    }
+    subagents.sort((a, b) => {
+      if (a.isTurnActive !== b.isTurnActive) return a.isTurnActive ? -1 : 1;
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+
+    return {
+      main: {
+        id: sessionId,
+        title: mainNode?.title || '',
+        isTurnActive: Boolean(mainNode?.isTurnActive),
+        turnCount: mainNode?.turnCount || 0,
+        lastEndReason: mainNode?.lastEndReason || '',
+        recentTools: mainNode?.recentTools || [],
+        askedUser: Boolean(gate.askedUser),
+        exitedPlan: Boolean(gate.exitedPlan),
+        planActive: Boolean(projPlanActive || gate.planActive),
+        botPending: Boolean(gate.botPending),
+        lastHandoff: mainNode?.lastHandoff || null,
+        updatedAt: mainNode?.updatedAt || null,
+      },
+      subagents: subagents.slice(0, 12),
+      events: (mainNode?.events || []).slice(0, 15),
+    };
+  }
 }
 
 function sendJson(res, status, payload) {
@@ -218,6 +583,7 @@ class LiveSseHub {
 
 export function createHostRuntime(ctx, { globalDir } = {}) {
   const sseHub = new LiveSseHub();
+  const lineageTracker = new SessionLineageTracker();
 
   const resolveSessionCwd = async (sessionId) => {
     if (typeof sessionId !== 'string' || !sessionId) return '';
@@ -327,12 +693,25 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
 
     const prompt = buildHandoffExecutionPrompt(debate);
     const delivery = await deliverMessageToSession(sessionId, prompt, { allowInjectWhenBusy: true });
+    lineageTracker.recordHandoff(sessionId, {
+      debateId: debate?.id || debateId || '',
+      topic: debate?.topic || '',
+      delivered: delivery.delivered,
+      mode: delivery.mode,
+    });
+    if (sessionId) {
+      sseHub.publish(sessionId, {
+        type: 'orchestration/session',
+        sessionOrchestration: lineageTracker.getSnapshot(sessionId, { ctx, debateEngine }),
+      });
+    }
 
     return { ok: true, delivered: delivery.delivered, mode: delivery.mode, prompt };
   };
 
   return {
     sseHub,
+    lineageTracker,
     debateEngine,
     supervisorEngine,
     resolveSessionCwd,
@@ -348,16 +727,18 @@ export function apply(ctx, rawConfig) {
   const runtime = createHostRuntime(ctx);
   const {
     sseHub,
+    lineageTracker,
     debateEngine,
     supervisorEngine,
     resolveSessionCwd,
     handoffDebateToSession,
   } = runtime;
 
-  // 1. Global session event listener for Execution Supervisor & Auto-Advance Bot.
+  // 1. Global session event listener for Execution Supervisor, Auto-Advance Bot & Lineage Tracker.
   if (typeof ctx.on === 'function') {
     const offEvent = ctx.on('session/event', (session, event) => {
       const cfg = getCfg();
+      const observed = lineageTracker.observe(session, event, readServiceSafe(ctx, 'sessions'));
       if (cfg.enableSupervisor) {
         void supervisorEngine.handleSessionEvent(session, event).catch(() => {});
       }
@@ -368,6 +749,12 @@ export function apply(ctx, rawConfig) {
             const snap = projections?.snapshot?.(session, ['plan']);
             return Boolean(snap?.values?.plan?.active);
           },
+        });
+      }
+      if (observed.shouldPublish && observed.rootSessionId) {
+        sseHub.publish(observed.rootSessionId, {
+          type: 'orchestration/session',
+          sessionOrchestration: lineageTracker.getSnapshot(observed.rootSessionId, { ctx, debateEngine }),
         });
       }
     }, { global: true });
@@ -569,7 +956,8 @@ export function apply(ctx, rawConfig) {
               ok: true,
               activeDebate,
               debate: debateEngine.getLiveSessionSummary(sessionId),
-              recentDebates: summarizeDebateList(recentDebates),
+              recentDebates: summarizeDebateList(recentDebates, debateEngine),
+              sessionOrchestration: lineageTracker.getSnapshot(sessionId, { ctx: webScope, debateEngine }),
             });
           }
 
@@ -595,7 +983,8 @@ export function apply(ctx, rawConfig) {
               catalog,
               activeDebate,
               debate: debateEngine.getLiveSessionSummary(sessionId),
-              recentDebates: summarizeDebateList(recentDebates),
+              recentDebates: summarizeDebateList(recentDebates, debateEngine),
+              sessionOrchestration: lineageTracker.getSnapshot(sessionId, { ctx: webScope, debateEngine }),
               supervise: supervisorEngine.getSessionStatus(sessionId),
               activeContract,
               recentAudits,
@@ -666,7 +1055,7 @@ export function apply(ctx, rawConfig) {
               ok: true,
               debateId: started.debateId,
               activeDebate: started.record,
-              recentDebates: summarizeDebateList(recentDebates),
+              recentDebates: summarizeDebateList(recentDebates, debateEngine),
             });
           }
 
@@ -700,7 +1089,7 @@ export function apply(ctx, rawConfig) {
               debateId: out.debateId,
               activeDebate: out.activeDebate,
               extendedLive: out.extendedLive,
-              recentDebates: summarizeDebateList(recentDebates),
+              recentDebates: summarizeDebateList(recentDebates, debateEngine),
             });
           }
 
@@ -714,7 +1103,7 @@ export function apply(ctx, rawConfig) {
               ok: true,
               deletedId: out.deletedId,
               activeDebate: out.activeDebate,
-              recentDebates: summarizeDebateList(out.recentDebates),
+              recentDebates: summarizeDebateList(out.recentDebates, debateEngine),
             });
           }
 
@@ -727,15 +1116,29 @@ export function apply(ctx, rawConfig) {
                 debateId,
                 patch: body.patrol || {},
               });
-              return sendJson(res, 200, { ok: true, applied: true, activeDebate });
+              const recentDebates = cwd ? await listDebateRecords(cwd, 15) : [];
+              return sendJson(res, 200, {
+                ok: true,
+                applied: true,
+                activeDebate,
+                recentDebates: summarizeDebateList(recentDebates, debateEngine),
+              });
             }
             let applied = false;
             if (op === 'pause') applied = debateEngine.pause(debateId);
             else if (op === 'resume') applied = debateEngine.resume(debateId);
             else if (op === 'converge') applied = debateEngine.convergeNow(debateId);
             else if (op === 'abort') applied = debateEngine.abort(debateId);
-            const activeDebate = await debateEngine.getSessionDebateSnapshot(cwd, sessionId, debateId);
-            return sendJson(res, 200, { ok: true, applied, activeDebate });
+            const [activeDebate, recentDebates] = await Promise.all([
+              debateEngine.getSessionDebateSnapshot(cwd, sessionId, debateId),
+              cwd ? listDebateRecords(cwd, 15) : [],
+            ]);
+            return sendJson(res, 200, {
+              ok: true,
+              applied,
+              activeDebate,
+              recentDebates: summarizeDebateList(recentDebates, debateEngine),
+            });
           }
 
           if (action === 'debate-handoff') {

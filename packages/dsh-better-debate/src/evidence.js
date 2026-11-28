@@ -454,7 +454,14 @@ export async function inspectGpuStatus() {
 
 export function summarizeMainSessionEvents(events = []) {
   if (!Array.isArray(events) || events.length === 0) {
-    return { isTurnActive: false, turnCount: 0, summaryText: '', latestAssistantReply: '' };
+    return {
+      isTurnActive: false,
+      turnCount: 0,
+      lastEndReason: 'idle',
+      recentTools: [],
+      summaryText: '',
+      latestAssistantReply: '',
+    };
   }
   let lastStartIdx = -1;
   let lastEndIdx = -1;
@@ -515,6 +522,8 @@ export function summarizeMainSessionEvents(events = []) {
   return {
     isTurnActive,
     turnCount,
+    lastEndReason,
+    recentTools: recentTools.slice(-5),
     latestAssistantReply: clippedAssistant,
     summaryText: lines.join('\n'),
   };
