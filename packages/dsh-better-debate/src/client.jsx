@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
+import { BUILTIN_ROLES, DEBATE_TEMPLATES } from './roles-presets.js';
 import css from './styles.css';
 
 const PLUGIN_ID = '@local/dsh-better-debate';
@@ -61,7 +62,7 @@ function decodeRouteValue(val) {
 
 function ShieldChatIcon({ size = 16 }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="6" cy="6.5" r="2.5" />
       <circle cx="18" cy="6.5" r="2.5" />
       <path d="M8.5 6.5h7" />
@@ -181,12 +182,14 @@ export function SuperviseCapsuleControl(props) {
         onMouseDown={(e) => { if (e.button === 0) e.preventDefault(); }}
         onClick={() => { void onToggle(); }}
       >
-        <span className="dad-dot" />
+        <span className="dad-dot" data-verdict={verdict} />
         <span>{t('capsuleLabel')}</span>
       </button>
     </span>
   );
 }
+
+const DEFAULT_TEMPLATE = DEBATE_TEMPLATES[0];
 
 export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSidebar, t: rawT }) {
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
@@ -198,15 +201,16 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
 
-  // Overview state
-  const [roles, setRoles] = useState([]);
-  const [templates, setTemplates] = useState([]);
+  // Overview state (pre-seeded with built-in code/research presets for zero-flash rendering)
+  const [roles, setRoles] = useState(() => BUILTIN_ROLES.map(r => ({ ...r, builtin: true })));
+  const [templates, setTemplates] = useState(() => DEBATE_TEMPLATES);
   const [catalog, setCatalog] = useState({ providers: [], recentRoutes: [], mainRoute: null });
   const [settings, setSettings] = useState({ roleBindings: {}, supervisorDefaults: {} });
 
-  // Debate state
-  const [templateId, setTemplateId] = useState('paper-optimization');
-  const [selectedRoleIds, setSelectedRoleIds] = useState(['innovator', 'theorist', 'empiricist', 'skeptic']);
+  // Debate state (defaults to code-project preset)
+  const [templateId, setTemplateId] = useState(DEFAULT_TEMPLATE.id);
+  const [selectedRoleIds, setSelectedRoleIds] = useState(DEFAULT_TEMPLATE.participantIds);
+  const [showAllRoles, setShowAllRoles] = useState(false);
   const [topicInput, setTopicInput] = useState('');
   const [activeDebate, setActiveDebate] = useState(null);
   const [recentDebates, setRecentDebates] = useState([]);
@@ -217,7 +221,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
   const [superviseState, setSuperviseState] = useState({ active: false, lastVerdict: 'IDLE', auditing: false });
   const [contractDraft, setContractDraft] = useState({
     objective: '',
-    immutablePaths: 'eval.py, evaluate.py, test.py, metrics/, splits/',
+    immutablePaths: '',
     allowedPaths: '',
     lockedInvariants: '',
     falsificationRule: '',
@@ -292,7 +296,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     void loadOverview();
   }, [sessionId, loadOverview]);
 
-  // Real-time SSE subscription for live streaming debate & supervisor alerts
+  // Real-time SSE subscription for live streaming debate & supervisor updates
   useEffect(() => {
     if (!sessionId || typeof EventSource === 'undefined') return undefined;
     const url = `${resolveApiUrl('agents-debate/api/stream')}?sessionId=${encodeURIComponent(sessionId)}`;
@@ -380,13 +384,14 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
       recentItems.push({ value: key, label: `${r.provider} / ${r.model}` });
     }
     if (recentItems.length > 0) {
-      groups.push({ label: '会话近期使用模型', items: recentItems });
+      groups.push({ label: t('recentSessionModels'), items: recentItems });
     }
     return groups;
-  }, [catalog]);
+  }, [catalog, t]);
 
   const handleTemplateChange = (nextTplId) => {
     setTemplateId(nextTplId);
+    setShowAllRoles(false);
     const tpl = templates.find(item => item.id === nextTplId);
     if (tpl?.participantIds) {
       setSelectedRoleIds(tpl.participantIds);
@@ -507,13 +512,18 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     setBusy(true);
     setBanner(null);
     try {
+      const contractPayload = {
+        objective: contractDraft.objective,
+        allowedPaths: contractDraft.allowedPaths,
+        falsificationRule: contractDraft.falsificationRule,
+        ...(contractDraft.immutablePaths.trim() ? { immutablePaths: contractDraft.immutablePaths } : {}),
+        ...(contractDraft.lockedInvariants.trim() ? { lockedInvariants: contractDraft.lockedInvariants } : {}),
+        active: superviseState.active,
+      };
       const data = await callDebateRpc({
         action: 'contract-save',
         sessionId,
-        contract: {
-          ...contractDraft,
-          active: superviseState.active,
-        },
+        contract: contractPayload,
       });
       if (data.activeContract) syncContractForm(data.activeContract);
       setBanner({ error: false, text: '监督契约已保存至 .agents/debate/contracts/active-contract.md' });
@@ -555,7 +565,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
       setReopenNote('');
       setActiveDebate(data.activeDebate);
       setSubTab('debate');
-      setBanner({ error: false, text: '已携带最新 Git Diff、审计记录与实验日志拉回原群组开启二轮会诊！' });
+      setBanner({ error: false, text: '已携带最新 Git Diff、审计记录与运行日志拉回原群组开启二轮会诊。' });
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -576,7 +586,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
       });
       if (data.settings) setSettings(data.settings);
       if (data.roles) setRoles(data.roles);
-      setBanner({ error: false, text: '角色-模型绑定表与督导偏好已保存至全局配置。' });
+      setBanner({ error: false, text: '角色模型绑定表与督导偏好已保存至全局配置。' });
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -625,42 +635,77 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     }
   };
 
+  if (!sessionId) {
+    return (
+      <div className="dad-panel" data-plugin={PLUGIN_ID}>
+        <div className="dad-body">
+          <div className="dad-empty">{t('noSession')}</div>
+        </div>
+      </div>
+    );
+  }
+
+  const activeTemplate = templates.find(item => item.id === templateId) ?? templates[0];
+  const activeDomain = activeTemplate?.domain || 'code';
   const debateSelectableRoles = roles.filter(r => !r.isModerator && !r.isSupervisor);
+  const primaryRoles = debateSelectableRoles.filter(r => (
+    selectedRoleIds.includes(r.id)
+    || !r.domain
+    || r.domain === 'shared'
+    || r.domain === 'custom'
+    || r.domain === activeDomain
+  ));
+  const foldedCount = debateSelectableRoles.length - primaryRoles.length;
+  const visibleRoles = showAllRoles ? debateSelectableRoles : primaryRoles;
+
   const isDebateRunning = activeDebate && ['blind_round', 'free_debate', 'synthesizing', 'paused'].includes(activeDebate.phase);
+  const activeVerdict = superviseState.active
+    ? (superviseState.lastVerdict === 'IDLE' ? 'PASS' : superviseState.lastVerdict)
+    : 'IDLE';
 
   return (
     <div className="dad-panel" data-plugin={PLUGIN_ID}>
-      <div className="dad-nav">
+      <div className="dad-topbar">
+        <div className="dad-tabs" role="tablist">
+          <button
+            type="button"
+            className="dad-tab"
+            data-active={String(subTab === 'debate')}
+            onClick={() => setSubTab('debate')}
+          >
+            {t('subTabDebate')}
+          </button>
+          <button
+            type="button"
+            className="dad-tab"
+            data-active={String(subTab === 'supervise')}
+            onClick={() => setSubTab('supervise')}
+          >
+            {superviseState.active && <span className="dad-dot" data-verdict={activeVerdict} />}
+            <span>{t('subTabSupervise')}</span>
+          </button>
+          <button
+            type="button"
+            className="dad-tab"
+            data-active={String(subTab === 'bindings')}
+            onClick={() => setSubTab('bindings')}
+          >
+            {t('subTabBindings')}
+          </button>
+        </div>
         <button
           type="button"
-          className="dad-nav-btn"
-          data-active={String(subTab === 'debate')}
-          onClick={() => setSubTab('debate')}
+          className="dad-btn"
+          disabled={busy}
+          onClick={() => { void loadOverview(); }}
         >
-          {t('subTabDebate')}
-        </button>
-        <button
-          type="button"
-          className="dad-nav-btn"
-          data-active={String(subTab === 'supervise')}
-          onClick={() => setSubTab('supervise')}
-        >
-          {t('subTabSupervise')}
-          {superviseState.active && ` (${superviseState.lastVerdict})`}
-        </button>
-        <button
-          type="button"
-          className="dad-nav-btn"
-          data-active={String(subTab === 'bindings')}
-          onClick={() => setSubTab('bindings')}
-        >
-          {t('subTabBindings')}
+          {t('refresh')}
         </button>
       </div>
 
       <div className="dad-body">
         {banner && (
-          <div className="dad-banner" data-error={String(Boolean(banner.error))}>
+          <div className="dad-banner" data-error={String(Boolean(banner.error))} role="status">
             {banner.text}
           </div>
         )}
@@ -698,7 +743,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
               </select>
 
               <div className="dad-row">
-                {debateSelectableRoles.map((r) => {
+                {visibleRoles.map((r) => {
                   const pinned = settings?.roleBindings?.[r.id];
                   return (
                     <button
@@ -707,16 +752,29 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                       className="dad-role-chip"
                       data-selected={String(selectedRoleIds.includes(r.id))}
                       onClick={() => toggleParticipantRole(r.id)}
-                      title={`${r.description}${pinned ? ` [${pinned.provider}/${pinned.model}]` : ' [跟随主模型]'}`}
+                      title={`${r.description}${pinned ? ` [${pinned.provider}/${pinned.model}]` : ''}`}
                     >
-                      {r.isSkeptic ? '🛡 ' : ''}{r.name}
-                      {pinned ? ` · ${pinned.model}` : ''}
+                      <span>{r.name}</span>
+                      {r.isSkeptic && <span className="dad-subtle">({t('skepticTag')})</span>}
+                      {pinned && <span className="dad-subtle">· {pinned.model}</span>}
                     </button>
                   );
                 })}
+                {foldedCount > 0 && (
+                  <button
+                    type="button"
+                    className="dad-btn dad-btn-ghost"
+                    onClick={() => setShowAllRoles(v => !v)}
+                  >
+                    {showAllRoles
+                      ? t('lessRolesBtn')
+                      : t('moreRolesBtn').replace('{count}', String(foldedCount))}
+                  </button>
+                )}
               </div>
 
               <textarea
+                rows={3}
                 className="dad-textarea"
                 placeholder={t('topicPlaceholder')}
                 value={topicInput}
@@ -739,8 +797,8 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                   <div>
                     <strong>{activeDebate.topic}</strong>
                     <div className="dad-meta">
-                      状态: <code>{activeDebate.phase}</code> · 交锋步数: {activeDebate.turnCount}/{activeDebate.maxTurns}
-                      {activeDebate.reopenCount > 0 ? ` · 二轮实证会诊 #${activeDebate.reopenCount}` : ''}
+                      状态 <code className="dad-code">{activeDebate.phase}</code> · 步数 {activeDebate.turnCount}/{activeDebate.maxTurns}
+                      {activeDebate.reopenCount > 0 ? ` · 二轮会诊 #${activeDebate.reopenCount}` : ''}
                     </div>
                   </div>
                   {betterSidebar?.openFile && (
@@ -749,7 +807,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                       className="dad-btn"
                       onClick={() => openWorkspaceFile(`.agents/debate/debates/${activeDebate.id}.md`)}
                     >
-                      打开纪要 MD
+                      {t('openMinutesBtn')}
                     </button>
                   )}
                 </div>
@@ -765,7 +823,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                         {t('pauseBtn')}
                       </button>
                     )}
-                    <button type="button" className="dad-btn dad-btn-warn" onClick={() => void handleDebateControl('converge')}>
+                    <button type="button" className="dad-btn" onClick={() => void handleDebateControl('converge')}>
                       {t('convergeBtn')}
                     </button>
                   </div>
@@ -775,30 +833,28 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
 
             {/* Messages Stream */}
             {(activeDebate?.messages || []).map(msg => (
-              <div
-                key={msg.id}
-                className="dad-card"
-                data-blind={String(Boolean(msg.isBlindOpening))}
-                data-skeptic={String(msg.roleId === 'skeptic')}
-              >
+              <div key={msg.id} className="dad-card">
                 <div className="dad-space-between">
                   <div className="dad-row">
                     <strong>{msg.roleName || msg.roleId}</strong>
-                    <span className="dad-meta">@{msg.roleId}</span>
+                    <span className="dad-subtle dad-code">@{msg.roleId}</span>
                     {msg.isBlindOpening && (
-                      <span className="dad-pill dad-pill-blind">🔒 {t('blindBadge')}</span>
+                      <span className="dad-pill">{t('blindBadge')}</span>
+                    )}
+                    {msg.roleId === 'skeptic' && (
+                      <span className="dad-pill">{t('skepticTag')}</span>
                     )}
                     {msg.mentionHop > 0 && (
                       <span className="dad-pill">{t('hopBadge')} {msg.mentionHop}/2</span>
                     )}
                   </div>
                   {msg.modelRoute && (
-                    <span className="dad-meta">{msg.modelRoute.provider}/{msg.modelRoute.model}</span>
+                    <span className="dad-subtle dad-code">{msg.modelRoute.provider}/{msg.modelRoute.model}</span>
                   )}
                 </div>
 
                 {msg.moderatorNote && (
-                  <div className="dad-meta">🎙 主席控场：{msg.moderatorNote}</div>
+                  <div className="dad-meta">{t('moderatorPrefix')}{msg.moderatorNote}</div>
                 )}
 
                 <div className="dad-msg-text">{msg.text}</div>
@@ -809,16 +865,16 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                       <button
                         key={`${vc.ref}-${i}`}
                         type="button"
-                        className="dad-pill dad-pill-verified"
+                        className="dad-pill dad-pill-link"
                         onClick={() => openWorkspaceFile(vc.path)}
-                        title="点击在侧边栏打开已核实代码/日志"
+                        title={t('verifiedBadge')}
                       >
-                        ✓ {vc.ref}
+                        {vc.ref}
                       </button>
                     ))}
                     {(msg.unverifiedClaims || []).map((uc, i) => (
-                      <span key={`${uc.ref}-${i}`} className="dad-pill dad-pill-unverified">
-                        ⚠ {t('unverifiedBadge')}: {uc.ref}
+                      <span key={`${uc.ref}-${i}`} className="dad-pill" data-tone="warn">
+                        {t('unverifiedBadge')}: {uc.ref}
                       </span>
                     ))}
                   </div>
@@ -830,9 +886,9 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
             {streamingMsg && (
               <div className="dad-card">
                 <div className="dad-space-between">
-                  <strong>✍️ {streamingMsg.roleName} 正在发言…</strong>
+                  <strong>{streamingMsg.roleName} {t('speakingSuffix')}</strong>
                   {streamingMsg.modelRoute && (
-                    <span className="dad-meta">{streamingMsg.modelRoute.provider}/{streamingMsg.modelRoute.model}</span>
+                    <span className="dad-subtle dad-code">{streamingMsg.modelRoute.provider}/{streamingMsg.modelRoute.model}</span>
                   )}
                 </div>
                 <div className="dad-msg-text">{streamingMsg.text}</div>
@@ -847,8 +903,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     <button
                       key={p.id}
                       type="button"
-                      className="dad-pill"
-                      style={{ cursor: 'pointer' }}
+                      className="dad-pill dad-pill-link"
                       onClick={() => setInterjectInput(prev => `${prev}${prev ? ' ' : ''}@${p.id} `)}
                     >
                       @{p.id}
@@ -880,26 +935,26 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
             {/* Dissent-Preserving Synthesis & 1-Click Supervision Handoff */}
             {activeDebate?.synthesis && (
               <div className="dad-card">
-                <div className="dad-label">✅ {t('consensusTitle')}</div>
+                <div className="dad-label">{t('consensusTitle')}</div>
                 <div className="dad-msg-text">{activeDebate.synthesis.recommendedDirection}</div>
 
-                <div className="dad-dissent-box">
-                  <div className="dad-label">⚠️ {t('dissentTitle')}</div>
+                <div className="dad-subbox">
+                  <div className="dad-label">{t('dissentTitle')}</div>
                   {(activeDebate.synthesis.preservedDissent || []).map((item, idx) => (
-                    <div key={idx} className="dad-msg-text">• {item}</div>
+                    <div key={idx} className="dad-msg-text">- {item}</div>
                   ))}
-                  <div className="dad-meta" style={{ marginTop: 4 }}>
-                    <strong>证伪线：</strong>{activeDebate.synthesis.falsificationCriteria}
+                  <div className="dad-meta">
+                    <strong>{t('stopLineLabel')}</strong>{activeDebate.synthesis.falsificationCriteria}
                   </div>
                 </div>
 
                 <button
                   type="button"
-                  className="dad-btn dad-btn-success"
+                  className="dad-btn dad-btn-primary"
                   disabled={busy}
                   onClick={() => void handleHandoff()}
                 >
-                  🛡 {t('handoffBtn')}
+                  {t('handoffBtn')}
                 </button>
               </div>
             )}
@@ -914,11 +969,12 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 <div className="dad-row">
                   <button
                     type="button"
-                    className={`dad-btn ${superviseState.active ? 'dad-btn-success' : 'dad-btn-primary'}`}
+                    className={`dad-btn ${superviseState.active ? 'dad-btn-primary' : ''}`}
                     disabled={busy}
                     onClick={() => void handleToggleSupervise()}
                   >
-                    {superviseState.active ? `🟢 ${t('superviseToggleOn')}` : t('superviseToggleOff')}
+                    <span className="dad-dot" data-verdict={activeVerdict} />
+                    <span>{superviseState.active ? t('superviseToggleOn') : t('superviseToggleOff')}</span>
                   </button>
                   <button
                     type="button"
@@ -926,7 +982,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     disabled={busy || superviseState.auditing}
                     onClick={() => void handleAuditNow()}
                   >
-                    🔍 {superviseState.auditing ? '巡检中…' : t('auditNowBtn')}
+                    {superviseState.auditing ? t('auditingBtn') : t('auditNowBtn')}
                   </button>
                 </div>
 
@@ -936,29 +992,27 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     className="dad-btn"
                     onClick={() => openWorkspaceFile('.agents/debate/contracts/active-contract.md')}
                   >
-                    打开契约 MD
+                    {t('openContractBtn')}
                   </button>
                 )}
               </div>
 
-              {/* Post-Experiment Re-Deliberation Feedback Loop */}
-              <div className="dad-dissent-box" style={{ marginTop: 4 }}>
+              {/* Post-Execution Re-Deliberation Feedback Loop */}
+              <div className="dad-subbox">
                 <input
                   type="text"
                   className="dad-input"
-                  style={{ marginBottom: 6 }}
-                  placeholder="可选备注：例如“消融后 mAP 反而跌了 0.6%，请结合日志归因”… "
+                  placeholder={t('reopenNotePlaceholder')}
                   value={reopenNote}
                   onChange={e => setReopenNote(e.target.value)}
                 />
                 <button
                   type="button"
-                  className="dad-btn dad-btn-warn"
-                  style={{ width: '100%' }}
+                  className="dad-btn"
                   disabled={busy}
                   onClick={() => void handleReopenEmpirical()}
                 >
-                  📉 {t('reopenEmpiricalBtn')}
+                  {t('reopenEmpiricalBtn')}
                 </button>
               </div>
             </div>
@@ -971,6 +1025,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
               <input
                 type="text"
                 className="dad-input"
+                placeholder={t('objectivePlaceholder')}
                 value={contractDraft.objective}
                 onChange={e => setContractDraft(p => ({ ...p, objective: e.target.value }))}
               />
@@ -979,6 +1034,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
               <input
                 type="text"
                 className="dad-input"
+                placeholder={t('immutablePlaceholder')}
                 value={contractDraft.immutablePaths}
                 onChange={e => setContractDraft(p => ({ ...p, immutablePaths: e.target.value }))}
               />
@@ -987,12 +1043,14 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
               <input
                 type="text"
                 className="dad-input"
+                placeholder={t('allowedPlaceholder')}
                 value={contractDraft.allowedPaths}
                 onChange={e => setContractDraft(p => ({ ...p, allowedPaths: e.target.value }))}
               />
 
               <span className="dad-meta">{t('invariantsLabel')}</span>
               <textarea
+                rows={3}
                 className="dad-textarea"
                 value={contractDraft.lockedInvariants}
                 onChange={e => setContractDraft(p => ({ ...p, lockedInvariants: e.target.value }))}
@@ -1017,63 +1075,73 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
             </div>
 
             {/* Live Audit Feed */}
-            <div className="dad-label">{t('auditFeedTitle')}</div>
+            <div className="dad-sec-title">{t('auditFeedTitle')}</div>
             {recentAudits.length === 0 ? (
               <div className="dad-empty">{t('auditEmpty')}</div>
             ) : (
-              recentAudits.map(audit => (
-                <div key={audit.id} className="dad-card" data-verdict={audit.verdict}>
-                  <div className="dad-space-between">
-                    <div className="dad-row">
-                      <span className="dad-pill">{audit.verdict}</span>
-                      <span className="dad-meta">{audit.trigger}</span>
-                      {audit.intervened && (
-                        <span className="dad-pill dad-pill-unverified">
-                          {audit.verdict === 'CRITICAL' ? '⚡ 已自动 Steer 纠偏' : '💬 已注入提醒'}
+              recentAudits.map((audit) => {
+                const pillTone = audit.verdict === 'CRITICAL'
+                  ? 'critical'
+                  : audit.verdict === 'WARN'
+                    ? 'warn'
+                    : undefined;
+                return (
+                  <div key={audit.id} className="dad-card">
+                    <div className="dad-space-between">
+                      <div className="dad-row">
+                        <span className="dad-pill" data-tone={pillTone}>
+                          <span className="dad-dot" data-verdict={audit.verdict} />
+                          <span>{audit.verdict}</span>
                         </span>
-                      )}
+                        <span className="dad-subtle">{audit.trigger}</span>
+                        {audit.intervened && (
+                          <span className="dad-pill">
+                            {audit.verdict === 'CRITICAL' ? '已自动纠偏' : '已注入提醒'}
+                          </span>
+                        )}
+                      </div>
+                      <span className="dad-subtle dad-code">{String(audit.timestamp || '').slice(11, 19)}</span>
                     </div>
-                    <span className="dad-meta">{String(audit.timestamp || '').slice(11, 19)}</span>
+
+                    {audit.guardrailsTriggered?.length > 0 && (
+                      <div className="dad-row">
+                        {audit.guardrailsTriggered.map(gid => (
+                          <span key={gid} className="dad-pill dad-code">{gid}</span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="dad-msg-text">{audit.summary}</div>
+
+                    {audit.evidenceRefs?.length > 0 && (
+                      <div className="dad-row">
+                        {audit.evidenceRefs.map((ref, idx) => (
+                          <button
+                            key={`${ref}-${idx}`}
+                            type="button"
+                            className="dad-pill dad-pill-link"
+                            onClick={() => openWorkspaceFile(ref)}
+                          >
+                            {ref}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-
-                  {audit.guardrailsTriggered?.length > 0 && (
-                    <div className="dad-row">
-                      {audit.guardrailsTriggered.map(gid => (
-                        <span key={gid} className="dad-pill">{gid}</span>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="dad-msg-text">{audit.summary}</div>
-
-                  {audit.evidenceRefs?.length > 0 && (
-                    <div className="dad-row">
-                      {audit.evidenceRefs.map((ref, idx) => (
-                        <button
-                          key={`${ref}-${idx}`}
-                          type="button"
-                          className="dad-pill dad-pill-verified"
-                          onClick={() => openWorkspaceFile(ref)}
-                        >
-                          📄 {ref}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
 
-            {/* Experiment Ledger */}
+            {/* Verification & Execution Ledger */}
             <div className="dad-space-between">
-              <span className="dad-label">{t('ledgerTitle')}</span>
+              <span className="dad-sec-title">{t('ledgerTitle')}</span>
               {ledgerEntries.length > 0 && betterSidebar?.openFile && (
                 <button
                   type="button"
                   className="dad-btn"
                   onClick={() => openWorkspaceFile('.agents/debate/ledger/EXPERIMENTS.md')}
                 >
-                  打开 EXPERIMENTS.md
+                  {t('openLedgerBtn')}
                 </button>
               )}
             </div>
@@ -1085,8 +1153,8 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                   <thead>
                     <tr>
                       <th>回合</th>
-                      <th>假设 / 实验变更</th>
-                      <th>关键指标</th>
+                      <th>变更摘要 / 假设</th>
+                      <th>验证结果</th>
                       <th>结论</th>
                     </tr>
                   </thead>
@@ -1111,22 +1179,21 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
           <>
             <div className="dad-card">
               <div className="dad-meta">
-                💡 {t('bindingsHint')}
+                {t('bindingsHint')}
                 {catalog.mainRoute && (
-                  <>
-                    <br />
-                    当前主会话模型：<code>{catalog.mainRoute.provider}/{catalog.mainRoute.model}</code>
-                  </>
+                  <div className="dad-subtle" style={{ marginTop: 3 }}>
+                    当前主会话模型：<code className="dad-code">{catalog.mainRoute.provider}/{catalog.mainRoute.model}</code>
+                  </div>
                 )}
               </div>
 
               {roles.map((role) => {
                 const curVal = encodeRouteValue(draftBindings[role.id]);
                 return (
-                  <div key={role.id} className="dad-card" style={{ padding: '7px 9px' }}>
+                  <div key={role.id} className="dad-subbox">
                     <div className="dad-space-between">
                       <div>
-                        <strong>{role.name}</strong> <span className="dad-meta">(@{role.id})</span>
+                        <strong>{role.name}</strong> <span className="dad-subtle dad-code">(@{role.id})</span>
                         <div className="dad-meta">{role.description}</div>
                       </div>
                       {!role.builtin && (
@@ -1135,7 +1202,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                           className="dad-btn dad-btn-danger"
                           onClick={() => void handleRemoveCustomRole(role.id)}
                         >
-                          删除
+                          {t('deleteBtn')}
                         </button>
                       )}
                     </div>
@@ -1164,14 +1231,14 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 );
               })}
 
-              <div className="dad-label" style={{ marginTop: 4 }}>督导自动化偏好</div>
+              <div className="dad-label" style={{ marginTop: 2 }}>督导自动化偏好</div>
               <label className="dad-row dad-meta">
                 <input
                   type="checkbox"
                   checked={Boolean(draftSupDefaults.autoSteerOnCritical)}
                   onChange={e => setDraftSupDefaults(p => ({ ...p, autoSteerOnCritical: e.target.checked }))}
                 />
-                CRITICAL 违规时自动向主会话发送 steer 强制整改指令
+                <span>CRITICAL 违规时自动向主会话发送 steer 强制整改指令</span>
               </label>
               <label className="dad-row dad-meta">
                 <input
@@ -1179,7 +1246,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                   checked={Boolean(draftSupDefaults.autoInterruptOnCritical)}
                   onChange={e => setDraftSupDefaults(p => ({ ...p, autoInterruptOnCritical: e.target.checked }))}
                 />
-                CRITICAL 违规时先中断正在运行的主会话回合 (interrupt)
+                <span>CRITICAL 违规时先中断正在运行的主会话回合 (interrupt)</span>
               </label>
 
               <button
@@ -1202,6 +1269,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 onChange={e => setNewRoleName(e.target.value)}
               />
               <textarea
+                rows={3}
                 className="dad-textarea"
                 placeholder={t('rolePromptPlaceholder')}
                 value={newRolePrompt}
@@ -1213,7 +1281,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                   checked={newRoleIsSkeptic}
                   onChange={e => setNewRoleIsSkeptic(e.target.checked)}
                 />
-                设为反方挑刺/红队审稿姿态
+                <span>{t('roleSkepticLabel')}</span>
               </label>
               <button
                 type="button"

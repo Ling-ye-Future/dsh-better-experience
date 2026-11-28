@@ -380,7 +380,7 @@ export function SuiteComposerHub(props) {
 
   return (
     <span ref={wrapRef} className="dbe-hub-wrap" data-plugin={PLUGIN_ID}>
-      <div className="dbe-hub-bar" role="group" aria-label="Collaboration and supervision modes" data-both-active={String(bothOn)}>
+      <div className="dbe-hub-bar" role="group" aria-label="Session modes" data-both-active={String(bothOn)}>
         {capFlags.grill && (
           <button
             type="button"
@@ -578,7 +578,10 @@ export function SuiteComposerHub(props) {
                   onMouseDown={keepFocus}
                   onClick={() => {
                     setMenuOpen(false);
-                    openDebateWorkbench();
+                    const openErr = openDebateWorkbench();
+                    if (typeof openErr === 'string' && openErr) {
+                      setError(openErr);
+                    }
                   }}
                 >
                   {t('hubOpenDebateBtn')}
@@ -691,28 +694,50 @@ function buildRemoteCommandExecutor(ctx, sessionId) {
   return undefined;
 }
 
-function buildWorkbenchOpener(ctx, sessionId) {
+function readServiceSafe(ctx, name) {
   try {
-    const sb = ctx.get?.('betterSidebar', false);
-    if (!sb) return undefined;
-    const openFn = sb.openTab ?? sb.activateTab ?? sb.selectTab;
-    if (typeof openFn === 'function') {
-      return () => {
-        try {
-          openFn.call(sb, { sessionId }, DEBATE_WORKBENCH_TAB_ID);
-        } catch {
-          try {
-            openFn.call(sb, DEBATE_WORKBENCH_TAB_ID);
-          } catch {
-            // Optional tab focus helper unsupported in this sidebar version.
-          }
-        }
-      };
-    }
+    const direct = ctx?.[name];
+    if (direct !== undefined && direct !== null) return direct;
   } catch {
-    // Optional sidebar service absent.
+    // Uninjected Cordis property access throws; fall back to reflective ctx.get.
+  }
+  try {
+    if (typeof ctx?.get === 'function') return ctx.get(name, false);
+  } catch {
+    // Optional service absent.
   }
   return undefined;
+}
+
+export function buildWorkbenchOpener(ctx, sessionId, sidebarRef) {
+  if (!sessionId) return undefined;
+  return () => {
+    try {
+      const sb = sidebarRef?.current ?? readServiceSafe(ctx, 'betterSidebar');
+      if (sb) {
+        if (sb.isTabEnabled?.(DEBATE_WORKBENCH_TAB_ID) === false) {
+          return '侧边栏“群聊与督导”标签页已在设置中停用';
+        }
+        if (typeof sb.openTab === 'function') {
+          sb.openTab({ type: DEBATE_WORKBENCH_TAB_ID }, { sessionId });
+          return null;
+        }
+        const fallbackFn = sb.activateTab ?? sb.selectTab;
+        if (typeof fallbackFn === 'function') {
+          fallbackFn.call(sb, DEBATE_WORKBENCH_TAB_ID, { sessionId });
+          return null;
+        }
+      }
+      const right = readServiceSafe(ctx, 'sidebarRight');
+      if (right && typeof right.openTab === 'function') {
+        right.openTab(DEBATE_WORKBENCH_TAB_ID);
+        return null;
+      }
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    return '未检测到可用的侧边栏服务 (dsh-better-sidebar)';
+  };
 }
 
 export function apply(ctx) {
@@ -721,6 +746,23 @@ export function apply(ctx) {
     setComposerHubSignal(true);
     return () => setComposerHubSignal(false);
   }, 'dsh-better-experience: composer hub signal');
+
+  const sidebarRef = { current: readServiceSafe(ctx, 'betterSidebar') };
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['betterSidebar'], (sbScope) => {
+        const resolved = readServiceSafe(sbScope, 'betterSidebar');
+        if (resolved) sidebarRef.current = resolved;
+        if (typeof sbScope?.effect === 'function') {
+          sbScope.effect(() => () => {
+            if (sidebarRef.current === resolved) sidebarRef.current = null;
+          }, 'dsh-better-experience: track betterSidebar');
+        }
+      });
+    } catch {
+      // Optional sidebar injection unavailable.
+    }
+  }
 
   const t = ctx.locale.bind(LOCALE_NS);
 
@@ -731,7 +773,7 @@ export function apply(ctx) {
     locale: LOCALE_NS,
     inject: (sessionId) => {
       const executeCommand = buildRemoteCommandExecutor(ctx, sessionId);
-      const openDebateWorkbench = buildWorkbenchOpener(ctx, sessionId);
+      const openDebateWorkbench = buildWorkbenchOpener(ctx, sessionId, sidebarRef);
       return {
         sessionId,
         t,

@@ -134,7 +134,7 @@ export function workspaceDebateRoot(cwd) {
 
 export function formatDebateMarkdown(record) {
   const lines = [
-    `# 科研群组思辨纪要：${record.topic || '(未命名议题)'}`,
+    `# 群组探讨纪要：${record.topic || '(未命名议题)'}`,
     '',
     `- **讨论 ID**：\`${record.id}\``,
     `- **状态**：\`${record.phase}\``,
@@ -163,12 +163,12 @@ export function formatDebateMarkdown(record) {
     lines.push('## 二、混合调度群组交锋记录', '');
     for (const msg of chatMessages) {
       const speaker = msg.roleId === 'user'
-        ? '👤 人类研究者（插话/纠偏）'
+        ? '用户（插话/补充）'
         : msg.roleId === 'empirical-feedback'
-          ? '📊 实验实证回流反馈'
-          : `🤖 ${msg.roleName || msg.roleId}${msg.modelRoute ? ` (\`${msg.modelRoute.provider}/${msg.modelRoute.model}\`)` : ''}`;
+          ? '执行结果回流反馈'
+          : `${msg.roleName || msg.roleId}${msg.modelRoute ? ` (\`${msg.modelRoute.provider}/${msg.modelRoute.model}\`)` : ''}`;
       const mentionNote = Array.isArray(msg.mentions) && msg.mentions.length > 0
-        ? ` → 定向质询: ${msg.mentions.map(m => `@${m}`).join(', ')}`
+        ? ` -> 定向质询: ${msg.mentions.map(m => `@${m}`).join(', ')}`
         : '';
       lines.push(`### ${speaker}${mentionNote}`, '');
       lines.push(msg.text || '', '');
@@ -177,16 +177,16 @@ export function formatDebateMarkdown(record) {
 
   if (record.synthesis) {
     const syn = record.synthesis;
-    lines.push('## 三、反和稀泥终局收敛与证伪标准', '');
-    lines.push('### 3.1 推荐优化方向与最小可行实验（MVP）', '', syn.recommendedDirection || '(待生成)', '');
+    lines.push('## 三、反和稀泥终局收敛与止损标准', '');
+    lines.push('### 3.1 推荐实施方案与最小验证步骤', '', syn.recommendedDirection || '(待生成)', '');
     if (Array.isArray(syn.evidenceSummary) && syn.evidenceSummary.length > 0) {
-      lines.push('### 3.2 已核实代码/论文依据', '');
+      lines.push('### 3.2 已核实工作区依据', '');
       for (const ev of syn.evidenceSummary) lines.push(`- ${ev}`);
       lines.push('');
     }
     lines.push('### 3.3 保留的少数派异议与潜在风险（Preserved Dissent）', '');
     if (Array.isArray(syn.preservedDissent) && syn.preservedDissent.length > 0) {
-      for (const dis of syn.preservedDissent) lines.push(`- ⚠️ ${dis}`);
+      for (const dis of syn.preservedDissent) lines.push(`- ${dis}`);
     } else if (typeof syn.preservedDissent === 'string' && syn.preservedDissent.trim()) {
       lines.push(syn.preservedDissent.trim());
     } else {
@@ -258,17 +258,17 @@ export function normalizeSupervisionContract(raw = {}) {
     active: raw.active !== false,
     objective: typeof raw.objective === 'string' && raw.objective.trim()
       ? raw.objective.trim()
-      : '复现或优化论文实验，保持评测口径与控制变量严格一致。',
-    immutablePaths: toList(raw.immutablePaths ?? ['eval.py', 'evaluate.py', 'test.py', 'metrics/', 'splits/']),
+      : '按既定方案推进实施，保持验证口径一致且改动边界受控。',
+    immutablePaths: toList(raw.immutablePaths ?? ['tests/', 'test/', '__tests__/', 'eval.py', 'evaluate.py', 'metrics/', 'splits/']),
     allowedPaths: toList(raw.allowedPaths ?? []),
     lockedInvariants: toList(raw.lockedInvariants ?? [
-      '严禁篡改验证集/测试集划分、评测指标公式或使用子集冒充全量汇报指标',
-      '遵循消融单变量控制原则：未经声明不得混改基础学习率、batch size、训练轮数或随机种子',
-      '关键数学公式、张量维度与损失项系数需与论文/契约严格对齐，禁止用常数桩代码糊弄',
+      '严禁篡改受保护的测试套件、评测脚本或硬编码伪造通过结果',
+      '严格控制变更边界：未经声明不得混改无关模块、公共配置或控制变量',
+      '关键接口契约、边界逻辑或核心公式须与约定严格对齐，禁止用桩代码/TODO 糊弄',
     ]),
     falsificationRule: typeof raw.falsificationRule === 'string' && raw.falsificationRule.trim()
       ? raw.falsificationRule.trim()
-      : '连续 3 次无新假设重复报错或核心验证指标显著劣化时停止盲调，携带日志回流群组复盘。',
+      : '连续 3 次无新假设重复报错或核心验证结果显著劣化时停止盲改，携带日志与 Diff 回流群组复盘。',
     preservedRisks: toList(raw.preservedRisks ?? []),
     createdAt: raw.createdAt || now,
     updatedAt: now,
@@ -277,26 +277,26 @@ export function normalizeSupervisionContract(raw = {}) {
 
 export function formatContractMarkdown(contract) {
   const lines = [
-    `# 实验执行监督契约（Supervision Contract）`,
+    '# 执行监督契约（Supervision Contract）',
     '',
     `- **契约 ID**：\`${contract.id}\``,
     `- **来源研讨**：${contract.sourceDebateId ? `\`${contract.sourceDebateId}\`` : '独立督导创建'}`,
-    `- **启用状态**：${contract.active ? '✅ 生效中' : '⏸ 已暂停'}`,
+    `- **启用状态**：${contract.active ? '生效中' : '已暂停'}`,
     `- **更新时间**：${contract.updatedAt}`,
     '',
-    '## 1. 实验核心目标',
+    '## 1. 核心执行目标',
     '',
     contract.objective,
     '',
-    '## 2. 不可变评测与数据路径（触碰即触发红线告警）',
+    '## 2. 不可变保护路径（触碰即触发 CRITICAL 拦截）',
     '',
     ...(contract.immutablePaths.length > 0 ? contract.immutablePaths.map(p => `- \`${p}\``) : ['- (未限定)']),
     '',
     '## 3. 允许改动范围',
     '',
-    ...(contract.allowedPaths.length > 0 ? contract.allowedPaths.map(p => `- \`${p}\``) : ['- 工作区内除不可变评测路径外的受控实验模块']),
+    ...(contract.allowedPaths.length > 0 ? contract.allowedPaths.map(p => `- \`${p}\``) : ['- 工作区内除不可变保护路径外的受控模块']),
     '',
-    '## 4. 控制变量与科研硬红线（Invariants）',
+    '## 4. 约束条件与硬红线（Invariants）',
     '',
     ...contract.lockedInvariants.map(item => `- ${item}`),
     '',
@@ -304,11 +304,11 @@ export function formatContractMarkdown(contract) {
 
   if (contract.preservedRisks.length > 0) {
     lines.push('## 5. 群组研讨保留风险提示', '');
-    for (const r of contract.preservedRisks) lines.push(`- ⚠️ ${r}`);
+    for (const r of contract.preservedRisks) lines.push(`- ${r}`);
     lines.push('');
   }
 
-  lines.push('## 6. 证伪与止损回流条件', '', contract.falsificationRule, '');
+  lines.push('## 6. 止损与回流条件', '', contract.falsificationRule, '');
   return `${lines.join('\n').trim()}\n`;
 }
 
@@ -375,9 +375,9 @@ export async function readAuditRecords(cwd, sessionId, limit = 30) {
 
 export function formatLedgerMarkdown(entries = []) {
   const lines = [
-    '# 实验对比与督导台账（Experiment Ledger）',
+    '# 执行与验证台账（Verification Ledger）',
     '',
-    '| 时间 | 回合 | 假设 / 改动摘要 | 关键指标结果 | 督导结论 | 证据 / 日志 |',
+    '| 时间 | 回合 | 变更摘要 / 假设 | 验证结果 / 指标 | 督导结论 | 证据 / 日志 |',
     '| :--- | :--- | :--- | :--- | :--- | :--- |',
   ];
   for (const row of entries) {
@@ -418,8 +418,8 @@ export async function appendLedgerEntry(cwd, entry) {
     id: entry.id || `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     timestamp: entry.timestamp || new Date().toISOString(),
     turn: entry.turn ?? null,
-    hypothesisOrChange: String(entry.hypothesisOrChange || '未命名实验步').trim(),
-    metrics: String(entry.metrics || '待评测').trim(),
+    hypothesisOrChange: String(entry.hypothesisOrChange || '未命名执行步').trim(),
+    metrics: String(entry.metrics || '待验证').trim(),
     verdict: entry.verdict || 'PASS',
     logRef: String(entry.logRef || '-').trim(),
   };

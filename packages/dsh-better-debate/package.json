@@ -2,7 +2,7 @@
   "name": "@local/dsh-better-debate",
   "version": "0.2.0",
   "private": true,
-  "description": "Anti-misleading multi-agent group debate and research experiment execution supervisor for DeepSeek Harness.",
+  "description": "Anti-misleading multi-agent deliberation and independent execution supervisor for DeepSeek Harness.",
   "type": "module",
   "license": "MIT",
   "engines": {

@@ -171,18 +171,28 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.ok(registeredRoutes.has('/agents-debate/api/stream'));
     assert.equal(typeof promptHook, 'function');
 
-    // Run `/supervise` command and verify system-prompt assembly injects `<active_research_supervision>`
+    // Run `/supervise` command and verify system-prompt assembly injects `<active_execution_supervision>`
     const supRes = await registeredCommands.get('supervise').handler({
       agent: mockAgent,
-      rawInput: '复现 Swin Transformer 并锁定 eval.py',
+      rawInput: '重构路由模块并锁定 tests/',
     });
     assert.equal(supRes.kind, 'success');
 
     const assembly = { sections: [] };
     await promptHook(assembly, { agent: mockAgent }, async () => {});
     assert.equal(assembly.sections.length, 1);
-    assert.match(assembly.sections[0].text, /<active_research_supervision>/);
-    assert.match(assembly.sections[0].text, /Swin Transformer/);
+    assert.match(assembly.sections[0].text, /<active_execution_supervision>/);
+    assert.match(assembly.sections[0].text, /重构路由模块/);
+
+    // Verify minimalist sidebar panel renders neutral copy with zero flashy hex colors
+    const panelHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+      }),
+    );
+    assert.match(panelHtml, /群组探讨/);
+    assert.doesNotMatch(panelHtml, /科研群聊与督导/);
+    assert.doesNotMatch(clientCode, /#6366f1|#10b981|#f59e0b|#ef4444/i);
 
     // Run `/debate handoff` and verify main session agent receives structured handoff execution prompt
     const handoffRes = await registeredCommands.get('debate').handler({

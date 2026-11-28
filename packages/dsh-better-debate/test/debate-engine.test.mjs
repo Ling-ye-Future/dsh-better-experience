@@ -5,6 +5,21 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { DebateEngine, MAX_MENTION_HOPS } from '../src/debate-engine.js';
+import { DEBATE_TEMPLATES, resolveDebateRoster } from '../src/roles-presets.js';
+
+test('default debate roster and lineup templates prioritize code-project roles while retaining research presets', () => {
+  assert.equal(DEBATE_TEMPLATES[0].id, 'code-architecture');
+  assert.equal(DEBATE_TEMPLATES[0].domain, 'code');
+  assert.equal(DEBATE_TEMPLATES.some(t => t.id === 'bug-clinic' && t.domain === 'code'), true);
+  assert.equal(DEBATE_TEMPLATES.some(t => t.id === 'paper-optimization' && t.domain === 'research'), true);
+
+  const defaultRoster = resolveDebateRoster({});
+  assert.equal(defaultRoster.template.id, 'code-architecture');
+  assert.deepEqual(
+    defaultRoster.participants.map(p => p.id),
+    ['architect', 'engineer', 'verifier', 'skeptic'],
+  );
+});
 
 test('DebateEngine enforces blind Round 1 isolation, 2-hop @mention circuit breaker, layered memory, and empirical reopen', async () => {
   const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-deb-global-'));

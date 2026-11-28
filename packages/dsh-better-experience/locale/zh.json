@@ -23,10 +23,10 @@
     "hubSuperviseLabel": "督导",
     "hubSuperviseWarn": "提醒",
     "hubSuperviseCritical": "告警",
-    "hubSuperviseDesc": "科研实验红线督导",
-    "hubMoreTitle": "展开全部会话协作与实验督导开关",
-    "hubMenuHeading": "会话模式与督导开关",
-    "hubOpenDebateBtn": "打开科研群聊与督导台 →",
+    "hubSuperviseDesc": "独立执行督导",
+    "hubMoreTitle": "展开会话模式",
+    "hubMenuHeading": "会话模式",
+    "hubOpenDebateBtn": "打开群聊与督导",
     "hubPendingSuffix": "（待生效）",
     "hubToggleError": "切换失败"
   }

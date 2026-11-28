@@ -14,14 +14,14 @@ dsh plugin --profile desktop add "$archive"
 ## 第一次使用
 
 1. 在目标 profile 中打开 DSH 设置，进入「体验增强套件」，确认 `12/12 已生效`。
-2. 打开新会话，使用输入框右侧的 `[⚡ P&G | ▾]` 组合胶囊：点击 `⚡ P&G` 一键同开/同关计划与访谈模式；点击 `▾` 展开切换单开 `Plan`、`Grill`、`Boost` 与 `实验督导`（开启 `Boost` 或 `督导` 时对应状态徽章会自动外露）。
+2. 打开新会话，使用输入框右侧的 `[⚡ P&G | ▾]` 组合胶囊：点击 `⚡ P&G` 一键同开/同关计划与访谈模式；点击 `▾` 展开「会话模式」切换单开 `Plan`、`Grill`、`Boost` 与 `督导`，或直接点击「打开群聊与督导」唤起侧栏面板。
 
 ## 包含内容
 
 | 场景 | 模块 |
 | --- | --- |
 | 需求澄清与规划 | Better Grill（`/grill-me`）、Better Plan、Better Presets（分级规划协作预设） |
-| 科研探讨与实验督导 | Better Debate（`/debate` 群组探讨、`/supervise` 独立督导） |
+| 群组探讨与执行督导 | Better Debate（`/debate` 多角色探讨、`/supervise` 独立执行督导） |
 | 侧栏与文档 | Better Sidebar、Better View |
 | 开发与远程工作区 | Better Toolkit（快照/审查/记忆/Boost）、Better Git、Better SSH |
 | 会话管理与通知 | Capability Panel、Context、Better Notice |

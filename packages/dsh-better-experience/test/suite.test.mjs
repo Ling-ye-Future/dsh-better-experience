@@ -294,11 +294,50 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
   assert.doesNotMatch(idleHubHtml, /dbe-hub-boost/);
   assert.doesNotMatch(idleHubHtml, /dbe-hub-supervise/);
 
+  const openedTabs = [];
+  let registeredHubSlot = null;
+  let delayedInjectCb = null;
+  exportsObj.apply({
+    effect(fn) { fn(); },
+    locale: {
+      register() { return () => {}; },
+      bind: () => (k => k),
+    },
+    slots: {
+      inject(_name, cb) { cb(); },
+      register(meta, comp) {
+        if (meta.name === 'conversation.input.right') registeredHubSlot = { meta, comp };
+      },
+    },
+    inject(deps, cb) {
+      if (deps.includes('betterSidebar')) delayedInjectCb = cb;
+    },
+  });
+  assert.ok(registeredHubSlot);
+
+  // Simulate betterSidebar mounting AFTER SuiteComposerHub's slot inject already ran
+  const injectedProps = registeredHubSlot.meta.inject('sess-hub-open');
+  assert.equal(typeof injectedProps.openDebateWorkbench, 'function');
+  assert.ok(delayedInjectCb);
+  delayedInjectCb({
+    betterSidebar: {
+      isTabEnabled: () => true,
+      openTab(seed, scope) { openedTabs.push([seed, scope]); },
+    },
+    effect() {},
+  });
+  assert.equal(injectedProps.openDebateWorkbench(), null);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(openedTabs)),
+    [[{ type: 'agents-debate:workbench' }, { sessionId: 'sess-hub-open' }]],
+  );
+
   const activeHubHtml = renderToStaticMarkup(
     React.createElement(exportsObj.SuiteComposerHub, {
       sessionId: 'sess-hub-1',
       useProjection: key => (key === 'boost' ? { active: true, pending: false } : { active: false, pending: false }),
       initialSuperviseState: { active: true, lastVerdict: 'CRITICAL' },
+      openDebateWorkbench: injectedProps.openDebateWorkbench,
       defaultMenuOpen: true,
     }),
   );
@@ -306,6 +345,10 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
   assert.match(activeHubHtml, /dbe-hub-supervise/);
   assert.match(activeHubHtml, /data-verdict="CRITICAL"/);
   assert.match(activeHubHtml, /dbe-hub-popover/);
+  assert.match(activeHubHtml, />会话模式</);
+  assert.match(activeHubHtml, /独立执行督导/);
+  assert.match(activeHubHtml, />打开群聊与督导</);
+  assert.doesNotMatch(activeHubHtml, /打开科研群聊/);
   assert.match(activeHubHtml, /\/boost/);
   assert.match(activeHubHtml, /<span class="dbe-hub-item-meta">CRITICAL<\/span>/);
 });

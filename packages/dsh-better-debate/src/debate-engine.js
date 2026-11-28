@@ -133,7 +133,7 @@ export class DebateEngine {
     sessionId,
     cwd = '',
     topic,
-    templateId = 'paper-optimization',
+    templateId = 'code-architecture',
     participantIds,
     maxTurns,
     enableEvidence = true,
@@ -211,7 +211,7 @@ export class DebateEngine {
     const msg = {
       id: `msg_user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       roleId: 'user',
-      roleName: '人类研究者',
+      roleName: '用户',
       roleBadge: 'USER',
       text: clean,
       mentions: validMentions,
@@ -290,25 +290,25 @@ export class DebateEngine {
     });
 
     const ledgerSummary = Array.isArray(ledgerEntries) && ledgerEntries.length > 0
-      ? ledgerEntries.slice(-5).map(e => `- [${e.verdict}] ${e.hypothesisOrChange} => 指标: ${e.metrics}`).join('\n')
-      : '(暂无实验台账记录)';
+      ? ledgerEntries.slice(-5).map(e => `- [${e.verdict}] ${e.hypothesisOrChange} => 结果: ${e.metrics}`).join('\n')
+      : '(暂无台账记录)';
 
     const feedbackLines = [
-      '### 📊 实验实证回流与未达预期会诊请求',
-      userNote ? `**研究者说明**：${userNote.trim()}` : '',
+      '### 执行结果回流与未达预期会诊请求',
+      userNote ? `**用户说明**：${userNote.trim()}` : '',
       auditSummary ? `**最近督导审计摘要**：\n${auditSummary.trim()}` : '',
-      `**近期实验台账**：\n${ledgerSummary}`,
+      `**近期验证台账**：\n${ledgerSummary}`,
       gitDiffStat ? `**代码变更摘要 (Git Diff)**：\n\`\`\`text\n${gitDiffStat.slice(0, 3500)}\n\`\`\`` : '',
-      logExcerpt ? `**实验日志关键片段**：\n\`\`\`text\n${logExcerpt.slice(0, 3500)}\n\`\`\`` : '',
+      logExcerpt ? `**运行/测试日志关键片段**：\n\`\`\`text\n${logExcerpt.slice(0, 3500)}\n\`\`\`` : '',
       '',
-      '请全体席位（尤其是原提案者与顶会红队审稿人）对照各自首轮预测与上述真实实验现象，严禁甩锅或空谈，进行实证归因复盘并给出修正后的下一轮实验方案与更新契约！',
+      '请全体席位（尤其是原提案者与红队审视员）对照各自首轮预测与上述真实运行结果，进行根因归因复盘并给出修正后的实施方案与更新契约！',
     ].filter(Boolean).join('\n\n');
 
     record.messages.push({
       id: `msg_emp_${Date.now()}`,
       roleId: 'empirical-feedback',
-      roleName: '实证回流反馈',
-      roleBadge: 'EMPIRICAL',
+      roleName: '结果回流反馈',
+      roleBadge: 'FEEDBACK',
       text: feedbackLines,
       mentions: [],
       createdAt: new Date().toISOString(),
@@ -418,7 +418,7 @@ export class DebateEngine {
 
     const plannerSystem = [
       `你是「${role.name}」的只读取证规划器。`,
-      `为了防止在探讨中凭空脑补，你最多可申请 ${maxQueries} 条工作区只读查询来核实代码、论文稿或实验日志。`,
+      `为了防止在探讨中凭空脑补，你最多可申请 ${maxQueries} 条工作区只读查询来核实代码、配置、文档或运行日志。`,
       '只输出一个严格 JSON 对象，格式如下（若无需查证则 queries 为空数组）：',
       '{"queries": [{"kind": "read"|"grep"|"tail_log"|"git_diff"|"list", "path": "相对路径", "startLine": 1, "endLine": 100, "pattern": "搜索词"}]}',
     ].join('\n');
@@ -485,20 +485,20 @@ export class DebateEngine {
       const evidence = await this.#planAndGatherRoleEvidence(
         run,
         role,
-        '首轮独立盲审立论：核查与议题最相关的核心模块实现、公式或基准配置。',
+        '首轮独立盲审立论：核查与议题最相关的核心代码实现、接口定义、配置或基准日志。',
         3,
       );
 
       const system = buildTopicFocusedSystemPrompt(role, {
         topic: record.topic,
         workspaceBrief: record.workspaceBrief,
-        antiSycophancyExtra: '【物理盲审隔离锁】当前为第 1 轮全员独立盲审，所有其他专家发言均已物理屏蔽。请完全基于自身专业视角与只读取证结果独立立论，控制在 450 字以内。',
+        antiSycophancyExtra: '【物理盲审隔离锁】当前为第 1 轮全员独立盲审，所有其他席位发言均已物理屏蔽。请完全基于自身专业视角与只读取证结果独立立论，控制在 450 字以内。',
       });
 
       const userPrompt = [
-        `请针对以下科研议题发表你的【首轮独立盲审立论】：\n${record.topic}`,
+        `请针对以下议题发表你的【首轮独立盲审立论】：\n${record.topic}`,
         evidence.formattedBlock ? `\n## 你刚刚执行的只读工作区取证结果\n${evidence.formattedBlock}` : '',
-        '\n请按以下紧凑结构输出：\n1. **核心诊断/方向主张**（区分 `[Verified: path#Lx-Ly]` 与 `[Hypothesis]`）\n2. **理论或实现机理依据**\n3. **关键风险或反例边界**\n4. **最小可证伪验证指标（MVP）**',
+        '\n请按以下紧凑结构输出：\n1. **核心判断与主张**（区分 `[Verified: path#Lx-Ly]` 与 `[Hypothesis]`）\n2. **代码、架构或理论依据**\n3. **关键风险与边界情况**\n4. **最小可复现验证方式与判据**',
       ].filter(Boolean).join('\n');
 
       const tempId = `blind_${role.id}_${Date.now()}`;
@@ -570,7 +570,7 @@ export class DebateEngine {
           action: 'speak',
           role: target,
           routingReason: 'human-mention',
-          focusQuestion: `人类研究者刚刚直接点名追问了你：「${lastMsg.text}」，请正面给出扎实回应。`,
+          focusQuestion: `用户刚刚直接点名追问了你：「${lastMsg.text}」，请正面给出扎实回应。`,
         };
       }
     }
@@ -622,16 +622,16 @@ export class DebateEngine {
     }).join('\n\n---\n\n');
 
     const countSummary = participants
-      .map(p => `- @${p.id} (${p.name}${p.isSkeptic ? ' · 红队审稿人' : ''}): 自由交锋已发言 ${speakCounts.get(p.id)} 次`)
+      .map(p => `- @${p.id} (${p.name}${p.isSkeptic ? ' · 红队审视员' : ''}): 自由交锋已发言 ${speakCounts.get(p.id)} 次`)
       .join('\n');
 
     const modSystem = [
       roster.moderator.systemPrompt,
-      '你是群组交锋调度器，请基于【最大未决方法论分歧】决定下一步行动。',
+      '你是群组交锋调度器，请基于【最大未决架构/方法论分歧】决定下一步行动。',
       '只输出一个严格 JSON 对象，二选一：',
-      '1) 点名发言：{"action": "speak", "speakTo": "<席位ID>", "focusQuestion": "<要求该席位直面的核心冲突或人类追问>", "moderatorNote": "<可选的一句话串场提示>"}',
+      '1) 点名发言：{"action": "speak", "speakTo": "<席位ID>", "focusQuestion": "<要求该席位直面的核心冲突或用户追问>", "moderatorNote": "<可选的一句话串场提示>"}',
       canConvergeNow
-        ? '2) 进入终局收敛：{"action": "converge", "reason": "<核心争点已充分交锋且具备明确实验验证矩阵>"}'
+        ? '2) 进入终局收敛：{"action": "converge", "reason": "<核心争点已充分交锋且具备明确验证方案>"}'
         : '（注意：当前自由交锋轮次尚浅，本步禁止选 converge，必须选 speak 让正反观点正面碰撞！）',
     ].join('\n');
 
@@ -807,20 +807,20 @@ export class DebateEngine {
 
     const synthSystem = [
       roster.moderator.systemPrompt,
-      '现在请对整场科研群组探讨做【反和稀泥终局收敛与监督契约提取】。',
-      '铁律：必须原汁原味保留顶会红队审稿人（@skeptic）及其他少数派尚未被完全证伪的方法论异议，严禁强行抹平！',
+      '现在请对整场群组探讨做【反和稀泥终局收敛与监督契约提取】。',
+      '铁律：必须原汁原味保留红队审视员（@skeptic）及其他少数派尚未被完全证伪的异议，严禁强行抹平！',
       '请输出严格 JSON 对象，结构如下：',
       JSON.stringify({
-        recommendedDirection: '分步骤的可执行优化方案与最小可行验证实验 (MVP)',
-        evidenceSummary: ['经核实的关键代码/论文依据 1', '依据 2'],
-        preservedDissent: ['保留的少数派异议或高危假设风险 1', '异议 2'],
-        falsificationCriteria: '明确的数值/现象证伪条件与止损线',
+        recommendedDirection: '分步骤的可执行实施方案与最小可复现验证步骤',
+        evidenceSummary: ['经核实的关键代码/配置/文档依据 1', '依据 2'],
+        preservedDissent: ['保留的少数派异议或高危边界风险 1', '异议 2'],
+        falsificationCriteria: '明确的测试/指标证伪条件与止损线',
         draftContract: {
-          objective: '一句话实验执行核心目标',
-          immutablePaths: ['eval.py', 'metrics/'],
-          allowedPaths: ['允许修改的模型/配置目录'],
-          lockedInvariants: ['单变量控制要求 1', '防数据泄漏要求 2'],
-          falsificationRule: '实验未达预期触发回流会诊的具体判据',
+          objective: '一句话执行核心目标',
+          immutablePaths: ['tests/', 'eval.py'],
+          allowedPaths: ['允许修改的模块/配置路径'],
+          lockedInvariants: ['变更边界约束 1', '测试与验证完整性要求 2'],
+          falsificationRule: '验证未达预期触发回流会诊的具体判据',
         },
       }, null, 2),
     ].join('\n');
@@ -837,8 +837,8 @@ export class DebateEngine {
     const parsed = extractFirstJsonObject(res.text);
     const skepticMsgs = record.messages.filter(m => m.roleId === 'skeptic');
     const fallbackDissent = skepticMsgs.length > 0
-      ? [`红队审稿人 (@skeptic) 提示风险：${skepticMsgs[skepticMsgs.length - 1].text.slice(0, 260)}`]
-      : ['需在实际消融实验中严格验证是否存在隐性超参耦合。'];
+      ? [`红队审视员 (@skeptic) 提示风险：${skepticMsgs[skepticMsgs.length - 1].text.slice(0, 260)}`]
+      : ['需在实际验证步骤中严格排查是否存在隐性边界回归。'];
 
     const preservedDissent = Array.isArray(parsed?.preservedDissent) && parsed.preservedDissent.length > 0
       ? parsed.preservedDissent.map(String)
@@ -846,7 +846,7 @@ export class DebateEngine {
 
     const draftContract = normalizeSupervisionContract({
       sourceDebateId: record.id,
-      objective: parsed?.draftContract?.objective || `按研讨收敛路线实施实验：${record.topic}`,
+      objective: parsed?.draftContract?.objective || `按研讨收敛路线执行：${record.topic}`,
       immutablePaths: parsed?.draftContract?.immutablePaths,
       allowedPaths: parsed?.draftContract?.allowedPaths,
       lockedInvariants: parsed?.draftContract?.lockedInvariants,
@@ -873,30 +873,30 @@ export class DebateEngine {
 export function buildHandoffExecutionPrompt(debateRecord, contract) {
   const syn = debateRecord?.synthesis;
   const dissentLines = (syn?.preservedDissent || contract.preservedRisks || [])
-    .map(d => `- ⚠️ ${d}`)
+    .map(d => `- ${d}`)
     .join('\n');
   const invariantLines = (contract.lockedInvariants || [])
-    .map(i => `- 🔒 ${i}`)
+    .map(i => `- ${i}`)
     .join('\n');
 
   return [
     `<debate_execution_handoff debate_id="${debateRecord?.id || 'manual'}" contract_id="${contract.id}">`,
-    `## 多 Agent 科研研讨收敛执行任务：${debateRecord?.topic || contract.objective}`,
+    `## 多 Agent 研讨收敛执行任务：${debateRecord?.topic || contract.objective}`,
     '',
-    '### 1. 收敛实施方案与 MVP 实验步骤',
+    '### 1. 收敛实施方案与验证步骤',
     syn?.recommendedDirection || contract.objective,
     '',
-    '### 2. 实验独立督导硬红线（后台 Supervisor Agent 已挂载实时巡检）',
-    `- **不可触碰的评测/划分路径**：${contract.immutablePaths.map(p => `\`${p}\``).join(', ') || '(无)'}`,
+    '### 2. 独立执行督导硬红线（后台 Supervisor Agent 已挂载实时巡检）',
+    `- **不可触碰的保护路径**：${contract.immutablePaths.map(p => `\`${p}\``).join(', ') || '(无)'}`,
     contract.allowedPaths.length > 0
       ? `- **允许修改范围**：${contract.allowedPaths.map(p => `\`${p}\``).join(', ')}`
       : '',
     invariantLines,
     '',
-    dissentLines ? `### 3. 研讨保留的少数派风险预警（实施时重点防范）\n${dissentLines}\n` : '',
+    dissentLines ? `### 3. 研讨保留的少数派风险提示（实施时重点防范）\n${dissentLines}\n` : '',
     `### 4. 证伪与止损条件\n${contract.falsificationRule}`,
     '',
-    '> 请严格遵循上述单变量控制与评测完整性红线开始执行，并在每轮实验后清晰汇报真实指标与日志路径。',
+    '> 请严格遵循上述变更边界与验证完整性要求开始执行，并在完成后汇报真实测试/验证结果与相关路径。',
     '</debate_execution_handoff>',
   ].filter(Boolean).join('\n');
 }

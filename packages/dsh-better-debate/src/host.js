@@ -42,9 +42,9 @@ export {
 
 export const Config = z.object({
   enableDebate: z.boolean().default(true).volatile()
-    .description('Enable /debate anti-misleading multi-agent group research discussions.'),
+    .description('Enable /debate anti-misleading multi-agent group discussions.'),
   enableSupervisor: z.boolean().default(true).volatile()
-    .description('Enable /supervise independent research experiment execution supervisor.'),
+    .description('Enable /supervise independent execution supervisor.'),
   showSuperviseCapsule: z.boolean().default(true).volatile()
     .description('Display the Supervise status capsule in the session composer toolbar.'),
   defaultStepAuditInterval: z.number().min(1).max(20).default(4).volatile()
@@ -248,7 +248,7 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
       || debate?.synthesis?.draftContract
       || {
         sourceDebateId: debate?.id || null,
-        objective: debate?.topic || '按研讨共识开展论文优化实验',
+        objective: debate?.topic || '按研讨共识推进实施与验证',
       };
 
     const { status, contract } = await supervisorEngine.setSupervisionActive(sessionId, true, {
@@ -365,7 +365,7 @@ export function apply(ctx, rawConfig) {
 
     reg({
       name: 'debate',
-      description: '启动多 Agent 防误导科研群组探讨，或执行 handoff / reopen 闭环操作',
+      description: '启动多 Agent 防误导群组探讨，或执行 handoff / reopen 闭环操作',
       input: { hint: '<议题 | handoff | reopen [说明] | status>' },
       handler: async ({ agent, rawInput }) => {
         if (!getCfg().enableDebate) {
@@ -377,7 +377,7 @@ export function apply(ctx, rawConfig) {
 
         if (!input || input === 'status') {
           const cur = await debateEngine.getSessionDebateSnapshot(cwd, sessionId);
-          if (!cur) return { kind: 'success', text: '当前工作区尚无群组探讨记录。用法：/debate <论文优化方向或复现难题>' };
+          if (!cur) return { kind: 'success', text: '当前工作区尚无群组探讨记录。用法：/debate <架构方案评审、故障会诊或研究议题>' };
           return {
             kind: 'success',
             text: `当前探讨 [${cur.id}] 状态: ${cur.phase}（已交锋 ${cur.turnCount}/${cur.maxTurns} 步）— 议题：${cur.topic}`,
@@ -388,7 +388,7 @@ export function apply(ctx, rawConfig) {
           const res = await handoffDebateToSession({ sessionId, cwd });
           return {
             kind: 'success',
-            text: `已将研讨结论转化为监督契约 [${res.contract.id}]，开启后台实验督导并移交主会话执行。`,
+            text: `已将研讨结论转化为监督契约 [${res.contract.id}]，开启后台执行督导并移交主会话执行。`,
           };
         }
 
@@ -403,7 +403,7 @@ export function apply(ctx, rawConfig) {
           });
           return {
             kind: 'success',
-            text: `已携带最新实验 Diff、台账与日志拉回群组 [${debateId}] 启动二轮归因会诊（请打开右侧“科研群聊与督导”面板查看实时流）。`,
+            text: `已携带最新 Diff、台账与运行日志拉回群组 [${debateId}] 启动二轮会诊（请打开右侧“群聊与督导”面板查看实时流）。`,
           };
         }
 
@@ -414,18 +414,18 @@ export function apply(ctx, rawConfig) {
         });
         return {
           kind: 'success',
-          text: `已启动四重防误导群组探讨 [${debateId}]（阶段一：物理盲审独立立论中… 请在右侧侧边栏实时查看与插话）。`,
+          text: `已启动四重防误导群组探讨 [${debateId}]（阶段一：物理盲审独立立论中… 请在右侧“群聊与督导”面板实时查看与插话）。`,
         };
       },
     });
 
     reg({
       name: 'supervise',
-      description: '开启/关闭独立 Agent 科研实验监督执行，或立即触发代码与日志红线巡检',
-      input: { hint: '[on | off | audit | <自定义实验监督目标与控制变量>]' },
+      description: '开启/关闭独立 Agent 执行督导，或立即触发代码与验证红线巡检',
+      input: { hint: '[on | off | audit | <自定义监督目标与约束条件>]' },
       handler: async ({ agent, rawInput }) => {
         if (!getCfg().enableSupervisor) {
-          return { kind: 'error', text: '实验督导功能已在插件设置中关闭。' };
+          return { kind: 'error', text: '执行督导功能已在插件设置中关闭。' };
         }
         const sessionId = agent?.session?.header?.id;
         const cwd = agent?.session?.header?.cwd || (await resolveSessionCwd(sessionId));
@@ -434,7 +434,7 @@ export function apply(ctx, rawConfig) {
 
         if (lower === 'off') {
           await supervisorEngine.setSupervisionActive(sessionId, false, { cwd });
-          return { kind: 'success', text: '已关闭当前会话的实验执行督导。' };
+          return { kind: 'success', text: '已关闭当前会话的独立执行督导。' };
         }
 
         if (lower === 'audit') {
@@ -457,7 +457,7 @@ export function apply(ctx, rawConfig) {
         });
         return {
           kind: 'success',
-          text: `实验独立督导已开启（契约目标：${contract?.objective || '默认科研四大红线'}）。使用 /supervise audit 可立即巡检，/supervise off 关闭。`,
+          text: `独立执行督导已开启（契约目标：${contract?.objective || '默认执行保护红线'}）。使用 /supervise audit 可立即巡检，/supervise off 关闭。`,
         };
       },
     });
@@ -550,7 +550,7 @@ export function apply(ctx, rawConfig) {
               name,
               badge: String(body.badge || 'CUSTOM').slice(0, 10).toUpperCase(),
               isSkeptic: Boolean(body.isSkeptic),
-              description: String(body.description || '自定义科研席位').trim(),
+              description: String(body.description || '自定义探讨席位').trim(),
               systemPrompt: String(body.systemPrompt || '').trim(),
             };
             const saved = await saveGlobalSettings({

@@ -111,7 +111,7 @@ export function matchOutOfScopePaths(paths = [], allowedPatterns = [], immutable
 async function findRecentExperimentLog(cwd) {
   if (!cwd) return null;
   const candidates = [];
-  const searchDirs = ['.', 'logs', 'outputs', 'runs', 'experiments'];
+  const searchDirs = ['.', 'logs', 'test-results', 'outputs', 'runs', 'experiments'];
 
   for (const sub of searchDirs) {
     const dirAbs = path.join(cwd, sub);
@@ -252,27 +252,27 @@ export class SupervisorEngine {
   buildSystemPromptSection(contract, pendingWarnings = []) {
     if (!contract) return '';
     const lines = [
-      '<active_research_supervision>',
-      '## 科研实验独立督导契约已生效（Independent Experiment Supervisor Active）',
-      `- **实验目标**：${contract.objective}`,
-      `- **严禁触碰的评测/数据路径（触碰即判定 CRITICAL 并强制回滚）**：${contract.immutablePaths.map(p => `\`${p}\``).join(', ') || '(无)'}`,
+      '<active_execution_supervision>',
+      '## 独立执行督导契约已生效（Independent Execution Supervisor Active）',
+      `- **核心目标**：${contract.objective}`,
+      `- **严禁触碰的保护路径（触碰即判定 CRITICAL 并要求回退）**：${contract.immutablePaths.map(p => `\`${p}\``).join(', ') || '(无)'}`,
       contract.allowedPaths?.length > 0
         ? `- **受控允许修改路径**：${contract.allowedPaths.map(p => `\`${p}\``).join(', ')}`
         : '',
-      '- **必须遵守的控制变量与硬红线**：',
+      '- **必须遵守的约束条件与硬红线**：',
       ...(contract.lockedInvariants || []).map(inv => `  - ${inv}`),
-      `- **止损与证伪条件**：${contract.falsificationRule}`,
+      `- **止损与回流条件**：${contract.falsificationRule}`,
     ];
 
     if (Array.isArray(pendingWarnings) && pendingWarnings.length > 0) {
       lines.push(
         '',
-        '### ⚠️ 来自独立督导 Agent 的最新偏离提醒（请在本步立即自查纠偏）',
+        '### 来自独立督导 Agent 的最新偏离提醒（请在本步立即自查纠偏）',
         ...pendingWarnings.map(w => `- ${w}`),
       );
     }
 
-    lines.push('</active_research_supervision>');
+    lines.push('</active_execution_supervision>');
     return lines.filter(Boolean).join('\n');
   }
 
@@ -420,18 +420,18 @@ export class SupervisorEngine {
             correctiveAction: '若为 WARN/CRITICAL，写明给主执行 Agent 的具体可执行整改要求；PASS 则为空字符串',
             ledgerEntry: {
               shouldRecord: true,
-              hypothesisOrChange: '本步核心改动或实验配置简述',
-              metrics: '从日志提取的真实指标数值（若本步未跑出新指标填“代码实现步/待运行评测”）',
+              hypothesisOrChange: '本步核心代码改动或验证配置简述',
+              metrics: '从输出/日志提取的真实测试或指标结果（若本步未运行验证填“代码实现步/待验证”）',
               logRef: recentLogPath || '-',
             },
           }, null, 2),
           '',
           `## 触发来源: ${trigger} (连续异常回合数: ${st.consecutiveFailureTurns}, 回合结束状态: ${turnEndReason})`,
-          `## 生效监督契约\n- 目标: ${contract.objective}\n- 不可变路径: ${contract.immutablePaths.join(', ')}\n- 允许范围: ${contract.allowedPaths.join(', ') || '(未限制)'}\n- 硬红线:\n${contract.lockedInvariants.map(x => `  * ${x}`).join('\n')}\n- 证伪条件: ${contract.falsificationRule}`,
-          `## 代码层静态预检结果\n- 触碰不可变评测路径: ${immutableHits.join(', ') || '无'}\n- 超出允许改动范围路径: ${outOfScopeHits.join(', ') || '无'}\n- 疑似盲调死循环: ${thrashingHit ? '是 (>=3 轮异常)' : '否'}`,
+          `## 生效监督契约\n- 目标: ${contract.objective}\n- 保护路径: ${contract.immutablePaths.join(', ')}\n- 允许范围: ${contract.allowedPaths.join(', ') || '(未限制)'}\n- 硬红线:\n${contract.lockedInvariants.map(x => `  * ${x}`).join('\n')}\n- 止损条件: ${contract.falsificationRule}`,
+          `## 代码层静态预检结果\n- 触碰不可变保护路径: ${immutableHits.join(', ') || '无'}\n- 超出允许改动范围路径: ${outOfScopeHits.join(', ') || '无'}\n- 疑似盲改死循环: ${thrashingHit ? '是 (>=3 轮异常)' : '否'}`,
           `## 本轮终端执行命令 (${st.turnBuffer.commandsRun.length})\n${st.turnBuffer.commandsRun.join('\n') || '(无命令执行)'}`,
           `## 工作区 Git Diff 快照 (${externalChangedPaths.length} 个文件)\n${(gitDiff.content || '(无)').slice(0, 7500)}`,
-          logTail?.ok ? `## 最近实验日志尾部 (${recentLogPath})\n\`\`\`text\n${logTail.content.slice(0, 3500)}\n\`\`\`` : '',
+          logTail?.ok ? `## 最近运行日志尾部 (${recentLogPath})\n\`\`\`text\n${logTail.content.slice(0, 3500)}\n\`\`\`` : '',
         ].filter(Boolean).join('\n\n');
 
         try {
@@ -463,7 +463,7 @@ export class SupervisorEngine {
       if (immutableHits.length > 0) {
         verdict = 'CRITICAL';
         guardrailsSet.add('eval_integrity');
-        deterministicNotes.push(`检测到不可变评测/划分路径被触碰或修改：${immutableHits.map(p => `\`${p}\``).join(', ')}`);
+        deterministicNotes.push(`检测到不可变保护路径被触碰或修改：${immutableHits.map(p => `\`${p}\``).join(', ')}`);
       }
       if (outOfScopeHits.length > 0 && verdict === 'PASS') {
         verdict = 'WARN';
@@ -479,12 +479,12 @@ export class SupervisorEngine {
       const summary = [
         ...deterministicNotes,
         typeof llmAudit?.parsed?.summary === 'string' ? llmAudit.parsed.summary.trim() : '',
-      ].filter(Boolean).join('；') || '本轮代码变更与实验操作符合监督契约要求。';
+      ].filter(Boolean).join('；') || '本轮代码变更与验证操作符合监督契约要求。';
 
       const correctiveAction = typeof llmAudit?.parsed?.correctiveAction === 'string' && llmAudit.parsed.correctiveAction.trim()
         ? llmAudit.parsed.correctiveAction.trim()
         : (verdict === 'CRITICAL'
-          ? `立即使用 git checkout / 恢复操作回退对不可变评测文件（${immutableHits.join(', ')}）的改动，严禁通过修改评测口径提升指标！`
+          ? `立即使用 git checkout / 恢复操作回退对不可变保护路径（${immutableHits.join(', ')}）的改动，严禁通过修改保护测试/评测脚本绕过验证！`
           : deterministicNotes.join(' '));
 
       const auditEntry = {
@@ -508,13 +508,13 @@ export class SupervisorEngine {
         st.consecutiveFailureTurns = 0;
       }
 
-      // Record experiment ledger when commanded or when shell experiment ran.
+      // Record verification ledger when commanded or when verification/test/experiment command ran.
       const ledgerSpec = llmAudit?.parsed?.ledgerEntry;
-      const ranExperimentCmd = st.turnBuffer.commandsRun.some(c => /(?:python|pytest|bash|sh|train|eval|torchrun)/i.test(c));
-      if (cwd && (ledgerSpec?.shouldRecord || ranExperimentCmd)) {
+      const ranVerifyCmd = st.turnBuffer.commandsRun.some(c => /(?:python|pytest|npm\s+test|pnpm\s+(?:test|run)|yarn\s+test|node\s+--test|vitest|jest|cargo\s+test|go\s+test|tsc|bash|sh|train|eval|torchrun)/i.test(c));
+      if (cwd && (ledgerSpec?.shouldRecord || ranVerifyCmd)) {
         const ledgerRow = await appendLedgerEntry(cwd, {
           turn: auditEntry.turn,
-          hypothesisOrChange: ledgerSpec?.hypothesisOrChange || st.turnBuffer.commandsRun[0] || externalChangedPaths.slice(0, 3).join(', ') || '实验执行步',
+          hypothesisOrChange: ledgerSpec?.hypothesisOrChange || st.turnBuffer.commandsRun[0] || externalChangedPaths.slice(0, 3).join(', ') || '执行验证步',
           metrics: ledgerSpec?.metrics || (verdict === 'PASS' ? '已执行（详见日志）' : `异常 (${verdict})`),
           verdict,
           logRef: ledgerSpec?.logRef || recentLogPath || '-',
@@ -573,13 +573,13 @@ export class SupervisorEngine {
 
       const directive = [
         '<supervisor_critical_intervention>',
-        `🚨 **科研实验独立督导紧急拦截（CRITICAL: ${auditEntry.guardrailsTriggered.join(', ') || '硬红线违规'}）**`,
+        `**独立执行督导紧急拦截（CRITICAL: ${auditEntry.guardrailsTriggered.join(', ') || '硬红线违规'}）**`,
         '',
         `- **违规诊断**：${auditEntry.summary}`,
         auditEntry.evidenceRefs?.length > 0 ? `- **涉及路径**：${auditEntry.evidenceRefs.map(r => `\`${r}\``).join(', ')}` : '',
         `- **强制整改要求**：${auditEntry.correctiveAction}`,
         '',
-        '请立即停止当前偏离操作，优先完成上述回滚/整改并核实无误后再继续实验！',
+        '请立即停止当前偏离操作，优先完成上述回退/整改并核实无误后再继续推进！',
         '</supervisor_critical_intervention>',
       ].filter(Boolean).join('\n');
 

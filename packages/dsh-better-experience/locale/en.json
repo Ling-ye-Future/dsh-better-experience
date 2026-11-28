@@ -23,10 +23,10 @@
     "hubSuperviseLabel": "Supervise",
     "hubSuperviseWarn": "Warn",
     "hubSuperviseCritical": "Alert",
-    "hubSuperviseDesc": "Experiment guardrail supervisor",
-    "hubMoreTitle": "Open all collaboration, Boost, and supervision switches",
-    "hubMenuHeading": "Collaboration & Supervision",
-    "hubOpenDebateBtn": "Open Debate & Supervisor Workbench →",
+    "hubSuperviseDesc": "Independent execution supervisor",
+    "hubMoreTitle": "Open session modes",
+    "hubMenuHeading": "Session Modes",
+    "hubOpenDebateBtn": "Open Debate & Supervision",
     "hubPendingSuffix": " (pending)",
     "hubToggleError": "Switch failed"
   }

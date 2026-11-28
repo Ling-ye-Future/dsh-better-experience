@@ -43,8 +43,8 @@ export const SUITE_MODULES = [
     requiresSidebar: true,
     titleZh: 'Better Debate',
     titleEn: 'Better Debate',
-    descZh: '四重防误导多 Agent 群组探讨 (/debate)、科研实验红线独立督导 (/supervise) 与角色模型绑定工作台。',
-    descEn: 'Blind-first multi-agent research debate (/debate), independent experiment guardrail supervisor (/supervise), and role-model bindings.',
+    descZh: '四重防误导多 Agent 群组探讨 (/debate)、独立执行督导 (/supervise) 与角色模型绑定工作台，适配代码工程与科研场景。',
+    descEn: 'Blind-first multi-agent deliberation (/debate), independent execution supervisor (/supervise), and role-model bindings for code and research.',
   },
   {
     entryId: 'exp-better-view',
