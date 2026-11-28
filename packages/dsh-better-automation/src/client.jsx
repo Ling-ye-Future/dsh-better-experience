@@ -95,6 +95,11 @@ function formatCountdown(nextIso, nowMs) {
   return `${mins}:${secs}`;
 }
 
+function parsePositiveInt(raw, fallback, min = 1) {
+  const n = Math.floor(Number(String(raw ?? '').trim()));
+  return Number.isFinite(n) && n >= min ? n : fallback;
+}
+
 function summarizeClientRecord(rec, prevItem = null) {
   const linkedSet = new Set(prevItem?.linkedDebateIds || []);
   const milestones = [];
@@ -406,7 +411,7 @@ function buildWorkflowGraph({
               ? t('patrolActiveBadge')
                 .replace('{next}', formatCountdown(item.nextRunAt, nowMs))
                 .replace('{count}', String(item.patrolRunCount ?? 0))
-                .replace('{max}', String(item.patrolMaxRuns || 12))
+                .replace('{max}', String(item.patrolMaxRuns || 15))
               : t('phasePatrolIdle');
 
       col0.push({
@@ -1232,7 +1237,7 @@ function WorkflowCanvas(props) {
                       ? t(item.patrolEnabled ? 'botPauseBtn' : 'botEnableBtn')
                       : item.patrolEnabled
                         ? t('patrolPauseBtn')
-                        : t('patrolEnableBtn').replace('{min}', String(item.intervalMinutes || 5))}
+                        : t('patrolEnableBtn').replace('{min}', String(item.intervalMinutes || 60))}
                   </button>
                   <button
                     type="button"
@@ -2067,6 +2072,7 @@ export function DebateWorkbenchPanel({
   defaultSubTab = 'orchestrate',
   defaultOrchMode = 'graph',
   defaultCollabView = 'room',
+  defaultSetupMode = 'tasks',
 }) {
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
@@ -2086,17 +2092,26 @@ export function DebateWorkbenchPanel({
 
   // Group Chat setup & management state (defaults to identity-free Task Split mode)
   const [setupOpen, setSetupOpen] = useState(false);
-  const [setupMode, setSetupMode] = useState('tasks');
-  const [taskRows, setTaskRows] = useState(() => createInitialTaskRows());
+  const [setupMode, setSetupMode] = useState(defaultSetupMode);
+  const [taskRows, setTaskRows] = useState(() => createInitialTaskRows(
+    defaultSetupMode === 'bot'
+      ? DEFAULT_BOT_TASKS
+      : defaultSetupMode === 'patrol'
+        ? DEFAULT_PATROL_TASKS
+        : ['', ''],
+  ));
   const [sharedGoalInput, setSharedGoalInput] = useState('');
   const [setupMaxTurns, setSetupMaxTurns] = useState(6);
-  const [patrolIntervalMin, setPatrolIntervalMin] = useState(5);
-  const [patrolMaxRuns, setPatrolMaxRuns] = useState(12);
+  const [patrolIntervalInput, setPatrolIntervalInput] = useState('60');
+  const [patrolMaxRunsInput, setPatrolMaxRunsInput] = useState('15');
   const [patrolRunNow, setPatrolRunNow] = useState(true);
   const [botTargetChannel, setBotTargetChannel] = useState('main');
   const [botTargetDebateId, setBotTargetDebateId] = useState('');
-  const [botMaxRuns, setBotMaxRuns] = useState(10);
+  const [botMaxRunsInput, setBotMaxRunsInput] = useState('10');
   const [botRunNow, setBotRunNow] = useState(true);
+  const patrolIntervalMin = parsePositiveInt(patrolIntervalInput, 60, 1);
+  const patrolMaxRuns = parsePositiveInt(patrolMaxRunsInput, 15, 1);
+  const botMaxRuns = parsePositiveInt(botMaxRunsInput, 10, 1);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [templateId, setTemplateId] = useState(DEFAULT_TEMPLATE.id);
@@ -3169,7 +3184,7 @@ export function DebateWorkbenchPanel({
                         : item.isPatrol
                           ? t('patrolProgress')
                             .replace('{current}', String(item.patrolRunCount ?? 0))
-                            .replace('{max}', String(item.patrolMaxRuns || 12))
+                            .replace('{max}', String(item.patrolMaxRuns || 15))
                           : t('stepsProgress')
                             .replace('{current}', String(item.turnCount ?? 0))
                             .replace('{max}', String(item.maxTurns ?? 6))}
@@ -3303,7 +3318,7 @@ export function DebateWorkbenchPanel({
                       : t('patrolActiveBadge')
                         .replace('{next}', formatCountdown(activeDebate.patrol.nextRunAt, nowMs))
                         .replace('{count}', String(activeDebate.patrol.runCount ?? 0))
-                        .replace('{max}', String(activeDebate.patrol.maxRuns ?? 12)))
+                        .replace('{max}', String(activeDebate.patrol.maxRuns ?? 15)))
                     : phaseLabel}
                 </span>
               </div>
@@ -3516,12 +3531,13 @@ export function DebateWorkbenchPanel({
                         : msg.roleId === 'skeptic'
                           ? t('skepticTag')
                           : '';
+                  const isTimerPatrolMsg = (isPatrolChat && !isBotChat) || avatarText === '巡';
                   const isFolded = Boolean(foldedMsgIds[msg.id]);
 
                   return (
                     <div key={msg.id} className="dad-msg-row">
                       <span className="dad-avatar" title={`@${msg.roleId}`}>
-                        {avatarText}
+                        {isTimerPatrolMsg ? <AlarmClockMiniIcon size={14} /> : avatarText}
                       </span>
                       <div className="dad-msg-main">
                         <div className="dad-msg-header">
@@ -3591,9 +3607,12 @@ export function DebateWorkbenchPanel({
                   const avatarText = stream.roleAvatar
                     || participant?.avatar
                     || String(stream.roleName || stream.roleId || 'A').slice(0, 2);
+                  const isTimerPatrolStream = (isPatrolChat && !isBotChat) || avatarText === '巡';
                   return (
                     <div key={stream.tempMessageId || stream.roleId} className="dad-msg-row">
-                      <span className="dad-avatar">{avatarText}</span>
+                      <span className="dad-avatar">
+                        {isTimerPatrolStream ? <AlarmClockMiniIcon size={14} /> : avatarText}
+                      </span>
                       <div className="dad-msg-main">
                         <div className="dad-msg-header">
                           <strong>{stream.roleName}</strong>
@@ -3784,7 +3803,11 @@ export function DebateWorkbenchPanel({
                     <div key={row.id} className="dad-task-row">
                       <div className="dad-task-main">
                         <span className="dad-avatar">
-                          {setupMode === 'bot' ? 'Bot' : setupMode === 'patrol' ? '巡' : `A${idx + 1}`}
+                          {setupMode === 'bot'
+                            ? 'Bot'
+                            : setupMode === 'patrol'
+                              ? <AlarmClockMiniIcon size={14} />
+                              : `A${idx + 1}`}
                         </span>
                         <input
                           type="text"
@@ -3869,56 +3892,37 @@ export function DebateWorkbenchPanel({
                     <div className="dad-subbox">
                       <div className="dad-space-between">
                         <span className="dad-meta">{t('patrolIntervalLabel')}</span>
-                        <div className="dad-row" style={{ gap: 4 }}>
-                          {[3, 5, 15, 30].map(preset => (
-                            <button
-                              key={preset}
-                              type="button"
-                              className="dad-role-chip"
-                              data-selected={String(patrolIntervalMin === preset)}
-                              onClick={() => setPatrolIntervalMin(preset)}
-                            >
-                              {preset}{t('minutesUnit')}
-                            </button>
-                          ))}
-                          <div className="dad-stepper-group">
-                            <button
-                              type="button"
-                              className="dad-step-op"
-                              onClick={() => setPatrolIntervalMin(m => Math.max(1, m - 1))}
-                            >
-                              −
-                            </button>
-                            <span className="dad-step-val">{patrolIntervalMin}{t('minutesUnit')}</span>
-                            <button
-                              type="button"
-                              className="dad-step-op"
-                              onClick={() => setPatrolIntervalMin(m => Math.min(180, m + 1))}
-                            >
-                              +
-                            </button>
-                          </div>
+                        <div className="dad-num-wrap">
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            inputMode="numeric"
+                            className="dad-input dad-num-input"
+                            value={patrolIntervalInput}
+                            aria-label={t('patrolIntervalLabel')}
+                            onChange={e => setPatrolIntervalInput(e.target.value)}
+                            onBlur={() => setPatrolIntervalInput(String(parsePositiveInt(patrolIntervalInput, 60, 1)))}
+                          />
+                          <span className="dad-meta">{t('minutesUnit')}</span>
                         </div>
                       </div>
 
                       <div className="dad-space-between">
                         <span className="dad-meta">{t('patrolMaxRunsLabel')}</span>
-                        <div className="dad-stepper-group">
-                          <button
-                            type="button"
-                            className="dad-step-op"
-                            onClick={() => setPatrolMaxRuns(n => Math.max(1, n - 1))}
-                          >
-                            −
-                          </button>
-                          <span className="dad-step-val">{patrolMaxRuns}{t('runsUnit')}</span>
-                          <button
-                            type="button"
-                            className="dad-step-op"
-                            onClick={() => setPatrolMaxRuns(n => Math.min(50, n + 1))}
-                          >
-                            +
-                          </button>
+                        <div className="dad-num-wrap">
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            inputMode="numeric"
+                            className="dad-input dad-num-input"
+                            value={patrolMaxRunsInput}
+                            aria-label={t('patrolMaxRunsLabel')}
+                            onChange={e => setPatrolMaxRunsInput(e.target.value)}
+                            onBlur={() => setPatrolMaxRunsInput(String(parsePositiveInt(patrolMaxRunsInput, 15, 1)))}
+                          />
+                          <span className="dad-meta">{t('runsUnit')}</span>
                         </div>
                       </div>
 
@@ -3974,22 +3978,19 @@ export function DebateWorkbenchPanel({
 
                       <div className="dad-space-between">
                         <span className="dad-meta">{t('botMaxRunsLabel')}</span>
-                        <div className="dad-stepper-group">
-                          <button
-                            type="button"
-                            className="dad-step-op"
-                            onClick={() => setBotMaxRuns(n => Math.max(1, n - 1))}
-                          >
-                            −
-                          </button>
-                          <span className="dad-step-val">{botMaxRuns}{t('runsUnit')}</span>
-                          <button
-                            type="button"
-                            className="dad-step-op"
-                            onClick={() => setBotMaxRuns(n => Math.min(50, n + 1))}
-                          >
-                            +
-                          </button>
+                        <div className="dad-num-wrap">
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            inputMode="numeric"
+                            className="dad-input dad-num-input"
+                            value={botMaxRunsInput}
+                            aria-label={t('botMaxRunsLabel')}
+                            onChange={e => setBotMaxRunsInput(e.target.value)}
+                            onBlur={() => setBotMaxRunsInput(String(parsePositiveInt(botMaxRunsInput, 10, 1)))}
+                          />
+                          <span className="dad-meta">{t('runsUnit')}</span>
                         </div>
                       </div>
 

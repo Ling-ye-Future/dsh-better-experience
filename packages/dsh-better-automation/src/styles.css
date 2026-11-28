@@ -453,6 +453,20 @@
   resize: vertical;
 }
 
+.dad-num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dad-num-input {
+  inline-size: 84px;
+  min-inline-size: 68px;
+  padding: 3px 7px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ==================== WECHAT / QQ GROUP CHAT LAYOUT ==================== */
 .dad-chat-shell {
   flex: 1 1 auto;

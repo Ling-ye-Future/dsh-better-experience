@@ -278,6 +278,22 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     );
     assert.match(presetSubHtml, /新增自定义席位/);
 
+    // Verify Scheduled Patrol setup renders alarm clock SVG avatar (no "巡" text) and manual numeric inputs defaulting to 60 min & 15 runs without max cap
+    const patrolSetupHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'debate',
+        defaultSetupMode: 'patrol',
+      }),
+    );
+    assert.match(patrolSetupHtml, /dad-num-input/);
+    assert.match(patrolSetupHtml, /value="60"/);
+    assert.match(patrolSetupHtml, /value="15"/);
+    assert.match(patrolSetupHtml, /开启定时巡检（每 60 分钟）/);
+    assert.doesNotMatch(patrolSetupHtml, />巡</);
+    assert.doesNotMatch(patrolSetupHtml, /max="/);
+    assert.match(patrolSetupHtml, /<span class="dad-avatar"><svg/);
+
     const orchListHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',

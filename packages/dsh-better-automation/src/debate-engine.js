@@ -193,14 +193,17 @@ function normalizePatrolConfig(raw, prev = null) {
     ? String(src.targetDebateId ?? base.targetDebateId).trim()
     : '';
 
+  const parsedInterval = Math.floor(Number(src.intervalMinutes ?? base.intervalMinutes));
+  const parsedMaxRuns = Math.floor(Number(src.maxRuns ?? base.maxRuns));
+
   return {
     enabled: Boolean(src.enabled ?? base.enabled ?? true),
     trigger,
     targetChannel,
     targetDebateId,
-    intervalMinutes: Math.max(1, Math.min(180, Number(src.intervalMinutes ?? base.intervalMinutes) || 5)),
+    intervalMinutes: parsedInterval >= 1 ? parsedInterval : 60,
     ...(intervalMs >= 50 ? { intervalMs } : {}),
-    maxRuns: Math.max(1, Math.min(50, Number(src.maxRuns ?? base.maxRuns) || (trigger === 'turn_end' ? 10 : 12))),
+    maxRuns: parsedMaxRuns >= 1 ? parsedMaxRuns : (trigger === 'turn_end' ? 10 : 15),
     runCount: Math.max(0, Number(src.runCount ?? base.runCount ?? 0)),
     lastVerdict: src.lastVerdict ?? base.lastVerdict ?? null,
     nextRunAt: trigger === 'turn_end'
@@ -289,20 +292,33 @@ export class DebateEngine {
       return;
     }
     const delayMs = p.intervalMs >= 50 ? p.intervalMs : p.intervalMinutes * 60_000;
-    p.nextRunAt = new Date(Date.now() + delayMs).toISOString();
+    const targetMs = Date.now() + delayMs;
+    p.nextRunAt = new Date(targetMs).toISOString();
     this.patrolRecords.set(record.id, record);
-    const timer = setTimeout(() => {
-      this.patrolTimers.delete(record.id);
-      void this.continueDebate({
-        cwd: record.cwd,
-        sessionId: record.sessionId,
-        debateId: record.id,
-        extraTurns: 1,
-        isPatrolTick: true,
-      }).catch(() => {});
-    }, delayMs);
-    timer.unref?.();
-    this.patrolTimers.set(record.id, timer);
+
+    const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
+    const scheduleNextChunk = () => {
+      const remainingMs = Math.max(0, targetMs - Date.now());
+      const chunkMs = Math.min(remainingMs, MAX_SAFE_TIMEOUT_MS);
+      const timer = setTimeout(() => {
+        this.patrolTimers.delete(record.id);
+        if (!p.enabled) return;
+        if (targetMs - Date.now() > 50) {
+          scheduleNextChunk();
+          return;
+        }
+        void this.continueDebate({
+          cwd: record.cwd,
+          sessionId: record.sessionId,
+          debateId: record.id,
+          extraTurns: 1,
+          isPatrolTick: true,
+        }).catch(() => {});
+      }, chunkMs);
+      timer.unref?.();
+      this.patrolTimers.set(record.id, timer);
+    };
+    scheduleNextChunk();
   }
 
   observeSessionEvent(session, event, { isPlanMode } = {}) {

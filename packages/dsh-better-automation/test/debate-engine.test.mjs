@@ -383,6 +383,28 @@ test('Scheduled Patrol runs streamlined single-agent check (2 LLM calls/tick), a
     assert.match(patrolMd, /# 定时巡检记录/);
     assert.match(patrolMd, /## 巡检时间线/);
     assert.doesNotMatch(patrolMd, /首轮物理盲审|反和稀泥终局收敛|少数派异议/);
+
+    // Verify new defaults (60 min, 15 runs) and unlimited manual upper bounds (e.g. 50000 min > 32-bit ms limit, 99999 runs)
+    const defaultPatrol = await engine.startDebate({
+      sessionId: 'sess-patrol-def',
+      cwd,
+      topic: '默认参数校验',
+      patrol: { enabled: true },
+      runImmediately: false,
+    });
+    assert.equal(defaultPatrol.record.patrol.intervalMinutes, 60);
+    assert.equal(defaultPatrol.record.patrol.maxRuns, 15);
+
+    const hugePatrol = await engine.startDebate({
+      sessionId: 'sess-patrol-huge',
+      cwd,
+      topic: '无上限超长巡检校验',
+      patrol: { enabled: true, intervalMinutes: 50_000, maxRuns: 99_999 },
+      runImmediately: false,
+    });
+    assert.equal(hugePatrol.record.patrol.intervalMinutes, 50_000);
+    assert.equal(hugePatrol.record.patrol.maxRuns, 99_999);
+    assert.equal(engine.patrolTimers.has(hugePatrol.debateId), true);
   } finally {
     engine.disposeAll();
     await rm(globalDir, { recursive: true, force: true });
