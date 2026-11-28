@@ -151,7 +151,10 @@ function summarizeDebateList(records = []) {
     phase: d.phase,
     turnCount: d.turnCount ?? 0,
     maxTurns: d.maxTurns ?? 6,
+    isPatrol: Boolean(d.patrol),
     patrolEnabled: Boolean(d.patrol?.enabled),
+    patrolRunCount: d.patrol?.runCount ?? 0,
+    patrolMaxRuns: d.patrol?.maxRuns ?? 0,
     membersCount: (Array.isArray(d.participants) ? d.participants.length : 0) + 1,
     messageCount: Array.isArray(d.messages) ? d.messages.filter(m => m.roleId !== 'system').length : 0,
     updatedAt: d.updatedAt,
@@ -244,19 +247,61 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
     return summarizeMainSessionEvents(events).isTurnActive;
   };
 
-  let handoffDebateToSession;
+  const deliverMessageToSession = async (sessionId, text, { allowInjectWhenBusy = false } = {}) => {
+    const cleanText = String(text ?? '').trim();
+    if (!sessionId || !cleanText) {
+      return { delivered: false, mode: 'empty' };
+    }
+    const agent = await resolveSessionAgent(sessionId);
+    if (!agent) {
+      return { delivered: false, mode: 'no-agent' };
+    }
+    if (isSessionTurnBusy(sessionId)) {
+      if (!allowInjectWhenBusy) {
+        return { delivered: false, mode: 'busy-skipped' };
+      }
+      if (typeof agent.inject === 'function') {
+        const quietMsg = await buildSessionDeliveryMessage(cleanText, { wake: false });
+        agent.inject(quietMsg);
+        return { delivered: true, mode: 'inject' };
+      }
+      if (typeof agent.followup === 'function') {
+        const followMsg = await buildSessionDeliveryMessage(cleanText, { wake: true });
+        agent.followup(followMsg);
+        return { delivered: true, mode: 'followup' };
+      }
+      return { delivered: false, mode: 'busy-unsupported' };
+    }
+
+    const wakeMsg = await buildSessionDeliveryMessage(cleanText, { wake: true });
+    if (typeof agent.steer === 'function') {
+      agent.steer(wakeMsg);
+      return { delivered: true, mode: 'steer' };
+    }
+    if (typeof agent.followup === 'function') {
+      agent.followup(wakeMsg);
+      return { delivered: true, mode: 'followup' };
+    }
+    return { delivered: false, mode: 'unsupported' };
+  };
 
   const debateEngine = new DebateEngine({
     ctx,
     globalDir,
     onEvent: (sessionId, payload) => sseHub.publish(sessionId, payload),
-    onPatrolAnomaly: async (record) => {
-      if (!record?.sessionId || isSessionTurnBusy(record.sessionId)) return;
-      await handoffDebateToSession({
-        sessionId: record.sessionId,
-        cwd: record.cwd,
-        debateId: record.id,
-      });
+    onPatrolAnomaly: async (record, decision) => {
+      if (!record?.sessionId) return { delivered: false };
+      const msgBody = String(decision?.messageToMain ?? '').trim();
+      if (!msgBody) return { delivered: false };
+      const goal = record.participants?.[0]?.task || record.sharedGoal || record.topic;
+      const roundLabel = record.patrol?.runCount ? `第 ${record.patrol.runCount} 次巡检` : '巡检';
+      const prompt = [
+        `[定时巡检 · ${roundLabel}跟进提醒]`,
+        goal ? `巡检目标：${goal}` : '',
+        '',
+        msgBody,
+      ].filter(Boolean).join('\n');
+      return deliverMessageToSession(record.sessionId, prompt, { allowInjectWhenBusy: true });
     },
   });
 
@@ -268,7 +313,7 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
     onEvent: (sessionId, payload) => sseHub.publish(sessionId, payload),
   });
 
-  handoffDebateToSession = async ({ sessionId, cwd, debateId = '', customContract }) => {
+  const handoffDebateToSession = async ({ sessionId, cwd, debateId = '', customContract }) => {
     const resolvedCwd = cwd || (await resolveSessionCwd(sessionId));
     if (!resolvedCwd) throw new Error('无法解析当前会话的工作区目录（cwd）。');
 
@@ -292,21 +337,10 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
       },
     });
 
-    const agent = await resolveSessionAgent(sessionId);
     const prompt = buildHandoffExecutionPrompt(debate, contract);
-    let delivered = false;
-    if (agent) {
-      const msg = await buildSessionDeliveryMessage(prompt, { wake: true });
-      if (typeof agent.steer === 'function') {
-        agent.steer(msg);
-        delivered = true;
-      } else if (typeof agent.followup === 'function') {
-        agent.followup(msg);
-        delivered = true;
-      }
-    }
+    const delivery = await deliverMessageToSession(sessionId, prompt, { allowInjectWhenBusy: true });
 
-    return { ok: true, contract, superviseStatus: status, delivered, prompt };
+    return { ok: true, contract, superviseStatus: status, delivered: delivery.delivered, prompt };
   };
 
   return {

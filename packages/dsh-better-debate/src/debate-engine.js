@@ -97,6 +97,55 @@ export function extractRoleMentions(text = '', validRoles = [], speakerRoleId = 
   return found;
 }
 
+function stripPatrolControlBlock(rawText = '') {
+  const text = String(rawText ?? '');
+  return text
+    .replace(/\n*```(?:json)?\s*\{[\s\S]*$/i, '')
+    .replace(/\n*```(?:j(?:s(?:o(?:n)?)?)?)?\s*$/i, '')
+    .replace(/\n*\{\s*"(?:verdict|patrolVerdict|notifyMain)"[\s\S]*$/i, '')
+    .trim();
+}
+
+export function parsePatrolAgentOutput(rawText = '') {
+  const parsed = extractFirstJsonObject(rawText);
+  const rawVerdict = typeof parsed?.verdict === 'string'
+    ? parsed.verdict.trim().toUpperCase()
+    : (typeof parsed?.patrolVerdict === 'string' ? parsed.patrolVerdict.trim().toUpperCase() : '');
+  const verdict = ['DONE', 'PROGRESSING', 'ANOMALY'].includes(rawVerdict)
+    ? rawVerdict
+    : (/\[\s*(?:VERDICT\s*:\s*)?DONE\s*\]/i.test(rawText)
+      ? 'DONE'
+      : /\[\s*(?:VERDICT\s*:\s*)?ANOMALY\s*\]/i.test(rawText)
+        ? 'ANOMALY'
+        : 'PROGRESSING');
+
+  const messageToMain = typeof parsed?.messageToMain === 'string' ? parsed.messageToMain.trim() : '';
+  const notifyMain = Boolean(
+    (parsed?.notifyMain === true || (parsed?.notifyMain === undefined && messageToMain))
+    && messageToMain,
+  );
+
+  let cleanText = stripPatrolControlBlock(rawText);
+  if (!cleanText && typeof parsed?.report === 'string' && parsed.report.trim()) {
+    cleanText = parsed.report.trim();
+  }
+  if (!cleanText && typeof parsed?.summary === 'string' && parsed.summary.trim()) {
+    cleanText = parsed.summary.trim();
+  }
+  if (!cleanText) {
+    cleanText = verdict === 'DONE'
+      ? '核查完成：目标已全部达成。'
+      : (messageToMain ? `发现需跟进事项：${messageToMain}` : '已完成本轮例行巡检，当前正常推进中。');
+  }
+
+  return {
+    cleanText,
+    verdict,
+    notifyMain,
+    messageToMain,
+  };
+}
+
 function normalizePatrolConfig(raw, prev = null) {
   if (!raw && !prev) return null;
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -108,7 +157,6 @@ function normalizePatrolConfig(raw, prev = null) {
     ...(intervalMs >= 50 ? { intervalMs } : {}),
     maxRuns: Math.max(1, Math.min(50, Number(src.maxRuns ?? base.maxRuns) || 12)),
     runCount: Math.max(0, Number(src.runCount ?? base.runCount ?? 0)),
-    autoWakeOnAnomaly: Boolean(src.autoWakeOnAnomaly ?? base.autoWakeOnAnomaly ?? false),
     lastVerdict: src.lastVerdict ?? base.lastVerdict ?? null,
     nextRunAt: src.nextRunAt !== undefined ? src.nextRunAt : (base.nextRunAt ?? null),
   };
@@ -177,7 +225,7 @@ export class DebateEngine {
         cwd: record.cwd,
         sessionId: record.sessionId,
         debateId: record.id,
-        extraTurns: 2,
+        extraTurns: 1,
         isPatrolTick: true,
       }).catch(() => {});
     }, delayMs);
@@ -260,8 +308,14 @@ export class DebateEngine {
     runImmediately = true,
     enableEvidence = true,
   }) {
-    const effectiveTasks = (patrol && (!Array.isArray(agentTasks) || agentTasks.length === 0))
-      ? DEFAULT_PATROL_TASKS.map(t => ({ task: t }))
+    const effectiveTasks = patrol
+      ? (Array.isArray(agentTasks) && agentTasks.length > 0
+        ? agentTasks.slice(0, 1)
+        : [{
+          name: '巡检助手',
+          avatar: '巡',
+          task: String(topic ?? '').trim() || DEFAULT_PATROL_TASKS[0],
+        }])
       : agentTasks;
     const hasTasks = mode === 'tasks'
       || Boolean(patrol)
@@ -282,10 +336,14 @@ export class DebateEngine {
         throw new Error('请至少填写一个智能体要执行的任务内容。');
       }
       if (!cleanTopic) {
-        const briefTasks = roster.participants
-          .slice(0, 2)
-          .map(p => p.task.replace(/\s+/g, ' ').slice(0, 14));
-        cleanTopic = `${patrol ? '定时巡检' : '分工群聊'} · ${briefTasks.join(' & ')}${roster.participants.length > 2 ? ` 等${roster.participants.length}人` : ''}`;
+        if (patrol) {
+          cleanTopic = `定时巡检 · ${roster.participants[0].task.replace(/\s+/g, ' ').slice(0, 22)}`;
+        } else {
+          const briefTasks = roster.participants
+            .slice(0, 2)
+            .map(p => p.task.replace(/\s+/g, ' ').slice(0, 14));
+          cleanTopic = `分工群聊 · ${briefTasks.join(' & ')}${roster.participants.length > 2 ? ` 等${roster.participants.length}人` : ''}`;
+        }
       }
     } else if (!cleanTopic) {
       throw new Error('探讨议题不能为空（Topic is required）。');
@@ -319,7 +377,7 @@ export class DebateEngine {
       }]
       : [];
 
-    const defaultMax = patrolCfg ? 2 : (roster.template.defaultMaxTurns || 6);
+    const defaultMax = patrolCfg ? 1 : (roster.template.defaultMaxTurns || 6);
     const record = {
       id: debateId,
       sessionId,
@@ -328,7 +386,7 @@ export class DebateEngine {
       topic: cleanTopic,
       sharedGoal: String(topic ?? '').trim(),
       templateId: roster.template.id,
-      phase: patrolCfg && runImmediately === false ? 'completed' : 'blind_round',
+      phase: patrolCfg ? (runImmediately === false ? 'completed' : 'free_debate') : 'blind_round',
       maxTurns: Math.max(1, Math.min(30, Number(maxTurns) || defaultMax)),
       turnCount: 0,
       consecutiveMentionHops: 0,
@@ -452,18 +510,19 @@ export class DebateEngine {
 
     record.messages.push(msg);
     this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: msg });
+    this.#clearPatrolTimer(record.id);
 
     const resumed = await this.#resumeRecordLifecycle(record, roster, settings, {
       cwd: cwd || record.cwd,
       sessionId: sessionId || record.sessionId,
-      extraTurns: Math.max(1, Math.min(20, Number(extraTurns) || (validMentions.length > 0 ? 2 : 3))),
+      extraTurns: record.patrol ? 1 : Math.max(1, Math.min(20, Number(extraTurns) || (validMentions.length > 0 ? 2 : 3))),
       pendingUserMessages: [msg],
     });
     return { debateId: record.id, message: msg, activeDebate: resumed.record, completion: resumed.completion };
   }
 
   async continueDebate({ cwd, sessionId, debateId = '', extraTurns = 4, isPatrolTick = false } = {}) {
-    const add = Math.max(1, Math.min(20, Number(extraTurns) || (isPatrolTick ? 2 : 4)));
+    const add = Math.max(1, Math.min(20, Number(extraTurns) || (isPatrolTick ? 1 : 4)));
     const targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
 
     const liveRun = targetId ? this.activeRuns.get(targetId) : undefined;
@@ -826,11 +885,27 @@ export class DebateEngine {
     const { record } = run;
     try {
       run.settings = await readGlobalSettings({ globalDir: this.globalDir });
-      if (run.patrolRound > 0 && record.enableEvidence) {
+      if ((run.patrolRound > 1 || (record.patrol && run.skipBlindRound)) && record.enableEvidence) {
         record.workspaceBrief = await buildWorkspaceBrief(
           record.cwd,
           this.#readSessionEvents(record.sessionId),
         );
+      }
+
+      if (record.patrol) {
+        record.phase = 'free_debate';
+        await this.#enqueuePersist(run);
+        await this.#runPatrolTurn(run);
+        while (run.pendingUserMessages.length > 0 && !run.abortController.signal.aborted) {
+          await this.#runPatrolTurn(run);
+        }
+        if (!run.abortController.signal.aborted) {
+          record.synthesis = null;
+          record.phase = 'completed';
+          this.#syncPatrolTimer(record);
+          await this.#enqueuePersist(run);
+        }
+        return record;
       }
 
       if (!run.skipBlindRound) {
@@ -850,18 +925,7 @@ export class DebateEngine {
         await this.#enqueuePersist(run);
         await this.#runSynthesis(run);
         record.phase = 'completed';
-        if (record.patrol) {
-          this.#syncPatrolTimer(record);
-        }
         await this.#enqueuePersist(run);
-        if (
-          record.patrol
-          && record.synthesis?.patrolVerdict === 'ANOMALY'
-          && record.patrol.autoWakeOnAnomaly
-          && this.onPatrolAnomaly
-        ) {
-          await Promise.resolve(this.onPatrolAnomaly(record)).catch(() => {});
-        }
       }
       return record;
     } catch (error) {
@@ -923,7 +987,7 @@ export class DebateEngine {
     }
   }
 
-  async #streamRoleSpeech(run, role, { system, userText, tempId, maxTokens = 1600 }) {
+  async #streamRoleSpeech(run, role, { system, userText, tempId, maxTokens = 1600, formatStreamText }) {
     const { record } = run;
     const route = this.#resolveEffectiveRoute(run, role.id);
     let lastEmit = 0;
@@ -940,6 +1004,7 @@ export class DebateEngine {
         const now = Date.now();
         if (now - lastEmit >= STREAM_EMIT_INTERVAL_MS) {
           lastEmit = now;
+          const visibleText = typeof formatStreamText === 'function' ? formatStreamText(fullText) : fullText;
           this.emit(record.sessionId, 'debate/stream', {
             debateId: run.debateId,
             tempMessageId: tempId,
@@ -948,7 +1013,7 @@ export class DebateEngine {
             roleAvatar: role.avatar || role.name?.slice(0, 1) || 'A',
             roleBadge: role.badge,
             modelRoute: route,
-            text: fullText,
+            text: visibleText,
           });
         }
       },
@@ -956,6 +1021,188 @@ export class DebateEngine {
 
     this.#emitActivity(run, role.id, role.name, '');
     return result;
+  }
+
+  async #executeRoleTurn(run, role, {
+    evidenceContext = '',
+    maxQueries = 2,
+    system = '',
+    userText = '',
+    tempId = `turn_${Date.now()}_${role.id}`,
+    maxTokens = 1300,
+    isBlindOpening = false,
+    routingReason,
+    mentionHop,
+    moderatorNote = '',
+    knownVerifiedPaths = [],
+    formatStreamText,
+    transformSpeech,
+  } = {}) {
+    const { record, roster } = run;
+    const evidence = await this.#planAndGatherRoleEvidence(run, role, evidenceContext, maxQueries);
+    const fullUserPrompt = evidence.formattedBlock
+      ? `${userText}\n\n## 你刚刚执行的只读工作区取证结果\n${evidence.formattedBlock}`
+      : userText;
+
+    const speech = await this.#streamRoleSpeech(run, role, {
+      system,
+      userText: fullUserPrompt,
+      tempId,
+      maxTokens,
+      formatStreamText,
+    });
+
+    const transformed = typeof transformSpeech === 'function'
+      ? transformSpeech(speech.text)
+      : { text: speech.text, meta: null };
+
+    const verified = verifyEvidenceCitations(
+      transformed.text,
+      evidence.traces,
+      knownVerifiedPaths,
+    );
+    for (const vp of verified.newlyVerifiedPaths) {
+      if (!record.verifiedPathRegistry.includes(vp)) {
+        record.verifiedPathRegistry.push(vp);
+      }
+    }
+
+    const entry = {
+      id: isBlindOpening
+        ? `msg_blind_${role.id}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`
+        : `msg_${Date.now()}_${role.id}`,
+      roleId: role.id,
+      roleName: role.name,
+      roleAvatar: role.avatar || role.name.slice(0, 1),
+      roleBadge: role.badge,
+      isBlindOpening,
+      ...(routingReason ? { routingReason } : {}),
+      ...(typeof mentionHop === 'number' ? { mentionHop } : {}),
+      ...(moderatorNote ? { moderatorNote } : {}),
+      modelRoute: speech.route,
+      evidence: evidence.traces.map(t => ({ kind: t.kind, path: t.path || '', summary: t.summary })),
+      verifiedCitations: verified.verifiedCitations,
+      unverifiedClaims: verified.unverifiedClaims,
+      ...(isBlindOpening ? { newlyVerifiedPaths: verified.newlyVerifiedPaths } : {}),
+      text: verified.sanitizedText,
+      mentions: extractRoleMentions(verified.sanitizedText, roster.participants, role.id),
+      ...(run.patrolRound > 0 ? { patrolRound: run.patrolRound } : {}),
+      createdAt: new Date().toISOString(),
+    };
+
+    if (isBlindOpening) {
+      record.blindEntries.push(entry);
+      record.roleAnchors[entry.roleId] = entry.text;
+    } else {
+      record.turnCount += 1;
+    }
+    record.messages.push(entry);
+    this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: entry });
+    await this.#enqueuePersist(run);
+    return { entry, meta: transformed.meta };
+  }
+
+  async #runPatrolTurn(run) {
+    await this.#waitIfPaused(run);
+    if (run.abortController.signal.aborted) return;
+
+    const { record, roster } = run;
+    const role = roster.participants[0];
+    if (!role) return;
+
+    const userFollowUp = run.pendingUserMessages.splice(0).map(m => m.text).join('\n').trim();
+    const isTick = !userFollowUp;
+    const goal = role.task || record.sharedGoal || record.topic;
+
+    const historyLines = record.messages
+      .slice(-6)
+      .filter(m => !(isTick && m.roleId === 'system' && m.patrolRound === run.patrolRound))
+      .map((m) => {
+        if (m.roleId === 'system') return `[系统] ${m.text}`;
+        if (m.roleId === 'user') return `[用户] ${m.text}`;
+        return `[前序巡检] ${m.text.slice(0, 220)}`;
+      })
+      .join('\n');
+
+    const system = buildTopicFocusedSystemPrompt(role, {
+      topic: record.topic,
+      workspaceBrief: record.workspaceBrief,
+      lightweight: true,
+    });
+
+    const userPrompt = [
+      `**巡检目标与要求**：${goal}`,
+      historyLines ? `\n**近期巡检上下文（避免重复催促相同事项）**：\n${historyLines}` : '',
+      userFollowUp
+        ? `\n**用户补充指令/追问（请直接回应并按需跟进）**：\n${userFollowUp}`
+        : '\n请核查当前最新执行进展、代码/产物状态或运行日志，给出本轮简明巡检结论。',
+      '\n输出格式要求（严格遵守）：',
+      '1. 先用 2~4 行简明中文直接汇报核查结果与关键依据（拒绝客套套话与未实测的长篇假设清单）。',
+      '2. 在末尾紧跟一个 JSON 代码块，自行决定是否向主对话 Agent 发送消息：',
+      '```json',
+      '{"verdict":"PROGRESSING","notifyMain":false,"messageToMain":""}',
+      '```',
+      '- `verdict`：目标已全部达成填 `"DONE"`（自动停止定时巡检）；正常推进填 `"PROGRESSING"`；停滞、报错或偏离目标填 `"ANOMALY"`。',
+      '- `notifyMain`：主对话正在正常运行且无偏离、或无需干预时填 `false`；若主对话未完成目标就提前停下、遇到报错停滞、偏离要求，或用户要求转达主对话，填 `true` 并在 `messageToMain` 写出直接发给主对话的具体简明指令。',
+    ].filter(Boolean).join('\n');
+
+    const { meta } = await this.#executeRoleTurn(run, role, {
+      evidenceContext: userFollowUp ? `回应用户追问并核实：${userFollowUp}` : `定时巡检核查：${goal}`,
+      maxQueries: 2,
+      system,
+      userText: userPrompt,
+      tempId: `patrol_${run.patrolRound || record.turnCount + 1}_${role.id}`,
+      maxTokens: 700,
+      isBlindOpening: false,
+      routingReason: userFollowUp ? 'human-mention' : 'patrol-tick',
+      knownVerifiedPaths: record.verifiedPathRegistry,
+      formatStreamText: stripPatrolControlBlock,
+      transformSpeech: (raw) => {
+        const parsed = parsePatrolAgentOutput(raw);
+        return { text: parsed.cleanText, meta: parsed };
+      },
+    });
+
+    if (!record.patrol || !meta) return;
+    record.patrol.lastVerdict = meta.verdict;
+    const reachedCap = isTick && record.patrol.runCount >= record.patrol.maxRuns;
+    if (meta.verdict === 'DONE' || reachedCap) {
+      record.patrol.enabled = false;
+      record.patrol.nextRunAt = null;
+    }
+
+    let notifiedMain = false;
+    if (meta.notifyMain && meta.messageToMain && this.onPatrolAnomaly) {
+      const res = await Promise.resolve(this.onPatrolAnomaly(record, meta)).catch(() => ({ delivered: false }));
+      notifiedMain = res === undefined || res === true || Boolean(res?.delivered);
+    }
+
+    if (isTick || notifiedMain || meta.verdict === 'DONE') {
+      const roundNo = run.patrolRound || record.patrol.runCount || 1;
+      const statusParts = [];
+      if (meta.verdict === 'DONE') {
+        statusParts.push('目标已达成，定时巡检自动结束');
+      } else if (meta.verdict === 'ANOMALY') {
+        statusParts.push('检测到停滞或异常');
+      } else if (isTick) {
+        statusParts.push(`正常推进中${reachedCap ? '（已达次数上限，自动停表）' : ''}`);
+      }
+      if (notifiedMain) {
+        statusParts.push('已向主对话发送提醒');
+      }
+      if (statusParts.length > 0) {
+        const summaryTip = {
+          id: `msg_patrol_sum_${roundNo}_${Date.now()}`,
+          roleId: 'system',
+          roleName: '系统',
+          patrolRound: roundNo,
+          text: `${isTick ? `第 ${roundNo} 次巡检：` : '巡检跟进：'}${statusParts.join(' · ')}`,
+          createdAt: new Date().toISOString(),
+        };
+        record.messages.push(summaryTip);
+        this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: summaryTip });
+      }
+    }
   }
 
   /**
@@ -967,77 +1214,43 @@ export class DebateEngine {
     const { record, roster } = run;
     const participants = roster.participants;
     const isTaskMode = record.mode === 'tasks';
-    if (run.patrolRound > 1) {
-      record.blindEntries = [];
-    }
+    const isSingle = participants.length === 1;
 
     await Promise.all(participants.map(async (role) => {
-      const evidence = await this.#planAndGatherRoleEvidence(
-        run,
-        role,
-        role.task
-          ? `执行分配给你的分工任务：${role.task}`
-          : '首轮独立盲审立论：核查与议题最相关的核心代码实现、接口定义、配置或基准日志。',
-        3,
-      );
-
       const system = buildTopicFocusedSystemPrompt(role, {
         topic: record.topic,
         workspaceBrief: record.workspaceBrief,
-        antiSycophancyExtra: '【物理盲审隔离锁】当前为第 1 轮全员独立分析，其他成员的发言尚未公开。请完全基于自身分工与只读取证结果独立输出，控制在 420 字以内。',
+        lightweight: isSingle,
+        antiSycophancyExtra: isSingle
+          ? ''
+          : '【物理盲审隔离锁】当前为第 1 轮全员独立分析，其他成员的发言尚未公开。请完全基于自身分工与只读取证结果独立输出，控制在 420 字以内。',
       });
 
       const userPrompt = isTaskMode
         ? [
-          `请完成分配给你的任务并在群聊中汇报核心发现：\n**你的分工任务**：${role.task}`,
-          record.sharedGoal ? `**群聊共享目标**：${record.sharedGoal}` : '',
-          evidence.formattedBlock ? `\n## 你刚刚执行的只读工作区取证结果\n${evidence.formattedBlock}` : '',
-          '\n请直奔主题输出（区分 `[Verified: path#Lx-Ly]` 与 `[Hypothesis]`）：\n1. **核查结论与关键发现**\n2. **涉及的代码/接口细节**\n3. **需要其他群成员配合或核对的点**',
+          `请完成分配给你的任务并汇报核心发现：\n**你的任务**：${role.task}`,
+          record.sharedGoal ? `**共享目标**：${record.sharedGoal}` : '',
+          isSingle
+            ? '\n请直奔主题简明输出核查结论与涉及的代码/文件依据（基于只读取证标注 `[Verified: path#Lx-Ly]`）。'
+            : '\n请直奔主题输出（区分 `[Verified: path#Lx-Ly]` 与 `[Hypothesis]`）：\n1. **核查结论与关键发现**\n2. **涉及的代码/接口细节**\n3. **需要其他群成员配合或核对的点**',
         ].filter(Boolean).join('\n')
         : [
           `请针对以下议题发表你的【首轮独立盲审立论】：\n${record.topic}`,
-          evidence.formattedBlock ? `\n## 你刚刚执行的只读工作区取证结果\n${evidence.formattedBlock}` : '',
           '\n请按以下紧凑结构输出：\n1. **核心判断与主张**（区分 `[Verified: path#Lx-Ly]` 与 `[Hypothesis]`）\n2. **代码、架构或理论依据**\n3. **关键风险与边界情况**\n4. **最小可复现验证方式与判据**',
         ].filter(Boolean).join('\n');
 
-      const tempId = `blind_${role.id}_${Date.now()}`;
-      const speech = await this.#streamRoleSpeech(run, role, {
+      const { entry } = await this.#executeRoleTurn(run, role, {
+        evidenceContext: role.task
+          ? `执行分配给你的分工任务：${role.task}`
+          : '首轮独立盲审立论：核查与议题最相关的核心代码实现、接口定义、配置或基准日志。',
+        maxQueries: 3,
         system,
         userText: userPrompt,
-        tempId,
+        tempId: `blind_${role.id}_${Date.now()}`,
         maxTokens: 1300,
-      });
-
-      const verified = verifyEvidenceCitations(speech.text, evidence.traces, []);
-      const entry = {
-        id: `msg_blind_${role.id}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        roleId: role.id,
-        roleName: role.name,
-        roleAvatar: role.avatar || role.name.slice(0, 1),
-        roleBadge: role.badge,
         isBlindOpening: true,
-        modelRoute: speech.route,
-        evidence: evidence.traces.map(t => ({ kind: t.kind, path: t.path || '', summary: t.summary })),
-        verifiedCitations: verified.verifiedCitations,
-        unverifiedClaims: verified.unverifiedClaims,
-        newlyVerifiedPaths: verified.newlyVerifiedPaths,
-        text: verified.sanitizedText,
-        mentions: extractRoleMentions(verified.sanitizedText, participants, role.id),
-        ...(run.patrolRound > 0 ? { patrolRound: run.patrolRound } : {}),
-        createdAt: new Date().toISOString(),
-      };
-
-      // Commit & broadcast IMMEDIATELY so fast agents appear in real time without waiting for slower peers!
-      record.blindEntries.push(entry);
-      record.messages.push(entry);
-      record.roleAnchors[entry.roleId] = entry.text;
-      for (const vp of entry.newlyVerifiedPaths) {
-        if (!record.verifiedPathRegistry.includes(vp)) {
-          record.verifiedPathRegistry.push(vp);
-        }
-      }
-      this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: entry });
-      await this.#enqueuePersist(run);
+        knownVerifiedPaths: [],
+      });
       return entry;
     }));
   }
@@ -1101,13 +1314,16 @@ export class DebateEngine {
     const byId = new Map(participants.map(p => [p.id, p]));
 
     if (participants.length === 1) {
+      if (!latestUserPrompt && record.messages.some(m => m.roleId === participants[0].id)) {
+        return { action: 'converge', reason: 'single-agent-complete' };
+      }
       return {
         action: 'speak',
         role: participants[0],
         routingReason: 'single-agent',
         focusQuestion: latestUserPrompt
           ? `用户刚刚在群聊中发言：「${latestUserPrompt}」，请结合代码核实并回应。`
-          : '请补充完善未尽边界细节或验证步骤。',
+          : '请汇报核查结果与具体方案。',
         moderatorNote: '',
       };
     }
@@ -1119,7 +1335,7 @@ export class DebateEngine {
       }
     }
 
-    const canConvergeNow = Boolean(record.patrol) || (!latestUserPrompt && record.turnCount >= Math.min(participants.length, 3));
+    const canConvergeNow = !latestUserPrompt && record.turnCount >= Math.min(participants.length, 3);
     const route = this.#resolveEffectiveRoute(run, roster.moderator.id);
 
     const recentSlice = record.messages
@@ -1138,9 +1354,6 @@ export class DebateEngine {
     const modSystem = [
       roster.moderator.systemPrompt,
       '你是群组交锋调度器，请基于【最大未决分歧、跨任务接口对齐需求或用户最新问题】决定下一步行动。',
-      record.patrol
-        ? '巡检省流准则：若各成员快检均确认任务【正常推进中】或【已明确完成】且无矛盾，请直接选 converge 立即小结；仅当发现报错、停滞或结论冲突时选 speak 追加核对。'
-        : '',
       '只输出一个严格 JSON 对象，二选一：',
       '1) 点名发言：{"action": "speak", "speakTo": "<席位ID>", "focusQuestion": "<要求该成员回应的具体问题>", "moderatorNote": "<可选的一句话串场提示>"}',
       canConvergeNow
@@ -1233,6 +1446,7 @@ export class DebateEngine {
 
   async #runFreeDebateLoop(run) {
     const { record, roster } = run;
+    const isSingle = roster.participants.length === 1;
 
     while (record.turnCount < record.maxTurns && !run.forceConverge && !run.abortController.signal.aborted) {
       await this.#waitIfPaused(run);
@@ -1244,67 +1458,26 @@ export class DebateEngine {
       }
 
       const speaker = decision.role;
-      const evidence = await this.#planAndGatherRoleEvidence(
-        run,
-        speaker,
-        decision.focusQuestion,
-        2,
-      );
-
       const system = buildTopicFocusedSystemPrompt(speaker, {
         topic: record.topic,
         workspaceBrief: record.workspaceBrief,
+        lightweight: isSingle,
       });
 
       const basePrompt = this.buildRoleTurnPrompt(record, speaker, decision.focusQuestion);
-      const fullUserPrompt = evidence.formattedBlock
-        ? `${basePrompt}\n\n## 本步补充只读取证结果\n${evidence.formattedBlock}`
-        : basePrompt;
-
-      const tempId = `turn_${record.turnCount + 1}_${speaker.id}`;
-      const speech = await this.#streamRoleSpeech(run, speaker, {
+      await this.#executeRoleTurn(run, speaker, {
+        evidenceContext: decision.focusQuestion,
+        maxQueries: 2,
         system,
-        userText: fullUserPrompt,
-        tempId,
+        userText: basePrompt,
+        tempId: `turn_${record.turnCount + 1}_${speaker.id}`,
         maxTokens: 1300,
-      });
-
-      const verified = verifyEvidenceCitations(
-        speech.text,
-        evidence.traces,
-        record.verifiedPathRegistry,
-      );
-      for (const vp of verified.newlyVerifiedPaths) {
-        if (!record.verifiedPathRegistry.includes(vp)) {
-          record.verifiedPathRegistry.push(vp);
-        }
-      }
-
-      const mentions = extractRoleMentions(verified.sanitizedText, roster.participants, speaker.id);
-      const msg = {
-        id: `msg_${Date.now()}_${speaker.id}`,
-        roleId: speaker.id,
-        roleName: speaker.name,
-        roleAvatar: speaker.avatar || speaker.name.slice(0, 1),
-        roleBadge: speaker.badge,
         isBlindOpening: false,
         routingReason: decision.routingReason,
         mentionHop: record.consecutiveMentionHops,
         moderatorNote: decision.moderatorNote || '',
-        modelRoute: speech.route,
-        evidence: evidence.traces.map(t => ({ kind: t.kind, path: t.path || '', summary: t.summary })),
-        verifiedCitations: verified.verifiedCitations,
-        unverifiedClaims: verified.unverifiedClaims,
-        text: verified.sanitizedText,
-        mentions,
-        ...(run.patrolRound > 0 ? { patrolRound: run.patrolRound } : {}),
-        createdAt: new Date().toISOString(),
-      };
-
-      record.messages.push(msg);
-      record.turnCount += 1;
-      this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: msg });
-      await this.#enqueuePersist(run);
+        knownVerifiedPaths: record.verifiedPathRegistry,
+      });
     }
   }
 
@@ -1329,9 +1502,6 @@ export class DebateEngine {
       '铁律：整合清晰的下一步执行方案，并完整保留群内尚未被完全排除的风险提示或不同意见，严禁强行抹平！',
       '请输出严格 JSON 对象，结构如下：',
       JSON.stringify({
-        ...(record.patrol ? {
-          patrolVerdict: 'DONE 或 PROGRESSING 或 ANOMALY（全部验收达标填 DONE，正常推进未完填 PROGRESSING，停滞/报错/偏离填 ANOMALY）',
-        } : {}),
         recommendedDirection: '分步骤的可执行实施方案与最小验证步骤',
         evidenceSummary: ['经核实的关键代码/配置/日志依据 1', '依据 2'],
         preservedDissent: ['待留意的边界风险或不同意见 1'],
@@ -1376,12 +1546,7 @@ export class DebateEngine {
         preservedRisks: preservedDissent,
       });
 
-      const patrolVerdict = record.patrol
-        ? (['DONE', 'PROGRESSING', 'ANOMALY'].includes(parsed?.patrolVerdict) ? parsed.patrolVerdict : 'PROGRESSING')
-        : undefined;
-
       record.synthesis = {
-        ...(patrolVerdict ? { patrolVerdict } : {}),
         recommendedDirection: typeof parsed?.recommendedDirection === 'string' && parsed.recommendedDirection.trim()
           ? parsed.recommendedDirection.trim()
           : res.text,
@@ -1394,30 +1559,6 @@ export class DebateEngine {
         synthesizedBy: res.route,
         completedAt: new Date().toISOString(),
       };
-
-      if (record.patrol && patrolVerdict) {
-        record.patrol.lastVerdict = patrolVerdict;
-        const reachedCap = record.patrol.runCount >= record.patrol.maxRuns;
-        if (patrolVerdict === 'DONE' || reachedCap) {
-          record.patrol.enabled = false;
-          record.patrol.nextRunAt = null;
-        }
-        const statusText = patrolVerdict === 'DONE'
-          ? '验收已全部达标，定时巡检自动结束'
-          : patrolVerdict === 'ANOMALY'
-            ? `检测到停滞或异常${record.patrol.autoWakeOnAnomaly ? '（将检查并尝试唤醒主对话）' : ''}`
-            : `正常推进中${reachedCap ? '（已达巡检次数上限，自动停表）' : ''}`;
-        const summaryTip = {
-          id: `msg_patrol_sum_${record.patrol.runCount}_${Date.now()}`,
-          roleId: 'system',
-          roleName: '系统',
-          patrolRound: run.patrolRound || record.patrol.runCount,
-          text: `第 ${record.patrol.runCount} 次巡检结论：${statusText}`,
-          createdAt: new Date().toISOString(),
-        };
-        record.messages.push(summaryTip);
-        this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: summaryTip });
-      }
     } finally {
       this.#emitActivity(run, 'moderator', roster.moderator.name, '');
     }

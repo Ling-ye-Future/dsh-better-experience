@@ -133,6 +133,43 @@ export function workspaceDebateRoot(cwd) {
 }
 
 export function formatDebateMarkdown(record) {
+  if (record.patrol) {
+    const goal = record.participants?.[0]?.task || record.sharedGoal || record.topic || '(未设置)';
+    const lines = [
+      `# 定时巡检记录：${record.topic || '(未命名巡检)'}`,
+      '',
+      `- **巡检 ID**：\`${record.id}\``,
+      `- **状态**：\`${record.patrol.enabled ? '定时运行中' : record.phase}\``,
+      `- **巡检进度**：\`${record.patrol.runCount ?? 0}/${record.patrol.maxRuns ?? 0}\` 次（间隔 ${record.patrol.intervalMinutes ?? 5} 分钟）`,
+      `- **最近结论**：\`${record.patrol.lastVerdict || '-'}\``,
+      `- **更新时间**：${record.updatedAt}`,
+      '',
+      '## 巡检目标',
+      '',
+      goal,
+      '',
+      '## 巡检时间线',
+      '',
+    ];
+
+    for (const msg of Array.isArray(record.messages) ? record.messages : []) {
+      if (msg.roleId === 'system') {
+        lines.push(`> ${msg.text || ''}`, '');
+        continue;
+      }
+      if (msg.roleId === 'user') {
+        lines.push(`**我（补充说明）**：${msg.text || ''}`, '');
+        continue;
+      }
+      if (Array.isArray(msg.evidence) && msg.evidence.length > 0) {
+        lines.push(`> 只读取证：${msg.evidence.map(e => `\`${e.summary}\``).join(' · ')}`, '');
+      }
+      lines.push(msg.text || '(无内容)', '');
+    }
+
+    return `${lines.join('\n').trim()}\n`;
+  }
+
   const lines = [
     `# 群组探讨纪要：${record.topic || '(未命名议题)'}`,
     '',

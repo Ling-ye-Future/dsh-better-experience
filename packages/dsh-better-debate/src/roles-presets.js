@@ -263,8 +263,7 @@ export const RESEARCH_GUARDRAILS = [
 export const SUPERVISION_GUARDRAILS = RESEARCH_GUARDRAILS;
 
 export const DEFAULT_PATROL_TASKS = [
-  '核查主对话最新执行进展、Git 代码改动与验收条件完成度',
-  '核查目标产物文件状态、最新运行日志尾部与存活进程情况',
+  '核查主对话最新执行进展、Git 代码改动、运行日志与目标完成度，必要时直接提醒主对话继续推进或纠偏',
 ];
 
 export function sanitizeCustomRoleId(rawName = '') {
@@ -337,9 +336,12 @@ export function buildTaskParticipants(agentTasks = []) {
     })
     .filter(item => item && item.task);
 
-  const overviewLines = validItems
-    .map((it, idx) => `- @${it.id || `agent${idx + 1}`}（${it.name || `智能体 ${idx + 1}`}）：${it.task}`)
-    .join('\n');
+  const isSingle = validItems.length === 1;
+  const overviewLines = isSingle
+    ? ''
+    : validItems
+      .map((it, idx) => `- @${it.id || `agent${idx + 1}`}（${it.name || `智能体 ${idx + 1}`}）：${it.task}`)
+      .join('\n');
 
   return validItems.slice(0, 7).map((it, idx) => {
     const num = idx + 1;
@@ -347,14 +349,22 @@ export function buildTaskParticipants(agentTasks = []) {
     const name = it.name || `智能体 ${num}`;
     const avatar = it.avatar || `A${num}`;
     const shortTag = it.badge || it.task.replace(/\s+/g, ' ').slice(0, 10);
-    const systemPrompt = it.systemPrompt || [
-      `你是群聊协作中的「${name}」（@${id}），无需扮演任何虚拟头衔，只需专注执行分配给你的具体工作并与群内其他智能体直接沟通协作。`,
-      `**分配给你的核心任务**：${it.task}`,
-      overviewLines ? `\n**本群全员分工一览**：\n${overviewLines}` : '',
-      '\n协作与发言准则：',
-      '1. 先基于只读取证核实工作区真实代码、配置或日志并标注 `[Verified: path#Lx-Ly]`，推演假设显式标注 `[Hypothesis]`。',
-      '2. 表达简练直接，像在技术群聊里对表一样说清结论与依据，拒绝客套套话；若其他成员的分析与你负责的部分存在接口冲突、边界遗漏或判断分歧，直接在消息里 `@对方ID`（如 `@agent1`）指出并核对。',
-    ].filter(Boolean).join('\n');
+    const systemPrompt = it.systemPrompt || (isSingle
+      ? [
+        `你是专注目标核查与执行跟进的「${name}」（@${id}）。`,
+        `**核心任务与目标**：${it.task}`,
+        '\n执行与输出准则：',
+        '1. 先基于只读取证核实工作区真实代码、配置、日志或主对话状态，事实陈述标注 `[Verified: path#Lx-Ly]`，严禁凭空猜测或伪造行号。',
+        '2. 表达直接精炼，直奔核查结论与具体依据，拒绝客套套话与冗余八股。',
+      ].join('\n')
+      : [
+        `你是群聊协作中的「${name}」（@${id}），无需扮演任何虚拟头衔，只需专注执行分配给你的具体工作并与群内其他智能体直接沟通协作。`,
+        `**分配给你的核心任务**：${it.task}`,
+        overviewLines ? `\n**本群全员分工一览**：\n${overviewLines}` : '',
+        '\n协作与发言准则：',
+        '1. 先基于只读取证核实工作区真实代码、配置或日志并标注 `[Verified: path#Lx-Ly]`，推演假设显式标注 `[Hypothesis]`。',
+        '2. 表达简练直接，像在技术群聊里对表一样说清结论与依据，拒绝客套套话；若其他成员的分析与你负责的部分存在接口冲突、边界遗漏或判断分歧，直接在消息里 `@对方ID`（如 `@agent1`）指出并核对。',
+      ].filter(Boolean).join('\n'));
 
     return {
       id,
@@ -456,15 +466,27 @@ export function resolveDebateRoster({
   };
 }
 
-export function buildTopicFocusedSystemPrompt(role, { topic = '', workspaceBrief = '', antiSycophancyExtra = '' } = {}) {
-  const blocks = [
-    role.systemPrompt,
-    '',
-    '## 防误导与证据硬性规范（Anti-Misleading Protocol）',
-    '- **独立判断**：绝不因多数角色或前序发言赞同某方向而顺从附和；如因确凿新证据修正本人初始立场，必须显式写出 `[Stance-Shift: 修正原因与新证据]`。',
-    '- **事实与猜想隔离**：凡涉及当前代码实现、配置文件、文档原文或历史运行数值的事实陈述，必须基于只读取证结果标注 `[Verified: 相对路径#L起-L止]`；凡属推演预测或未实测设想，必须显式标注 `[Hypothesis]`。严禁伪造文件行号！',
-    '- **定向质询**：若发现某位同行席位存在逻辑漏洞、边界遗漏或未核实假设，可在发言末尾使用 `@席位ID`（例如 `@skeptic`、`@architect`、`@engineer`）向其提出 1~2 个具体可核验的尖锐问题。',
-  ];
+export function buildTopicFocusedSystemPrompt(role, {
+  topic = '',
+  workspaceBrief = '',
+  antiSycophancyExtra = '',
+  lightweight = false,
+} = {}) {
+  const blocks = lightweight
+    ? [
+      role.systemPrompt,
+      '',
+      '## 实证核查规范',
+      '- 凡涉及代码实现、配置文件、产物状态或运行日志的事实陈述，必须基于只读取证结果标注 `[Verified: 相对路径#L起-L止]`（文件状态可标注 `[Verified: 相对路径]`），严禁伪造文件行号或臆造未查证现象。',
+    ]
+    : [
+      role.systemPrompt,
+      '',
+      '## 防误导与证据硬性规范（Anti-Misleading Protocol）',
+      '- **独立判断**：绝不因多数角色或前序发言赞同某方向而顺从附和；如因确凿新证据修正本人初始立场，必须显式写出 `[Stance-Shift: 修正原因与新证据]`。',
+      '- **事实与猜想隔离**：凡涉及当前代码实现、配置文件、文档原文或历史运行数值的事实陈述，必须基于只读取证结果标注 `[Verified: 相对路径#L起-L止]`；凡属推演预测或未实测设想，必须显式标注 `[Hypothesis]`。严禁伪造文件行号！',
+      '- **定向质询**：若发现某位同行席位存在逻辑漏洞、边界遗漏或未核实假设，可在发言末尾使用 `@席位ID`（例如 `@skeptic`、`@architect`、`@engineer`）向其提出 1~2 个具体可核验的尖锐问题。',
+    ];
 
   if (topic) {
     blocks.push('', `<current_debate_topic>\n${topic.trim()}\n</current_debate_topic>`);

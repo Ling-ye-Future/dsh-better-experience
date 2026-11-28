@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import { DebateEngine, MAX_MENTION_HOPS } from '../src/debate-engine.js';
+import { createHostRuntime } from '../src/host.js';
 import { DEBATE_TEMPLATES, resolveDebateRoster } from '../src/roles-presets.js';
 
 test('default debate roster and lineup templates prioritize code-project roles while retaining research presets', () => {
@@ -236,73 +237,78 @@ test('DebateEngine enforces blind Round 1 isolation, 2-hop @mention circuit brea
   }
 });
 
-test('Scheduled Patrol reuses DebateEngine lifecycle for fast PROGRESSING scan, ANOMALY auto-wake, and DONE auto-stop', async () => {
+test('Scheduled Patrol runs streamlined single-agent check (2 LLM calls/tick), autonomously messages main session without contract bloat, and auto-stops on DONE', async () => {
   const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-patrol-global-'));
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'dad-patrol-ws-'));
   await writeFile(path.join(cwd, 'run.log'), 'step=10 loss=0.45\n', 'utf8');
 
   let currentRoundScenario = 'PROGRESSING';
-  let freeTurnCalls = 0;
-  const anomalyWakes = [];
+  let mainTurnBusy = false;
+  let llmCalls = 0;
+  const steeredMessages = [];
+  const injectedMessages = [];
+
+  const mockMainAgent = {
+    steer(msg) { steeredMessages.push(msg); },
+    inject(msg) { injectedMessages.push(msg); },
+  };
 
   const mockCtx = {
     sessions: {
       get: () => ({
         header: { id: 'sess-patrol', cwd },
-        snapshotEvents: () => [
-          { type: 'turn/start', data: { turn: 1 } },
-          { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
-        ],
+        snapshotEvents: () => (
+          mainTurnBusy
+            ? [{ type: 'turn/start', data: { turn: 2 } }]
+            : [
+              { type: 'turn/start', data: { turn: 1 } },
+              { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
+            ]
+        ),
       }),
+    },
+    agents: {
+      get: () => mockMainAgent,
     },
     agentDefaultModel: {
       currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
     },
     llm: {
       async *stream({ system }) {
+        llmCalls += 1;
         if (system.includes('只读取证规划器')) {
           yield { delta: '{"queries": [{"kind": "file_stat", "path": "run.log"}]}' };
           return;
         }
-        if (system.includes('物理盲审隔离锁')) {
-          yield { delta: `巡检汇报(${currentRoundScenario}) [Verified: run.log]` };
-          return;
+        if (system.includes('反和稀泥终局收敛') || system.includes('你是群组交锋调度器')) {
+          throw new Error('Patrol MUST NOT invoke heavy moderator routing or synthesis LLM!');
         }
-        if (system.includes('你是群组交锋调度器')) {
-          // Adaptive token saving: converge in 0 extra steps when PROGRESSING or DONE, speak 1 step when ANOMALY!
-          if (currentRoundScenario === 'ANOMALY' && freeTurnCalls === 0) {
-            yield { delta: '{"action": "speak", "speakTo": "agent1", "focusQuestion": "核对卡住根因"}' };
-          } else {
-            yield { delta: '{"action": "converge", "reason": "巡检结论已明确"}' };
-          }
-          return;
-        }
-        if (system.includes('反和稀泥终局收敛')) {
+        if (currentRoundScenario === 'PROGRESSING') {
           yield {
-            delta: JSON.stringify({
-              patrolVerdict: currentRoundScenario,
-              recommendedDirection: `当前巡检状态：${currentRoundScenario}`,
-              evidenceSummary: ['run.log 存在'],
-              preservedDissent: [],
-              falsificationCriteria: '报错即停',
-            }),
+            delta: '核查正常：训练日志持续刷新中 [Verified: run.log]。\n```json\n{"verdict":"PROGRESSING","notifyMain":false,"messageToMain":""}\n```',
           };
-          return;
+        } else if (currentRoundScenario === 'ANOMALY') {
+          yield {
+            delta: '核查异常：主对话提前停止，最终产物尚未生成 [Verified: run.log]。\n```json\n{"verdict":"ANOMALY","notifyMain":true,"messageToMain":"训练脚本已停但未输出最终模型权重，请检查 run.log 并继续完成导出。"}\n```',
+          };
+        } else if (currentRoundScenario === 'FOLLOWUP') {
+          yield {
+            delta: '已按要求核实日志并同步提醒主对话检查权重保存逻辑 [Verified: run.log]。\n```json\n{"verdict":"PROGRESSING","notifyMain":true,"messageToMain":"请顺便确认最佳 checkpoint 是否已保存。"}\n```',
+          };
+        } else {
+          yield {
+            delta: '核查达标：最终产物与测试均已完成 [Verified: run.log]。\n```json\n{"verdict":"DONE","notifyMain":false,"messageToMain":""}\n```',
+          };
         }
-        freeTurnCalls += 1;
-        yield { delta: '已核对：主对话提前停下未生成最终产物。' };
       },
     },
   };
 
-  const engine = new DebateEngine({
-    ctx: mockCtx,
-    globalDir,
-    onPatrolAnomaly: (rec) => { anomalyWakes.push(rec.id); },
-  });
+  const runtime = createHostRuntime(mockCtx, { globalDir });
+  const { debateEngine: engine, supervisorEngine } = runtime;
 
   try {
-    // Round 1: PROGRESSING -> 0 free-debate steps, timer stays armed
+    // Round 1: PROGRESSING -> single patrol agent, exactly 2 LLM calls (planner + speech), clean bubble text, 0 main session disturbance
     const started = await engine.startDebate({
       sessionId: 'sess-patrol',
       cwd,
@@ -311,40 +317,65 @@ test('Scheduled Patrol reuses DebateEngine lifecycle for fast PROGRESSING scan, 
         enabled: true,
         intervalMinutes: 10,
         maxRuns: 5,
-        autoWakeOnAnomaly: true,
       },
     });
     const r1 = await started.completion;
+    assert.equal(r1.participants.length, 1);
+    assert.equal(llmCalls, 2);
     assert.equal(r1.patrol.runCount, 1);
     assert.equal(r1.patrol.lastVerdict, 'PROGRESSING');
     assert.equal(r1.patrol.enabled, true);
-    assert.equal(freeTurnCalls, 0);
+    assert.equal(r1.synthesis, null);
+    assert.equal(steeredMessages.length, 0);
     assert.equal(engine.patrolTimers.has(started.debateId), true);
 
-    // Round 2 (manual/timer tick): ANOMALY -> triggers 1 adaptive cross-check step + calls onPatrolAnomaly!
+    const r1AgentMsgs = r1.messages.filter(m => m.roleId !== 'system');
+    assert.equal(r1AgentMsgs.length, 1);
+    assert.doesNotMatch(r1AgentMsgs[0].text, /notifyMain|```json/);
+    assert.match(r1AgentMsgs[0].text, /Verified: run\.log/);
+
+    // Round 2 (timer/manual tick while main session is IDLE): ANOMALY + notifyMain=true -> wakes main session directly WITHOUT turning on SupervisorEngine!
     currentRoundScenario = 'ANOMALY';
+    llmCalls = 0;
     const tick2 = await engine.continueDebate({
       cwd,
       sessionId: 'sess-patrol',
       debateId: started.debateId,
-      extraTurns: 2,
+      extraTurns: 1,
       isPatrolTick: true,
     });
     const r2 = await tick2.completion;
+    assert.equal(llmCalls, 2);
     assert.equal(r2.patrol.runCount, 2);
     assert.equal(r2.patrol.lastVerdict, 'ANOMALY');
-    assert.equal(freeTurnCalls, 1);
-    assert.deepEqual(anomalyWakes, [started.debateId]);
-    assert.ok(r2.messages.some(m => m.patrolRound === 1));
-    assert.ok(r2.messages.some(m => m.patrolRound === 2));
+    assert.equal(steeredMessages.length, 1);
+    assert.match(steeredMessages[0].content[0].text, /训练脚本已停但未输出最终模型权重/);
+    assert.doesNotMatch(steeredMessages[0].content[0].text, /<debate_execution_handoff/);
+    assert.equal(supervisorEngine.isSessionSupervised('sess-patrol'), false);
 
-    // Round 3: DONE -> automatically disables timer!
+    // User follow-up while main session is BUSY -> 1 direct reply + quiet `inject` delivery without waking/interrupting!
+    currentRoundScenario = 'FOLLOWUP';
+    mainTurnBusy = true;
+    llmCalls = 0;
+    const follow = await engine.sendUserMessage({
+      cwd,
+      sessionId: 'sess-patrol',
+      debateId: started.debateId,
+      text: '帮我再提醒主对话确认一下最佳 checkpoint 保存没',
+    });
+    await follow.completion;
+    assert.equal(llmCalls, 2);
+    assert.equal(injectedMessages.length, 1);
+    assert.match(injectedMessages[0].content[0].text, /确认最佳 checkpoint/);
+
+    // Round 3: DONE -> automatically disables timer and writes clean chronological Markdown!
     currentRoundScenario = 'DONE';
+    mainTurnBusy = false;
     const tick3 = await engine.continueDebate({
       cwd,
       sessionId: 'sess-patrol',
       debateId: started.debateId,
-      extraTurns: 2,
+      extraTurns: 1,
       isPatrolTick: true,
     });
     const r3 = await tick3.completion;
@@ -352,6 +383,11 @@ test('Scheduled Patrol reuses DebateEngine lifecycle for fast PROGRESSING scan, 
     assert.equal(r3.patrol.lastVerdict, 'DONE');
     assert.equal(r3.patrol.enabled, false);
     assert.equal(engine.patrolTimers.has(started.debateId), false);
+
+    const patrolMd = await readFile(path.join(cwd, '.agents/debate/debates', `${started.debateId}.md`), 'utf8');
+    assert.match(patrolMd, /# 定时巡检记录/);
+    assert.match(patrolMd, /## 巡检时间线/);
+    assert.doesNotMatch(patrolMd, /首轮物理盲审|反和稀泥终局收敛|少数派异议/);
   } finally {
     engine.disposeAll();
     await rm(globalDir, { recursive: true, force: true });
