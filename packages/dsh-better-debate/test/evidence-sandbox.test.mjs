@@ -5,7 +5,9 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  buildWorkspaceBrief,
   executeEvidenceBatch,
+  executeEvidenceQuery,
   resolveSafeWorkspacePath,
   verifyEvidenceCitations,
 } from '../src/evidence.js';
@@ -66,6 +68,32 @@ test('Read-only evidence sandbox blocks path traversal and sensitive files, and 
     assert.equal(checked.unverifiedClaims[0].path, 'models/nonexistent_trick.py');
     assert.match(checked.sanitizedText, /\[Verified: models\/attention\.py#L3-L5\]/);
     assert.match(checked.sanitizedText, /\[Unverified-Claim: models\/nonexistent_trick\.py#L99\]/);
+
+    // Allowlist patrol queries: file_stat, process_list, gpu_status, and unsupported command rejection
+    const statExisting = await executeEvidenceQuery(cwd, { kind: 'file_stat', path: 'logs/train.log' });
+    assert.equal(statExisting.ok, true);
+    assert.equal(statExisting.exists, true);
+    assert.match(statExisting.content, /exists: true/);
+
+    const statMissing = await executeEvidenceQuery(cwd, { kind: 'file_stat', path: 'outputs/final.ckpt' });
+    assert.equal(statMissing.ok, true);
+    assert.equal(statMissing.exists, false);
+
+    const procList = await executeEvidenceQuery(cwd, { kind: 'process_list', filter: 'node' });
+    assert.equal(procList.ok, true);
+    assert.match(procList.content.toLowerCase(), /node/);
+
+    const rejectedShell = await executeEvidenceQuery(cwd, { kind: 'exec', cmd: 'rm -rf /' });
+    assert.equal(rejectedShell.ok, false);
+    assert.match(rejectedShell.error, /unsupported-evidence-kind/);
+
+    const brief = await buildWorkspaceBrief(cwd, [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'tool/call', data: { name: 'edit_file', args: { path: 'models/attention.py' } } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
+    ]);
+    assert.match(brief, /主对话状态: 空闲/);
+    assert.match(brief, /edit_file\(models\/attention\.py\)/);
   } finally {
     await rm(rootParent, { recursive: true, force: true });
   }

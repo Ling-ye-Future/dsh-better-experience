@@ -3,6 +3,7 @@ import {
   buildHandoffExecutionPrompt,
   DebateEngine,
 } from './debate-engine.js';
+import { summarizeMainSessionEvents } from './evidence.js';
 import {
   buildSessionDeliveryMessage,
   listAvailableCatalog,
@@ -150,6 +151,7 @@ function summarizeDebateList(records = []) {
     phase: d.phase,
     turnCount: d.turnCount ?? 0,
     maxTurns: d.maxTurns ?? 6,
+    patrolEnabled: Boolean(d.patrol?.enabled),
     membersCount: (Array.isArray(d.participants) ? d.participants.length : 0) + 1,
     messageCount: Array.isArray(d.messages) ? d.messages.filter(m => m.roleId !== 'system').length : 0,
     updatedAt: d.updatedAt,
@@ -236,10 +238,26 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
     return null;
   };
 
+  const isSessionTurnBusy = (sessionId) => {
+    if (!sessionId) return false;
+    const events = readServiceSafe(ctx, 'sessions')?.get?.(sessionId)?.snapshotEvents?.() ?? [];
+    return summarizeMainSessionEvents(events).isTurnActive;
+  };
+
+  let handoffDebateToSession;
+
   const debateEngine = new DebateEngine({
     ctx,
     globalDir,
     onEvent: (sessionId, payload) => sseHub.publish(sessionId, payload),
+    onPatrolAnomaly: async (record) => {
+      if (!record?.sessionId || isSessionTurnBusy(record.sessionId)) return;
+      await handoffDebateToSession({
+        sessionId: record.sessionId,
+        cwd: record.cwd,
+        debateId: record.id,
+      });
+    },
   });
 
   const supervisorEngine = new SupervisorEngine({
@@ -250,7 +268,7 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
     onEvent: (sessionId, payload) => sseHub.publish(sessionId, payload),
   });
 
-  const handoffDebateToSession = async ({ sessionId, cwd, debateId = '', customContract }) => {
+  handoffDebateToSession = async ({ sessionId, cwd, debateId = '', customContract }) => {
     const resolvedCwd = cwd || (await resolveSessionCwd(sessionId));
     if (!resolvedCwd) throw new Error('无法解析当前会话的工作区目录（cwd）。');
 
@@ -324,6 +342,7 @@ export function apply(ctx, rawConfig) {
     if (typeof ctx.effect === 'function' && typeof offEvent === 'function') {
       ctx.effect(() => () => {
         offEvent();
+        debateEngine.disposeAll();
         sseHub.closeAll();
       }, 'dsh-agents-debate: session event listener');
     }
@@ -605,6 +624,8 @@ export function apply(ctx, rawConfig) {
               participantIds: body.participantIds,
               agentTasks: body.agentTasks,
               maxTurns: body.maxTurns,
+              patrol: body.patrol,
+              runImmediately: body.runImmediately,
               enableEvidence: body.enableEvidence !== false,
             });
             const recentDebates = cwd ? await listDebateRecords(cwd, 15) : [started.record];
@@ -638,6 +659,7 @@ export function apply(ctx, rawConfig) {
               sessionId,
               debateId: body.debateId || '',
               extraTurns: body.extraTurns,
+              isPatrolTick: Boolean(body.isPatrolTick),
             });
             const recentDebates = cwd ? await listDebateRecords(cwd, 15) : [];
             return sendJson(res, 200, {
@@ -665,6 +687,15 @@ export function apply(ctx, rawConfig) {
 
           if (action === 'debate-control') {
             const { debateId, op } = body;
+            if (op === 'patrol') {
+              const activeDebate = await debateEngine.updatePatrol({
+                cwd,
+                sessionId,
+                debateId,
+                patch: body.patrol || {},
+              });
+              return sendJson(res, 200, { ok: true, applied: true, activeDebate });
+            }
             let applied = false;
             if (op === 'pause') applied = debateEngine.pause(debateId);
             else if (op === 'resume') applied = debateEngine.resume(debateId);

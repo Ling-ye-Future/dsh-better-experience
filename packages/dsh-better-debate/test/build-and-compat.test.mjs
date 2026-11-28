@@ -196,6 +196,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     );
     assert.match(panelHtml, />群聊</);
     assert.match(panelHtml, /自由分工/);
+    assert.match(panelHtml, /定时巡检/);
     assert.match(panelHtml, /群管理/);
     assert.match(panelHtml, /自由交锋步数上限/);
     assert.doesNotMatch(panelHtml, /科研群聊与督导/);

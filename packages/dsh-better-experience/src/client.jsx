@@ -304,7 +304,7 @@ export function SuiteComposerHub(props) {
   const singleGrillOnly = grillOn && !planOn;
   const boostOn = capFlags.boost && effectiveProjectionActive(boostView);
   const superviseOn = capFlags.supervise && Boolean(superviseLive.active || projectedDebate?.active);
-  const debateRunning = capFlags.supervise && Boolean(debateLive?.running);
+  const debateRunning = capFlags.supervise && Boolean(debateLive?.running || debateLive?.patrolActive);
   const superviseVerdict = superviseOn
     ? (superviseLive.lastVerdict && superviseLive.lastVerdict !== 'IDLE' ? superviseLive.lastVerdict : 'PASS')
     : 'IDLE';

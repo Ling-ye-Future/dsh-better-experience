@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
-import { BUILTIN_ROLES, DEBATE_TEMPLATES } from './roles-presets.js';
+import { BUILTIN_ROLES, DEBATE_TEMPLATES, DEFAULT_PATROL_TASKS } from './roles-presets.js';
 import css from './styles.css';
 
 const PLUGIN_ID = '@local/dsh-better-debate';
@@ -71,11 +71,21 @@ function formatShortTime(iso) {
   return iso.slice(0, 16);
 }
 
-function createInitialTaskRows() {
-  return [
-    { id: 'task_1', task: '', showModel: false, route: '' },
-    { id: 'task_2', task: '', showModel: false, route: '' },
-  ];
+function createInitialTaskRows(seedTasks = ['', '']) {
+  return seedTasks.map((task, idx) => ({
+    id: `task_${idx + 1}`,
+    task,
+    showModel: false,
+    route: '',
+  }));
+}
+
+function formatCountdown(nextIso, nowMs) {
+  if (!nextIso) return '--:--';
+  const diffSec = Math.max(0, Math.ceil((Date.parse(nextIso) - nowMs) / 1000));
+  const mins = String(Math.floor(diffSec / 60)).padStart(2, '0');
+  const secs = String(diffSec % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
 }
 
 function ShieldChatIcon({ size = 16 }) {
@@ -179,7 +189,7 @@ export function SuperviseCapsuleControl(props) {
 
   const isOn = Boolean(liveState.active || projected?.active);
   const verdict = isOn ? (liveState.lastVerdict === 'IDLE' ? 'PASS' : liveState.lastVerdict) : 'IDLE';
-  const chatRunning = Boolean(debateLive?.running);
+  const chatRunning = Boolean(debateLive?.running || debateLive?.patrolActive);
 
   const titleKey = !isOn
     ? 'capsuleOff'
@@ -262,9 +272,14 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
   // Group Chat setup & management state (defaults to identity-free Task Split mode)
   const [setupOpen, setSetupOpen] = useState(false);
   const [setupMode, setSetupMode] = useState('tasks');
-  const [taskRows, setTaskRows] = useState(createInitialTaskRows);
+  const [taskRows, setTaskRows] = useState(() => createInitialTaskRows());
   const [sharedGoalInput, setSharedGoalInput] = useState('');
   const [setupMaxTurns, setSetupMaxTurns] = useState(6);
+  const [patrolIntervalMin, setPatrolIntervalMin] = useState(5);
+  const [patrolMaxRuns, setPatrolMaxRuns] = useState(12);
+  const [patrolRunNow, setPatrolRunNow] = useState(true);
+  const [patrolAutoWake, setPatrolAutoWake] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [templateId, setTemplateId] = useState(DEFAULT_TEMPLATE.id);
   const [selectedRoleIds, setSelectedRoleIds] = useState(DEFAULT_TEMPLATE.participantIds);
@@ -509,6 +524,45 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     return () => window.clearInterval(timer);
   }, [sessionId, isDebateRunning, activeDebate?.id, betterSidebar]);
 
+  // Countdown clock & auto-fold older patrol rounds (reusing foldedMsgIds)
+  useEffect(() => {
+    if (!activeDebate?.patrol?.enabled || !activeDebate?.patrol?.nextRunAt || typeof window === 'undefined') {
+      return undefined;
+    }
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeDebate?.patrol?.enabled, activeDebate?.patrol?.nextRunAt]);
+
+  const latestPatrolRound = useMemo(() => {
+    let maxR = activeDebate?.patrol?.runCount || 0;
+    for (const m of activeDebate?.messages || []) {
+      if (m.patrolRound > maxR) maxR = m.patrolRound;
+    }
+    return maxR;
+  }, [activeDebate?.patrol?.runCount, activeDebate?.messages]);
+
+  useEffect(() => {
+    if (latestPatrolRound <= 1) return;
+    setFoldedMsgIds((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const m of activeDebate?.messages || []) {
+        if (
+          m.roleId !== 'system'
+          && m.roleId !== 'user'
+          && m.patrolRound
+          && m.patrolRound < latestPatrolRound
+          && prev[m.id] === undefined
+        ) {
+          next[m.id] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeDebate?.id, latestPatrolRound, activeDebate?.messages]);
+
   // Smooth auto-scroll when near bottom of chat feed
   const streamingCount = Object.keys(streamingMap).length;
   const messageCount = activeDebate?.messages?.length || 0;
@@ -604,8 +658,26 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     setTaskRows(prev => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev));
   };
 
+  const handleSwitchSetupMode = (nextMode) => {
+    setSetupMode(nextMode);
+    if (nextMode === 'patrol') {
+      setTaskRows(prev => (
+        prev.every(r => !r.task.trim())
+          ? createInitialTaskRows(DEFAULT_PATROL_TASKS)
+          : prev
+      ));
+    } else if (nextMode === 'tasks') {
+      setTaskRows((prev) => {
+        const isUnchangedPatrolDefault = prev.length === DEFAULT_PATROL_TASKS.length
+          && prev.every((r, i) => r.task === DEFAULT_PATROL_TASKS[i] && !r.route);
+        return isUnchangedPatrolDefault ? createInitialTaskRows() : prev;
+      });
+    }
+  };
+
   const validTaskRows = taskRows.filter(r => r.task.trim().length > 0);
-  const canStartSetup = setupMode === 'tasks'
+  const isTaskBasedSetup = setupMode === 'tasks' || setupMode === 'patrol';
+  const canStartSetup = isTaskBasedSetup
     ? validTaskRows.length > 0
     : topicInput.trim().length > 0;
 
@@ -616,19 +688,32 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     setStreamingMap({});
     setActivityMap({});
     try {
-      const payload = setupMode === 'tasks'
+      const patrolBlock = setupMode === 'patrol'
+        ? {
+          patrol: {
+            enabled: true,
+            intervalMinutes: patrolIntervalMin,
+            maxRuns: patrolMaxRuns,
+            autoWakeOnAnomaly: patrolAutoWake,
+          },
+          runImmediately: patrolRunNow,
+        }
+        : {};
+
+      const payload = isTaskBasedSetup
         ? {
           action: 'debate-start',
           sessionId,
           mode: 'tasks',
           topic: sharedGoalInput.trim(),
-          maxTurns: setupMaxTurns,
+          maxTurns: setupMode === 'patrol' ? 2 : setupMaxTurns,
           agentTasks: validTaskRows.map((row, idx) => ({
             name: t('agentLabel').replace('{num}', String(idx + 1)),
             avatar: `A${idx + 1}`,
             task: row.task.trim(),
-            routeOverride: decodeRouteValue(row.route),
+            route: decodeRouteValue(row.route),
           })),
+          ...patrolBlock,
         }
         : {
           action: 'debate-start',
@@ -646,8 +731,8 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
       setSetupOpen(false);
       setGroupDrawerOpen(false);
       setChatCollapsed(false);
-      if (setupMode === 'tasks') {
-        setTaskRows(createInitialTaskRows());
+      if (isTaskBasedSetup) {
+        setTaskRows(createInitialTaskRows(setupMode === 'patrol' ? DEFAULT_PATROL_TASKS : ['', '']));
         setSharedGoalInput('');
       } else {
         setTopicInput('');
@@ -659,7 +744,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
     }
   };
 
-  const handleContinueDebate = async (extra = continueSteps) => {
+  const handleContinueDebate = async (extra = continueSteps, isPatrolTick = false) => {
     if (!activeDebate?.id || busy) return;
     setBusy(true);
     setBanner(null);
@@ -669,10 +754,31 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
         sessionId,
         debateId: activeDebate.id,
         extraTurns: extra,
+        isPatrolTick,
       }, betterSidebar);
       if (data.activeDebate) setActiveDebate(data.activeDebate);
       if (data.recentDebates) setRecentDebates(data.recentDebates);
       setChatCollapsed(false);
+    } catch (err) {
+      setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePatchPatrol = async (patrolPatch) => {
+    if (!activeDebate?.id || busy) return;
+    setBusy(true);
+    setBanner(null);
+    try {
+      const data = await callDebateRpc({
+        action: 'debate-control',
+        sessionId,
+        debateId: activeDebate.id,
+        op: 'patrol',
+        patrol: patrolPatch,
+      }, betterSidebar);
+      if (data.activeDebate) setActiveDebate(data.activeDebate);
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -1213,11 +1319,81 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
 
             <div className="dad-space-between">
               <div className="dad-row" style={{ gap: 5 }}>
-                {isDebateRunning && <span className="dad-dot" data-verdict="PASS" />}
-                <span className="dad-meta">{phaseLabel}</span>
+                {(isDebateRunning || activeDebate.patrol?.enabled) && <span className="dad-dot" data-verdict="PASS" />}
+                <span className="dad-meta">
+                  {activeDebate.patrol?.enabled
+                    ? t('patrolActiveBadge')
+                      .replace('{next}', formatCountdown(activeDebate.patrol.nextRunAt, nowMs))
+                      .replace('{count}', String(activeDebate.patrol.runCount ?? 0))
+                      .replace('{max}', String(activeDebate.patrol.maxRuns ?? 12))
+                    : phaseLabel}
+                </span>
               </div>
 
               <div className="dad-row" style={{ gap: 5 }}>
+                {/* Scheduled Patrol Quick Controls (Reusing Header Button Group) */}
+                {activeDebate.patrol?.enabled ? (
+                  <>
+                    <button
+                      type="button"
+                      className="dad-btn dad-btn-xs"
+                      disabled={busy || isDebateRunning}
+                      onClick={() => { void handleContinueDebate(2, true); }}
+                    >
+                      {t('patrolNowBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      className="dad-btn dad-btn-xs"
+                      data-active={String(Boolean(activeDebate.patrol.autoWakeOnAnomaly))}
+                      disabled={busy}
+                      onClick={() => {
+                        void handlePatchPatrol({ autoWakeOnAnomaly: !activeDebate.patrol.autoWakeOnAnomaly });
+                      }}
+                    >
+                      {t('patrolAutoWakeShort')}
+                    </button>
+                    <button
+                      type="button"
+                      className="dad-btn dad-btn-xs"
+                      disabled={busy}
+                      onClick={() => { void handlePatchPatrol({ enabled: false }); }}
+                    >
+                      {t('patrolPauseBtn')}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {activeDebate.patrol && !isDebateRunning && (
+                      <button
+                        type="button"
+                        className="dad-btn dad-btn-xs"
+                        disabled={busy}
+                        onClick={() => { void handleContinueDebate(2, true); }}
+                      >
+                        {t('patrolNowBtn')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="dad-btn dad-btn-xs"
+                      disabled={busy}
+                      onClick={() => {
+                        void handlePatchPatrol({
+                          enabled: true,
+                          intervalMinutes: activeDebate.patrol?.intervalMinutes || patrolIntervalMin,
+                          maxRuns: activeDebate.patrol?.maxRuns || patrolMaxRuns,
+                        });
+                      }}
+                    >
+                      {t('patrolEnableBtn').replace(
+                        '{min}',
+                        String(activeDebate.patrol?.intervalMinutes || patrolIntervalMin),
+                      )}
+                    </button>
+                  </>
+                )}
+
                 {isDebateRunning && (
                   <>
                     {activeDebate.phase === 'paused' ? (
@@ -1553,7 +1729,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     type="button"
                     className="dad-seg-btn"
                     data-active={String(setupMode === 'tasks')}
-                    onClick={() => setSetupMode('tasks')}
+                    onClick={() => handleSwitchSetupMode('tasks')}
                   >
                     {t('modeTasks')}
                   </button>
@@ -1561,9 +1737,17 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     type="button"
                     className="dad-seg-btn"
                     data-active={String(setupMode === 'template')}
-                    onClick={() => setSetupMode('template')}
+                    onClick={() => handleSwitchSetupMode('template')}
                   >
                     {t('modeTemplate')}
+                  </button>
+                  <button
+                    type="button"
+                    className="dad-seg-btn"
+                    data-active={String(setupMode === 'patrol')}
+                    onClick={() => handleSwitchSetupMode('patrol')}
+                  >
+                    {t('modePatrol')}
                   </button>
                 </div>
 
@@ -1578,9 +1762,11 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 )}
               </div>
 
-              {setupMode === 'tasks' ? (
+              {isTaskBasedSetup ? (
                 <>
-                  <div className="dad-meta">{t('modeTasksHint')}</div>
+                  <div className="dad-meta">
+                    {setupMode === 'patrol' ? t('modePatrolHint') : t('modeTasksHint')}
+                  </div>
 
                   {taskRows.map((row, idx) => (
                     <div key={row.id} className="dad-task-row">
@@ -1652,10 +1838,86 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                   <input
                     type="text"
                     className="dad-input"
-                    placeholder={t('sharedGoalPlaceholder')}
+                    placeholder={setupMode === 'patrol' ? t('patrolGoalPlaceholder') : t('sharedGoalPlaceholder')}
                     value={sharedGoalInput}
                     onChange={e => setSharedGoalInput(e.target.value)}
                   />
+
+                  {setupMode === 'patrol' && (
+                    <div className="dad-subbox">
+                      <div className="dad-space-between">
+                        <span className="dad-meta">{t('patrolIntervalLabel')}</span>
+                        <div className="dad-row" style={{ gap: 4 }}>
+                          {[3, 5, 15, 30].map(preset => (
+                            <button
+                              key={preset}
+                              type="button"
+                              className="dad-role-chip"
+                              data-selected={String(patrolIntervalMin === preset)}
+                              onClick={() => setPatrolIntervalMin(preset)}
+                            >
+                              {preset}{t('minutesUnit')}
+                            </button>
+                          ))}
+                          <div className="dad-stepper-group">
+                            <button
+                              type="button"
+                              className="dad-step-op"
+                              onClick={() => setPatrolIntervalMin(m => Math.max(1, m - 1))}
+                            >
+                              −
+                            </button>
+                            <span className="dad-step-val">{patrolIntervalMin}{t('minutesUnit')}</span>
+                            <button
+                              type="button"
+                              className="dad-step-op"
+                              onClick={() => setPatrolIntervalMin(m => Math.min(180, m + 1))}
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="dad-space-between">
+                        <span className="dad-meta">{t('patrolMaxRunsLabel')}</span>
+                        <div className="dad-stepper-group">
+                          <button
+                            type="button"
+                            className="dad-step-op"
+                            onClick={() => setPatrolMaxRuns(n => Math.max(1, n - 1))}
+                          >
+                            −
+                          </button>
+                          <span className="dad-step-val">{patrolMaxRuns}{t('runsUnit')}</span>
+                          <button
+                            type="button"
+                            className="dad-step-op"
+                            onClick={() => setPatrolMaxRuns(n => Math.min(50, n + 1))}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+
+                      <label className="dad-row dad-meta">
+                        <input
+                          type="checkbox"
+                          checked={patrolRunNow}
+                          onChange={e => setPatrolRunNow(e.target.checked)}
+                        />
+                        <span>{t('patrolRunNowLabel')}</span>
+                      </label>
+                      <label className="dad-row dad-meta">
+                        <input
+                          type="checkbox"
+                          checked={patrolAutoWake}
+                          onChange={e => setPatrolAutoWake(e.target.checked)}
+                        />
+                        <span>{t('patrolAutoWakeLabel')}</span>
+                      </label>
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
@@ -1711,31 +1973,32 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 </>
               )}
 
-              {/* Turn-Step Limit Configuration */}
-              <div className="dad-space-between">
-                <span className="dad-meta">{t('maxTurnsLabel')}</span>
-                <div className="dad-stepper-group">
-                  <button
-                    type="button"
-                    className="dad-step-op"
-                    onClick={() => setSetupMaxTurns(n => Math.max(2, n - 1))}
-                    aria-label="decrease max turns"
-                  >
-                    −
-                  </button>
-                  <span className="dad-step-val">
-                    {setupMaxTurns} {t('stepsUnit')}
-                  </span>
-                  <button
-                    type="button"
-                    className="dad-step-op"
-                    onClick={() => setSetupMaxTurns(n => Math.min(30, n + 1))}
-                    aria-label="increase max turns"
-                  >
-                    +
-                  </button>
+              {setupMode !== 'patrol' && (
+                <div className="dad-space-between">
+                  <span className="dad-meta">{t('maxTurnsLabel')}</span>
+                  <div className="dad-stepper-group">
+                    <button
+                      type="button"
+                      className="dad-step-op"
+                      onClick={() => setSetupMaxTurns(n => Math.max(2, n - 1))}
+                      aria-label="decrease max turns"
+                    >
+                      −
+                    </button>
+                    <span className="dad-step-val">
+                      {setupMaxTurns} {t('stepsUnit')}
+                    </span>
+                    <button
+                      type="button"
+                      className="dad-step-op"
+                      onClick={() => setSetupMaxTurns(n => Math.min(30, n + 1))}
+                      aria-label="increase max turns"
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <button
                 type="button"
@@ -1743,8 +2006,10 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                 disabled={busy || !canStartSetup}
                 onClick={() => { void handleStartDebate(); }}
               >
-                {(setupMode === 'tasks' ? t('startGroupBtn') : t('startDebateBtn'))
-                  .replace('{turns}', String(setupMaxTurns))}
+                {setupMode === 'patrol'
+                  ? t('startPatrolBtn').replace('{min}', String(patrolIntervalMin))
+                  : (setupMode === 'tasks' ? t('startGroupBtn') : t('startDebateBtn'))
+                    .replace('{turns}', String(setupMaxTurns))}
               </button>
             </div>
           )}

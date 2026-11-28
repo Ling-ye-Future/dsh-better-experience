@@ -235,3 +235,126 @@ test('DebateEngine enforces blind Round 1 isolation, 2-hop @mention circuit brea
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test('Scheduled Patrol reuses DebateEngine lifecycle for fast PROGRESSING scan, ANOMALY auto-wake, and DONE auto-stop', async () => {
+  const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-patrol-global-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'dad-patrol-ws-'));
+  await writeFile(path.join(cwd, 'run.log'), 'step=10 loss=0.45\n', 'utf8');
+
+  let currentRoundScenario = 'PROGRESSING';
+  let freeTurnCalls = 0;
+  const anomalyWakes = [];
+
+  const mockCtx = {
+    sessions: {
+      get: () => ({
+        header: { id: 'sess-patrol', cwd },
+        snapshotEvents: () => [
+          { type: 'turn/start', data: { turn: 1 } },
+          { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
+        ],
+      }),
+    },
+    agentDefaultModel: {
+      currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+    },
+    llm: {
+      async *stream({ system }) {
+        if (system.includes('只读取证规划器')) {
+          yield { delta: '{"queries": [{"kind": "file_stat", "path": "run.log"}]}' };
+          return;
+        }
+        if (system.includes('物理盲审隔离锁')) {
+          yield { delta: `巡检汇报(${currentRoundScenario}) [Verified: run.log]` };
+          return;
+        }
+        if (system.includes('你是群组交锋调度器')) {
+          // Adaptive token saving: converge in 0 extra steps when PROGRESSING or DONE, speak 1 step when ANOMALY!
+          if (currentRoundScenario === 'ANOMALY' && freeTurnCalls === 0) {
+            yield { delta: '{"action": "speak", "speakTo": "agent1", "focusQuestion": "核对卡住根因"}' };
+          } else {
+            yield { delta: '{"action": "converge", "reason": "巡检结论已明确"}' };
+          }
+          return;
+        }
+        if (system.includes('反和稀泥终局收敛')) {
+          yield {
+            delta: JSON.stringify({
+              patrolVerdict: currentRoundScenario,
+              recommendedDirection: `当前巡检状态：${currentRoundScenario}`,
+              evidenceSummary: ['run.log 存在'],
+              preservedDissent: [],
+              falsificationCriteria: '报错即停',
+            }),
+          };
+          return;
+        }
+        freeTurnCalls += 1;
+        yield { delta: '已核对：主对话提前停下未生成最终产物。' };
+      },
+    },
+  };
+
+  const engine = new DebateEngine({
+    ctx: mockCtx,
+    globalDir,
+    onPatrolAnomaly: (rec) => { anomalyWakes.push(rec.id); },
+  });
+
+  try {
+    // Round 1: PROGRESSING -> 0 free-debate steps, timer stays armed
+    const started = await engine.startDebate({
+      sessionId: 'sess-patrol',
+      cwd,
+      topic: '监控长任务产物生成',
+      patrol: {
+        enabled: true,
+        intervalMinutes: 10,
+        maxRuns: 5,
+        autoWakeOnAnomaly: true,
+      },
+    });
+    const r1 = await started.completion;
+    assert.equal(r1.patrol.runCount, 1);
+    assert.equal(r1.patrol.lastVerdict, 'PROGRESSING');
+    assert.equal(r1.patrol.enabled, true);
+    assert.equal(freeTurnCalls, 0);
+    assert.equal(engine.patrolTimers.has(started.debateId), true);
+
+    // Round 2 (manual/timer tick): ANOMALY -> triggers 1 adaptive cross-check step + calls onPatrolAnomaly!
+    currentRoundScenario = 'ANOMALY';
+    const tick2 = await engine.continueDebate({
+      cwd,
+      sessionId: 'sess-patrol',
+      debateId: started.debateId,
+      extraTurns: 2,
+      isPatrolTick: true,
+    });
+    const r2 = await tick2.completion;
+    assert.equal(r2.patrol.runCount, 2);
+    assert.equal(r2.patrol.lastVerdict, 'ANOMALY');
+    assert.equal(freeTurnCalls, 1);
+    assert.deepEqual(anomalyWakes, [started.debateId]);
+    assert.ok(r2.messages.some(m => m.patrolRound === 1));
+    assert.ok(r2.messages.some(m => m.patrolRound === 2));
+
+    // Round 3: DONE -> automatically disables timer!
+    currentRoundScenario = 'DONE';
+    const tick3 = await engine.continueDebate({
+      cwd,
+      sessionId: 'sess-patrol',
+      debateId: started.debateId,
+      extraTurns: 2,
+      isPatrolTick: true,
+    });
+    const r3 = await tick3.completion;
+    assert.equal(r3.patrol.runCount, 3);
+    assert.equal(r3.patrol.lastVerdict, 'DONE');
+    assert.equal(r3.patrol.enabled, false);
+    assert.equal(engine.patrolTimers.has(started.debateId), false);
+  } finally {
+    engine.disposeAll();
+    await rm(globalDir, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

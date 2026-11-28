@@ -262,6 +262,11 @@ export const RESEARCH_GUARDRAILS = [
 
 export const SUPERVISION_GUARDRAILS = RESEARCH_GUARDRAILS;
 
+export const DEFAULT_PATROL_TASKS = [
+  '核查主对话最新执行进展、Git 代码改动与验收条件完成度',
+  '核查目标产物文件状态、最新运行日志尾部与存活进程情况',
+];
+
 export function sanitizeCustomRoleId(rawName = '') {
   const base = String(rawName)
     .toLowerCase()

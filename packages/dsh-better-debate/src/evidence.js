@@ -339,6 +339,169 @@ export async function inspectGitDiff(cwd, { targetPaths = [] } = {}) {
   }
 }
 
+export async function inspectFileStat(cwd, { path: relPath = '.' } = {}) {
+  const resolved = await resolveSafeWorkspacePath(cwd, relPath);
+  if (!resolved.ok) return { ok: false, kind: 'file_stat', error: resolved.error, path: toPosixRelPath(relPath) };
+
+  try {
+    const info = await stat(resolved.absPath);
+    const ageSeconds = Math.max(0, Math.round((Date.now() - info.mtimeMs) / 1000));
+    const kindLabel = info.isDirectory() ? 'directory' : 'file';
+    return {
+      ok: true,
+      kind: 'file_stat',
+      path: resolved.relPosix,
+      exists: true,
+      summary: `stat ${resolved.relPosix} (${kindLabel}, ${info.size}B, ${ageSeconds}s ago)`,
+      content: [
+        `exists: true`,
+        `type: ${kindLabel}`,
+        `sizeBytes: ${info.size}`,
+        `mtimeIso: ${new Date(info.mtimeMs).toISOString()}`,
+        `ageSeconds: ${ageSeconds}`,
+      ].join('\n'),
+    };
+  } catch {
+    return {
+      ok: true,
+      kind: 'file_stat',
+      path: resolved.relPosix,
+      exists: false,
+      summary: `stat ${resolved.relPosix} (missing)`,
+      content: `exists: false\npath: ${resolved.relPosix}`,
+    };
+  }
+}
+
+export async function inspectGitLog(cwd, { limit = 8 } = {}) {
+  if (!cwd) return { ok: false, kind: 'git_log', error: 'missing-cwd' };
+  const n = Math.max(1, Math.min(20, Number(limit) || 8));
+  try {
+    const { stdout } = await execFileAsync('git', ['log', '-n', String(n), '--oneline', '--decorate'], {
+      cwd,
+      windowsHide: true,
+      timeout: 5000,
+    });
+    return {
+      ok: true,
+      kind: 'git_log',
+      summary: `git log (last ${n} commits)`,
+      content: stdout.trim().slice(0, MAX_SNIPPET_CHARS) || '(no commits)',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      kind: 'git_log',
+      error: err instanceof Error ? err.message : 'git-log-unavailable',
+    };
+  }
+}
+
+const DEFAULT_PROCESS_RE = /(?:python|node|java|cargo|go|rustc|pytest|torch|bash|pwsh|powershell|dotnet|gcc|clang|make|cmake)/i;
+
+export async function inspectProcessList({ filter = '' } = {}) {
+  const needle = String(filter ?? '').trim().toLowerCase();
+  const isWin = process.platform === 'win32';
+  try {
+    const { stdout } = isWin
+      ? await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024 })
+      : await execFileAsync('ps', ['-eo', 'pid,etime,comm'], { timeout: 5000, maxBuffer: 1024 * 1024 });
+
+    const matched = stdout
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(Boolean)
+      .filter(line => (needle ? line.toLowerCase().includes(needle) : DEFAULT_PROCESS_RE.test(line)))
+      .slice(0, 35);
+
+    return {
+      ok: true,
+      kind: 'process_list',
+      summary: `process_list (${matched.length} matching processes)`,
+      content: matched.join('\n') || '(no matching active task processes)',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      kind: 'process_list',
+      error: err instanceof Error ? err.message : 'process-list-unavailable',
+    };
+  }
+}
+
+export async function inspectGpuStatus() {
+  try {
+    const { stdout } = await execFileAsync(
+      'nvidia-smi',
+      ['--query-gpu=index,name,utilization.gpu,memory.used,memory.total', '--format=csv,noheader'],
+      { windowsHide: true, timeout: 5000 },
+    );
+    return {
+      ok: true,
+      kind: 'gpu_status',
+      summary: 'gpu_status (nvidia-smi)',
+      content: stdout.trim().slice(0, MAX_SNIPPET_CHARS) || '(no gpu rows)',
+    };
+  } catch {
+    return {
+      ok: true,
+      kind: 'gpu_status',
+      summary: 'gpu_status (unavailable)',
+      content: '(nvidia-smi not available on this host)',
+    };
+  }
+}
+
+export function summarizeMainSessionEvents(events = []) {
+  if (!Array.isArray(events) || events.length === 0) {
+    return { isTurnActive: false, turnCount: 0, summaryText: '' };
+  }
+  let lastStartIdx = -1;
+  let lastEndIdx = -1;
+  let turnCount = 0;
+  let lastEndReason = 'idle';
+  const recentTools = [];
+  const recentTexts = [];
+
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i];
+    if (!ev || typeof ev.type !== 'string') continue;
+    if (ev.type === 'turn/start') {
+      lastStartIdx = i;
+      turnCount += 1;
+    } else if (ev.type === 'turn/end') {
+      lastEndIdx = i;
+      lastEndReason = ev.data?.reason?.kind || 'normal';
+    } else if (ev.type === 'tool/call') {
+      const name = ev.data?.name || ev.data?.toolName || 'tool';
+      const target = ev.data?.args?.path || ev.data?.args?.file || ev.data?.args?.FilePath || '';
+      recentTools.push(target ? `${name}(${toPosixRelPath(target)})` : String(name));
+    } else if (ev.type === 'message/append' || ev.type === 'response/message') {
+      const msg = ev.data?.message ?? ev.data;
+      if (msg?.role === 'assistant' && Array.isArray(msg.content)) {
+        const txt = msg.content.map(c => (typeof c?.text === 'string' ? c.text : '')).join(' ').replace(/\s+/g, ' ').trim();
+        if (txt) recentTexts.push(txt.slice(0, 180));
+      }
+    }
+  }
+
+  const isTurnActive = lastStartIdx > lastEndIdx;
+  const lines = [
+    `主对话状态: ${isTurnActive ? '正在执行回合中' : `空闲（最近回合结束原因: ${lastEndReason}）`} · 累计 ${turnCount} 轮`,
+  ];
+  if (recentTools.length > 0) {
+    lines.push(`主对话最近工具调用: ${recentTools.slice(-5).join(', ')}`);
+  }
+  if (recentTexts.length > 0) {
+    lines.push(`主对话最近回复摘要: ${recentTexts.slice(-2).join(' | ')}`);
+  }
+  return {
+    isTurnActive,
+    turnCount,
+    summaryText: lines.join('\n'),
+  };
+}
+
 export async function executeEvidenceQuery(cwd, spec = {}) {
   if (!spec || typeof spec !== 'object') return { ok: false, error: 'invalid-query-spec' };
   const kind = String(spec.kind || '').toLowerCase();
@@ -355,6 +518,18 @@ export async function executeEvidenceQuery(cwd, spec = {}) {
     case 'git_diff':
     case 'diff':
       return inspectGitDiff(cwd, spec);
+    case 'git_log':
+    case 'log':
+      return inspectGitLog(cwd, spec);
+    case 'file_stat':
+    case 'stat':
+      return inspectFileStat(cwd, spec);
+    case 'process_list':
+    case 'ps':
+      return inspectProcessList(spec);
+    case 'gpu_status':
+    case 'gpu':
+      return inspectGpuStatus();
     default:
       return { ok: false, kind, error: `unsupported-evidence-kind:${kind}` };
   }
@@ -376,13 +551,17 @@ export async function executeEvidenceBatch(cwd, queries = [], maxQueries = 3) {
   };
 }
 
-export async function buildWorkspaceBrief(cwd) {
-  if (!cwd) return '';
+export async function buildWorkspaceBrief(cwd, sessionEvents = []) {
+  const sessionSummary = summarizeMainSessionEvents(sessionEvents);
+  if (!cwd) return sessionSummary.summaryText;
   const [listing, gitState] = await Promise.all([
     listWorkspaceFiles(cwd, { dir: '.', maxEntries: 45 }),
     inspectGitDiff(cwd),
   ]);
   const parts = [];
+  if (sessionSummary.summaryText) {
+    parts.push(sessionSummary.summaryText);
+  }
   if (listing.ok && listing.files.length > 0) {
     parts.push(`工作区文件概览 (${listing.files.length} 项):\n${listing.files.join(', ')}`);
   }

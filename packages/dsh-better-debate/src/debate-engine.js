@@ -4,11 +4,13 @@ import {
   verifyEvidenceCitations,
 } from './evidence.js';
 import {
+  readServiceSafe,
   resolveRoleModelRoute,
   streamRoleLlm,
 } from './model-router.js';
 import {
   buildTopicFocusedSystemPrompt,
+  DEFAULT_PATROL_TASKS,
   resolveDebateRoster,
 } from './roles-presets.js';
 import {
@@ -95,15 +97,92 @@ export function extractRoleMentions(text = '', validRoles = [], speakerRoleId = 
   return found;
 }
 
+function normalizePatrolConfig(raw, prev = null) {
+  if (!raw && !prev) return null;
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const base = prev && typeof prev === 'object' ? prev : {};
+  const intervalMs = Number(src.intervalMs ?? base.intervalMs) || 0;
+  return {
+    enabled: Boolean(src.enabled ?? base.enabled ?? true),
+    intervalMinutes: Math.max(1, Math.min(180, Number(src.intervalMinutes ?? base.intervalMinutes) || 5)),
+    ...(intervalMs >= 50 ? { intervalMs } : {}),
+    maxRuns: Math.max(1, Math.min(50, Number(src.maxRuns ?? base.maxRuns) || 12)),
+    runCount: Math.max(0, Number(src.runCount ?? base.runCount ?? 0)),
+    autoWakeOnAnomaly: Boolean(src.autoWakeOnAnomaly ?? base.autoWakeOnAnomaly ?? false),
+    lastVerdict: src.lastVerdict ?? base.lastVerdict ?? null,
+    nextRunAt: src.nextRunAt !== undefined ? src.nextRunAt : (base.nextRunAt ?? null),
+  };
+}
+
 export class DebateEngine {
-  constructor({ ctx, globalDir, onEvent } = {}) {
+  constructor({ ctx, globalDir, onEvent, onPatrolAnomaly } = {}) {
     this.ctx = ctx;
     this.globalDir = globalDir;
     this.onEvent = typeof onEvent === 'function' ? onEvent : () => {};
+    this.onPatrolAnomaly = typeof onPatrolAnomaly === 'function' ? onPatrolAnomaly : null;
     /** debateId -> runtime controller */
     this.activeRuns = new Map();
+    /** debateId -> Timeout */
+    this.patrolTimers = new Map();
+    /** debateId -> latest record reference for active timers */
+    this.patrolRecords = new Map();
     /** sessionId -> latest active debateId */
     this.latestDebateBySession = new Map();
+  }
+
+  disposeAll() {
+    for (const timer of this.patrolTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.patrolTimers.clear();
+    this.patrolRecords.clear();
+    for (const run of this.activeRuns.values()) {
+      run.abortController.abort();
+    }
+    this.activeRuns.clear();
+  }
+
+  #readSessionEvents(sessionId) {
+    if (!sessionId) return [];
+    const session = readServiceSafe(this.ctx, 'sessions')?.get?.(sessionId);
+    return typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : [];
+  }
+
+  #clearPatrolTimer(debateId) {
+    const existing = this.patrolTimers.get(debateId);
+    if (existing) {
+      clearTimeout(existing);
+      this.patrolTimers.delete(debateId);
+    }
+    this.patrolRecords.delete(debateId);
+  }
+
+  #syncPatrolTimer(record) {
+    if (!record?.id) return;
+    this.#clearPatrolTimer(record.id);
+    const p = record.patrol;
+    if (!p?.enabled || p.lastVerdict === 'DONE' || p.runCount >= p.maxRuns) {
+      if (p) {
+        p.enabled = false;
+        p.nextRunAt = null;
+      }
+      return;
+    }
+    const delayMs = p.intervalMs >= 50 ? p.intervalMs : p.intervalMinutes * 60_000;
+    p.nextRunAt = new Date(Date.now() + delayMs).toISOString();
+    this.patrolRecords.set(record.id, record);
+    const timer = setTimeout(() => {
+      this.patrolTimers.delete(record.id);
+      void this.continueDebate({
+        cwd: record.cwd,
+        sessionId: record.sessionId,
+        debateId: record.id,
+        extraTurns: 2,
+        isPatrolTick: true,
+      }).catch(() => {});
+    }, delayMs);
+    timer.unref?.();
+    this.patrolTimers.set(record.id, timer);
   }
 
   emit(sessionId, type, data) {
@@ -115,20 +194,36 @@ export class DebateEngine {
   }
 
   getLiveSessionSummary(sessionId) {
-    if (!sessionId) return { running: false, debateId: null, phase: null };
+    if (!sessionId) return { running: false, patrolActive: false, debateId: null, phase: null };
+    let patrolActive = false;
+    let patrolDebateId = null;
+    for (const [id, rec] of this.patrolRecords.entries()) {
+      if (rec?.sessionId === sessionId && this.patrolTimers.has(id)) {
+        patrolActive = true;
+        patrolDebateId = id;
+        break;
+      }
+    }
     for (const run of this.activeRuns.values()) {
       if (run.record?.sessionId === sessionId) {
         const phase = run.record.phase;
         const running = ['blind_round', 'free_debate', 'synthesizing', 'paused'].includes(phase);
         if (running) {
-          return { running: phase !== 'paused', paused: phase === 'paused', debateId: run.debateId, phase };
+          return {
+            running: phase !== 'paused',
+            paused: phase === 'paused',
+            patrolActive: patrolActive || Boolean(run.record?.patrol?.enabled),
+            debateId: run.debateId,
+            phase,
+          };
         }
       }
     }
     return {
       running: false,
       paused: false,
-      debateId: this.latestDebateBySession.get(sessionId) || null,
+      patrolActive,
+      debateId: patrolDebateId || this.latestDebateBySession.get(sessionId) || null,
       phase: null,
     };
   }
@@ -161,17 +256,23 @@ export class DebateEngine {
     participantIds,
     agentTasks,
     maxTurns,
+    patrol,
+    runImmediately = true,
     enableEvidence = true,
   }) {
+    const effectiveTasks = (patrol && (!Array.isArray(agentTasks) || agentTasks.length === 0))
+      ? DEFAULT_PATROL_TASKS.map(t => ({ task: t }))
+      : agentTasks;
     const hasTasks = mode === 'tasks'
-      || (Array.isArray(agentTasks) && agentTasks.some(t => String(typeof t === 'string' ? t : t?.task || '').trim()));
+      || Boolean(patrol)
+      || (Array.isArray(effectiveTasks) && effectiveTasks.some(t => String(typeof t === 'string' ? t : t?.task || '').trim()));
 
     const settings = await readGlobalSettings({ globalDir: this.globalDir });
     const roster = resolveDebateRoster({
       mode: hasTasks ? 'tasks' : 'template',
       templateId,
       participantIds,
-      agentTasks,
+      agentTasks: effectiveTasks,
       settings,
     });
 
@@ -184,7 +285,7 @@ export class DebateEngine {
         const briefTasks = roster.participants
           .slice(0, 2)
           .map(p => p.task.replace(/\s+/g, ' ').slice(0, 14));
-        cleanTopic = `分工群聊 · ${briefTasks.join(' & ')}${roster.participants.length > 2 ? ` 等${roster.participants.length}人` : ''}`;
+        cleanTopic = `${patrol ? '定时巡检' : '分工群聊'} · ${briefTasks.join(' & ')}${roster.participants.length > 2 ? ` 等${roster.participants.length}人` : ''}`;
       }
     } else if (!cleanTopic) {
       throw new Error('探讨议题不能为空（Topic is required）。');
@@ -197,10 +298,28 @@ export class DebateEngine {
       }
     }
 
-    const workspaceBrief = cwd && enableEvidence ? await buildWorkspaceBrief(cwd) : '';
+    const sessionEvents = this.#readSessionEvents(sessionId);
+    const workspaceBrief = enableEvidence
+      ? await buildWorkspaceBrief(cwd, sessionEvents)
+      : '';
     const now = new Date().toISOString();
     const debateId = `debate_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const patrolCfg = patrol
+      ? normalizePatrolConfig({ ...patrol, runCount: runImmediately !== false ? 1 : 0 })
+      : null;
 
+    const initialMessages = patrolCfg && runImmediately !== false
+      ? [{
+        id: `msg_patrol_div_1_${Date.now()}`,
+        roleId: 'system',
+        roleName: '系统',
+        patrolRound: 1,
+        text: `── 第 1 次定时巡检 · ${now.slice(11, 19)} ──`,
+        createdAt: now,
+      }]
+      : [];
+
+    const defaultMax = patrolCfg ? 2 : (roster.template.defaultMaxTurns || 6);
     const record = {
       id: debateId,
       sessionId,
@@ -209,12 +328,13 @@ export class DebateEngine {
       topic: cleanTopic,
       sharedGoal: String(topic ?? '').trim(),
       templateId: roster.template.id,
-      phase: 'blind_round',
-      maxTurns: Math.max(2, Math.min(30, Number(maxTurns) || roster.template.defaultMaxTurns || 6)),
+      phase: patrolCfg && runImmediately === false ? 'completed' : 'blind_round',
+      maxTurns: Math.max(1, Math.min(30, Number(maxTurns) || defaultMax)),
       turnCount: 0,
       consecutiveMentionHops: 0,
       reopenCount: 0,
-      enableEvidence: Boolean(enableEvidence && cwd),
+      patrol: patrolCfg,
+      enableEvidence: Boolean(enableEvidence && (cwd || sessionEvents.length > 0)),
       workspaceBrief,
       taskModelOverrides,
       moderator: {
@@ -237,16 +357,26 @@ export class DebateEngine {
       blindEntries: [],
       roleAnchors: {},
       verifiedPathRegistry: [],
-      messages: [],
+      messages: initialMessages,
       synthesis: null,
       createdAt: now,
       updatedAt: now,
     };
 
+    if (patrolCfg && runImmediately === false) {
+      this.#syncPatrolTimer(record);
+      if (cwd) await saveDebateRecord(cwd, record);
+      this.latestDebateBySession.set(sessionId, debateId);
+      this.emit(sessionId, 'debate/state', { debateId, phase: record.phase, record });
+      return { debateId, record, completion: Promise.resolve(record) };
+    }
+
     if (cwd) await saveDebateRecord(cwd, record);
     this.latestDebateBySession.set(sessionId, debateId);
 
-    const runState = this.#createRunController(debateId, record, roster, settings);
+    const runState = this.#createRunController(debateId, record, roster, settings, {
+      patrolRound: patrolCfg?.runCount || 0,
+    });
     this.activeRuns.set(debateId, runState);
 
     runState.promise = this.#driveDebateLifecycle(runState).finally(() => {
@@ -332,12 +462,22 @@ export class DebateEngine {
     return { debateId: record.id, message: msg, activeDebate: resumed.record, completion: resumed.completion };
   }
 
-  async continueDebate({ cwd, sessionId, debateId = '', extraTurns = 4 } = {}) {
-    const add = Math.max(1, Math.min(20, Number(extraTurns) || 4));
+  async continueDebate({ cwd, sessionId, debateId = '', extraTurns = 4, isPatrolTick = false } = {}) {
+    const add = Math.max(1, Math.min(20, Number(extraTurns) || (isPatrolTick ? 2 : 4)));
     const targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
 
     const liveRun = targetId ? this.activeRuns.get(targetId) : undefined;
     if (liveRun) {
+      if (isPatrolTick) {
+        this.#syncPatrolTimer(liveRun.record);
+        return {
+          debateId: liveRun.debateId,
+          activeDebate: liveRun.record,
+          extendedLive: false,
+          skippedBusy: true,
+          completion: liveRun.promise,
+        };
+      }
       liveRun.forceConverge = false;
       liveRun.record.maxTurns = Math.min(60, (Number(liveRun.record.maxTurns) || 6) + add);
       const sysMsg = {
@@ -364,15 +504,38 @@ export class DebateEngine {
       throw new Error('未找到可继续的群聊会话，请先新建群聊。');
     }
 
+    this.#clearPatrolTimer(record.id);
     const settings = await readGlobalSettings({ globalDir: this.globalDir });
     const roster = this.#rebuildRosterFromRecord(record, settings);
-    const sysMsg = {
-      id: `msg_sys_${Date.now()}`,
-      roleId: 'system',
-      roleName: '系统',
-      text: `已续加 ${add} 步，群成员继续深入讨论`,
-      createdAt: new Date().toISOString(),
-    };
+    const nowIso = new Date().toISOString();
+
+    let patrolRound = 0;
+    let sysMsg;
+    if (isPatrolTick) {
+      patrolRound = (record.patrol?.runCount || 0) + 1;
+      record.patrol = normalizePatrolConfig({
+        ...(record.patrol || { enabled: false }),
+        runCount: patrolRound,
+        nextRunAt: null,
+      }, record.patrol);
+      sysMsg = {
+        id: `msg_patrol_div_${patrolRound}_${Date.now()}`,
+        roleId: 'system',
+        roleName: '系统',
+        patrolRound,
+        text: `── 第 ${patrolRound} 次定时巡检 · ${nowIso.slice(11, 19)} ──`,
+        createdAt: nowIso,
+      };
+    } else {
+      sysMsg = {
+        id: `msg_sys_${Date.now()}`,
+        roleId: 'system',
+        roleName: '系统',
+        text: `已续加 ${add} 步，群成员继续深入讨论`,
+        createdAt: nowIso,
+      };
+    }
+
     record.messages.push(sysMsg);
     this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: sysMsg });
 
@@ -380,6 +543,8 @@ export class DebateEngine {
       cwd: cwd || record.cwd,
       sessionId: sessionId || record.sessionId,
       extraTurns: add,
+      skipBlindRound: !isPatrolTick,
+      patrolRound,
     });
     return {
       debateId: record.id,
@@ -389,10 +554,44 @@ export class DebateEngine {
     };
   }
 
+  async updatePatrol({ cwd, sessionId, debateId = '', patch = {} } = {}) {
+    const targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
+    const liveRun = targetId ? this.activeRuns.get(targetId) : undefined;
+    const record = liveRun?.record ?? (await this.getSessionDebateSnapshot(cwd, sessionId, targetId));
+    if (!record) {
+      throw new Error('未找到当前群聊记录。');
+    }
+
+    record.patrol = normalizePatrolConfig(patch, record.patrol || { enabled: true });
+    if (record.patrol.enabled && record.patrol.lastVerdict === 'DONE') {
+      record.patrol.lastVerdict = null;
+    }
+    if (record.patrol.enabled && record.patrol.runCount >= record.patrol.maxRuns) {
+      record.patrol.maxRuns = record.patrol.runCount + Math.max(1, Number(patch.maxRuns) || 6);
+    }
+
+    if (!liveRun) {
+      this.#syncPatrolTimer(record);
+      record.updatedAt = new Date().toISOString();
+      if (cwd || record.cwd) {
+        await saveDebateRecord(cwd || record.cwd, record);
+      }
+      this.emit(sessionId || record.sessionId, 'debate/state', {
+        debateId: record.id,
+        phase: record.phase,
+        record,
+      });
+    } else {
+      await this.#enqueuePersist(liveRun);
+    }
+    return record;
+  }
+
   async deleteDebate({ cwd, sessionId, debateId }) {
     const targetId = String(debateId ?? '').trim();
     if (!targetId) throw new Error('缺少要删除的群聊 ID。');
 
+    this.#clearPatrolTimer(targetId);
     if (this.activeRuns.has(targetId)) {
       this.abort(targetId);
       this.activeRuns.delete(targetId);
@@ -522,10 +721,17 @@ export class DebateEngine {
     });
   }
 
-  async #resumeRecordLifecycle(record, roster, settings, { cwd, sessionId, extraTurns = 4, pendingUserMessages = [] }) {
+  async #resumeRecordLifecycle(record, roster, settings, {
+    cwd,
+    sessionId,
+    extraTurns = 4,
+    skipBlindRound = true,
+    patrolRound = 0,
+    pendingUserMessages = [],
+  }) {
     if (cwd) record.cwd = cwd;
     if (sessionId) record.sessionId = sessionId;
-    record.phase = 'free_debate';
+    record.phase = skipBlindRound ? 'free_debate' : 'blind_round';
     record.maxTurns = record.turnCount + Math.max(1, Number(extraTurns) || 4);
     record.consecutiveMentionHops = 0;
     record.updatedAt = new Date().toISOString();
@@ -533,7 +739,8 @@ export class DebateEngine {
     if (record.sessionId) this.latestDebateBySession.set(record.sessionId, record.id);
 
     const runState = this.#createRunController(record.id, record, roster, settings, {
-      skipBlindRound: true,
+      skipBlindRound,
+      patrolRound,
       pendingUserMessages,
     });
     this.activeRuns.set(record.id, runState);
@@ -547,13 +754,18 @@ export class DebateEngine {
     return { debateId: record.id, record, completion: runState.promise };
   }
 
-  #createRunController(debateId, record, roster, settings, { skipBlindRound = false, pendingUserMessages = [] } = {}) {
+  #createRunController(debateId, record, roster, settings, {
+    skipBlindRound = false,
+    patrolRound = 0,
+    pendingUserMessages = [],
+  } = {}) {
     return {
       debateId,
       record,
       roster,
       settings,
       skipBlindRound,
+      patrolRound,
       paused: false,
       resumeResolver: null,
       forceConverge: false,
@@ -614,6 +826,12 @@ export class DebateEngine {
     const { record } = run;
     try {
       run.settings = await readGlobalSettings({ globalDir: this.globalDir });
+      if (run.patrolRound > 0 && record.enableEvidence) {
+        record.workspaceBrief = await buildWorkspaceBrief(
+          record.cwd,
+          this.#readSessionEvents(record.sessionId),
+        );
+      }
 
       if (!run.skipBlindRound) {
         record.phase = 'blind_round';
@@ -632,12 +850,26 @@ export class DebateEngine {
         await this.#enqueuePersist(run);
         await this.#runSynthesis(run);
         record.phase = 'completed';
+        if (record.patrol) {
+          this.#syncPatrolTimer(record);
+        }
         await this.#enqueuePersist(run);
+        if (
+          record.patrol
+          && record.synthesis?.patrolVerdict === 'ANOMALY'
+          && record.patrol.autoWakeOnAnomaly
+          && this.onPatrolAnomaly
+        ) {
+          await Promise.resolve(this.onPatrolAnomaly(record)).catch(() => {});
+        }
       }
       return record;
     } catch (error) {
       record.phase = run.abortController.signal.aborted ? 'aborted' : 'error';
       record.lastError = error instanceof Error ? error.message : String(error);
+      if (record.patrol && !run.abortController.signal.aborted) {
+        this.#syncPatrolTimer(record);
+      }
       await this.#enqueuePersist(run);
       this.emit(record.sessionId, 'debate/error', {
         debateId: run.debateId,
@@ -649,20 +881,23 @@ export class DebateEngine {
 
   async #planAndGatherRoleEvidence(run, role, contextSummary, maxQueries = 2) {
     const { record } = run;
-    if (!record.enableEvidence || !record.cwd || maxQueries <= 0) {
+    if (!record.enableEvidence || maxQueries <= 0) {
+      return { traces: [], formattedBlock: '' };
+    }
+    if (!record.cwd && !record.patrol) {
       return { traces: [], formattedBlock: '' };
     }
 
     const route = this.#resolveEffectiveRoute(run, role.id);
     if (!route) return { traces: [], formattedBlock: '' };
 
-    this.#emitActivity(run, role.id, role.name, '正在检索相关代码与文件…');
+    this.#emitActivity(run, role.id, role.name, '正在检索相关代码与运行状态…');
 
     const plannerSystem = [
       `你是「${role.name}」的只读取证规划器。`,
-      `为了防止在探讨中凭空脑补，你最多可申请 ${maxQueries} 条工作区只读查询来核实代码、配置、文档或运行日志。`,
+      `为了防止凭空脑补，你最多可申请 ${maxQueries} 条固定安全只读白名单查询来核实文件、日志、Git 或进程状态。`,
       '只输出一个严格 JSON 对象，格式如下（若无需查证则 queries 为空数组）：',
-      '{"queries": [{"kind": "read"|"grep"|"tail_log"|"git_diff"|"list", "path": "相对路径", "startLine": 1, "endLine": 100, "pattern": "搜索词"}]}',
+      '{"queries": [{"kind": "read"|"grep"|"tail_log"|"file_stat"|"git_diff"|"git_log"|"process_list"|"gpu_status"|"list", "path": "相对路径", "startLine": 1, "endLine": 100, "pattern": "搜索词", "filter": "进程名关键词"}]}',
     ].join('\n');
 
     try {
@@ -732,6 +967,9 @@ export class DebateEngine {
     const { record, roster } = run;
     const participants = roster.participants;
     const isTaskMode = record.mode === 'tasks';
+    if (run.patrolRound > 1) {
+      record.blindEntries = [];
+    }
 
     await Promise.all(participants.map(async (role) => {
       const evidence = await this.#planAndGatherRoleEvidence(
@@ -785,6 +1023,7 @@ export class DebateEngine {
         newlyVerifiedPaths: verified.newlyVerifiedPaths,
         text: verified.sanitizedText,
         mentions: extractRoleMentions(verified.sanitizedText, participants, role.id),
+        ...(run.patrolRound > 0 ? { patrolRound: run.patrolRound } : {}),
         createdAt: new Date().toISOString(),
       };
 
@@ -880,7 +1119,7 @@ export class DebateEngine {
       }
     }
 
-    const canConvergeNow = !latestUserPrompt && record.turnCount >= Math.min(participants.length, 3);
+    const canConvergeNow = Boolean(record.patrol) || (!latestUserPrompt && record.turnCount >= Math.min(participants.length, 3));
     const route = this.#resolveEffectiveRoute(run, roster.moderator.id);
 
     const recentSlice = record.messages
@@ -899,12 +1138,15 @@ export class DebateEngine {
     const modSystem = [
       roster.moderator.systemPrompt,
       '你是群组交锋调度器，请基于【最大未决分歧、跨任务接口对齐需求或用户最新问题】决定下一步行动。',
+      record.patrol
+        ? '巡检省流准则：若各成员快检均确认任务【正常推进中】或【已明确完成】且无矛盾，请直接选 converge 立即小结；仅当发现报错、停滞或结论冲突时选 speak 追加核对。'
+        : '',
       '只输出一个严格 JSON 对象，二选一：',
       '1) 点名发言：{"action": "speak", "speakTo": "<席位ID>", "focusQuestion": "<要求该成员回应的具体问题>", "moderatorNote": "<可选的一句话串场提示>"}',
       canConvergeNow
         ? '2) 进入终局收敛：{"action": "converge", "reason": "<核心问题已对齐且具备清晰方案>"}'
         : '（注意：本步禁止选 converge，必须选 speak 推进群内协作或回应用户！）',
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 
     this.#emitActivity(run, 'moderator', roster.moderator.name, '正在协调下一位发言成员…');
 
@@ -1055,6 +1297,7 @@ export class DebateEngine {
         unverifiedClaims: verified.unverifiedClaims,
         text: verified.sanitizedText,
         mentions,
+        ...(run.patrolRound > 0 ? { patrolRound: run.patrolRound } : {}),
         createdAt: new Date().toISOString(),
       };
 
@@ -1086,6 +1329,9 @@ export class DebateEngine {
       '铁律：整合清晰的下一步执行方案，并完整保留群内尚未被完全排除的风险提示或不同意见，严禁强行抹平！',
       '请输出严格 JSON 对象，结构如下：',
       JSON.stringify({
+        ...(record.patrol ? {
+          patrolVerdict: 'DONE 或 PROGRESSING 或 ANOMALY（全部验收达标填 DONE，正常推进未完填 PROGRESSING，停滞/报错/偏离填 ANOMALY）',
+        } : {}),
         recommendedDirection: '分步骤的可执行实施方案与最小验证步骤',
         evidenceSummary: ['经核实的关键代码/配置/日志依据 1', '依据 2'],
         preservedDissent: ['待留意的边界风险或不同意见 1'],
@@ -1130,7 +1376,12 @@ export class DebateEngine {
         preservedRisks: preservedDissent,
       });
 
+      const patrolVerdict = record.patrol
+        ? (['DONE', 'PROGRESSING', 'ANOMALY'].includes(parsed?.patrolVerdict) ? parsed.patrolVerdict : 'PROGRESSING')
+        : undefined;
+
       record.synthesis = {
+        ...(patrolVerdict ? { patrolVerdict } : {}),
         recommendedDirection: typeof parsed?.recommendedDirection === 'string' && parsed.recommendedDirection.trim()
           ? parsed.recommendedDirection.trim()
           : res.text,
@@ -1143,6 +1394,30 @@ export class DebateEngine {
         synthesizedBy: res.route,
         completedAt: new Date().toISOString(),
       };
+
+      if (record.patrol && patrolVerdict) {
+        record.patrol.lastVerdict = patrolVerdict;
+        const reachedCap = record.patrol.runCount >= record.patrol.maxRuns;
+        if (patrolVerdict === 'DONE' || reachedCap) {
+          record.patrol.enabled = false;
+          record.patrol.nextRunAt = null;
+        }
+        const statusText = patrolVerdict === 'DONE'
+          ? '验收已全部达标，定时巡检自动结束'
+          : patrolVerdict === 'ANOMALY'
+            ? `检测到停滞或异常${record.patrol.autoWakeOnAnomaly ? '（将检查并尝试唤醒主对话）' : ''}`
+            : `正常推进中${reachedCap ? '（已达巡检次数上限，自动停表）' : ''}`;
+        const summaryTip = {
+          id: `msg_patrol_sum_${record.patrol.runCount}_${Date.now()}`,
+          roleId: 'system',
+          roleName: '系统',
+          patrolRound: run.patrolRound || record.patrol.runCount,
+          text: `第 ${record.patrol.runCount} 次巡检结论：${statusText}`,
+          createdAt: new Date().toISOString(),
+        };
+        record.messages.push(summaryTip);
+        this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: summaryTip });
+      }
     } finally {
       this.#emitActivity(run, 'moderator', roster.moderator.name, '');
     }
