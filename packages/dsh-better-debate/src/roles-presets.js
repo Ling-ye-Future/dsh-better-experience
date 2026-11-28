@@ -14,6 +14,7 @@ export const BUILTIN_ROLES = [
     id: 'moderator',
     name: '研讨主席',
     nameEn: 'Deliberation Chair',
+    avatar: '主',
     badge: 'CHAIR',
     domain: 'shared',
     isModerator: true,
@@ -32,6 +33,7 @@ export const BUILTIN_ROLES = [
     id: 'architect',
     name: '系统架构师',
     nameEn: 'System Architect',
+    avatar: '架',
     badge: 'ARCH',
     domain: 'code',
     isModerator: false,
@@ -50,6 +52,7 @@ export const BUILTIN_ROLES = [
     id: 'engineer',
     name: '代码实现专家',
     nameEn: 'Implementation Specialist',
+    avatar: '实',
     badge: 'IMPL',
     domain: 'code',
     isModerator: false,
@@ -68,6 +71,7 @@ export const BUILTIN_ROLES = [
     id: 'verifier',
     name: '测试与验证专家',
     nameEn: 'Verification & QA Lead',
+    avatar: '测',
     badge: 'TEST',
     domain: 'code',
     isModerator: false,
@@ -86,6 +90,7 @@ export const BUILTIN_ROLES = [
     id: 'innovator',
     name: '算法与架构创新者',
     nameEn: 'Algorithm Innovator',
+    avatar: '创',
     badge: 'INNOV',
     domain: 'research',
     isModerator: false,
@@ -104,6 +109,7 @@ export const BUILTIN_ROLES = [
     id: 'theorist',
     name: '理论与数学审校员',
     nameEn: 'Theory & Math Auditor',
+    avatar: '理',
     badge: 'MATH',
     domain: 'research',
     isModerator: false,
@@ -122,6 +128,7 @@ export const BUILTIN_ROLES = [
     id: 'empiricist',
     name: '实验与消融设计师',
     nameEn: 'Empirical & Ablation Lead',
+    avatar: '验',
     badge: 'EXP',
     domain: 'research',
     isModerator: false,
@@ -140,6 +147,7 @@ export const BUILTIN_ROLES = [
     id: 'skeptic',
     name: '红队审视员',
     nameEn: 'Adversarial Reviewer',
+    avatar: '红',
     badge: 'RED-TEAM',
     domain: 'shared',
     isModerator: false,
@@ -158,6 +166,7 @@ export const BUILTIN_ROLES = [
     id: 'supervisor',
     name: '独立执行督导员',
     nameEn: 'Execution Supervisor',
+    avatar: '督',
     badge: 'SUPERVISOR',
     domain: 'shared',
     isModerator: false,
@@ -290,6 +299,7 @@ export function getEffectiveRoles(settings = {}) {
       id,
       name,
       nameEn: raw.nameEn || name,
+      avatar: String(raw.avatar || name.slice(0, 1) || '自').slice(0, 2),
       badge: (typeof raw.badge === 'string' && raw.badge.trim() ? raw.badge.trim() : 'CUSTOM').slice(0, 10).toUpperCase(),
       domain: 'custom',
       isModerator: false,
@@ -303,11 +313,112 @@ export function getEffectiveRoles(settings = {}) {
   return [...builtins, ...customs];
 }
 
-export function resolveDebateRoster({ templateId = 'code-architecture', participantIds, settings = {} } = {}) {
+export function buildTaskParticipants(agentTasks = []) {
+  const validItems = (Array.isArray(agentTasks) ? agentTasks : [])
+    .map((item) => {
+      if (typeof item === 'string') return { task: item.trim() };
+      if (!item || typeof item !== 'object') return null;
+      return {
+        id: typeof item.id === 'string' ? item.id.trim() : '',
+        name: typeof item.name === 'string' ? item.name.trim() : '',
+        avatar: typeof item.avatar === 'string' ? item.avatar.trim() : '',
+        badge: typeof item.badge === 'string' ? item.badge.trim() : '',
+        task: String(item.task ?? '').trim(),
+        systemPrompt: typeof item.systemPrompt === 'string' ? item.systemPrompt.trim() : '',
+        route: item.route && typeof item.route === 'object' && item.route.provider && item.route.model
+          ? { provider: String(item.route.provider).trim(), model: String(item.route.model).trim() }
+          : null,
+      };
+    })
+    .filter(item => item && item.task);
+
+  const overviewLines = validItems
+    .map((it, idx) => `- @${it.id || `agent${idx + 1}`}（${it.name || `智能体 ${idx + 1}`}）：${it.task}`)
+    .join('\n');
+
+  return validItems.slice(0, 7).map((it, idx) => {
+    const num = idx + 1;
+    const id = it.id || `agent${num}`;
+    const name = it.name || `智能体 ${num}`;
+    const avatar = it.avatar || `A${num}`;
+    const shortTag = it.badge || it.task.replace(/\s+/g, ' ').slice(0, 10);
+    const systemPrompt = it.systemPrompt || [
+      `你是群聊协作中的「${name}」（@${id}），无需扮演任何虚拟头衔，只需专注执行分配给你的具体工作并与群内其他智能体直接沟通协作。`,
+      `**分配给你的核心任务**：${it.task}`,
+      overviewLines ? `\n**本群全员分工一览**：\n${overviewLines}` : '',
+      '\n协作与发言准则：',
+      '1. 先基于只读取证核实工作区真实代码、配置或日志并标注 `[Verified: path#Lx-Ly]`，推演假设显式标注 `[Hypothesis]`。',
+      '2. 表达简练直接，像在技术群聊里对表一样说清结论与依据，拒绝客套套话；若其他成员的分析与你负责的部分存在接口冲突、边界遗漏或判断分歧，直接在消息里 `@对方ID`（如 `@agent1`）指出并核对。',
+    ].filter(Boolean).join('\n');
+
+    return {
+      id,
+      name,
+      nameEn: `Agent ${num}`,
+      avatar,
+      badge: shortTag,
+      task: it.task,
+      routeOverride: it.route || null,
+      domain: 'tasks',
+      isModerator: false,
+      isSkeptic: false,
+      isSupervisor: false,
+      description: it.task,
+      systemPrompt,
+      builtin: false,
+    };
+  });
+}
+
+export function resolveDebateRoster({
+  mode = 'template',
+  templateId = 'code-architecture',
+  participantIds,
+  agentTasks,
+  storedParticipants,
+  settings = {},
+} = {}) {
   const allRoles = getEffectiveRoles(settings);
   const byId = new Map(allRoles.map(r => [r.id, r]));
+  const baseModerator = byId.get('moderator');
+
+  const isTaskMode = mode === 'tasks'
+    || (Array.isArray(agentTasks) && agentTasks.some(t => String(typeof t === 'string' ? t : t?.task || '').trim()))
+    || (Array.isArray(storedParticipants) && storedParticipants.some(p => p?.task));
+
+  if (isTaskMode) {
+    const sourceTasks = Array.isArray(agentTasks) && agentTasks.length > 0
+      ? agentTasks
+      : (Array.isArray(storedParticipants) ? storedParticipants : []);
+    const taskParticipants = buildTaskParticipants(sourceTasks);
+    const taskCoordinator = {
+      ...baseModerator,
+      name: '群聊协调',
+      avatar: '协',
+      systemPrompt: [
+        '你是分工群聊的协调器（Group Chat Coordinator）。',
+        '核心职责：',
+        '1. 跟踪每位群成员智能体所分配任务的完成情况，优先把发言权交给尚未对齐接口、被其他成员 `@` 追问或存在结论冲突的成员。',
+        '2. 区分经代码/文件核实的事实 `[Verified: path#Lx-Ly]` 与待验证猜想 `[Hypothesis]`。',
+        '3. 在阶段总结时，整合全体成员的有效排查结果与分步执行方案，同时保留未决风险提示。',
+      ].join('\n'),
+    };
+    return {
+      mode: 'tasks',
+      template: {
+        id: 'quick-tasks',
+        name: '自由分工群聊',
+        domain: 'tasks',
+        moderatorId: 'moderator',
+        defaultMaxTurns: 6,
+      },
+      moderator: taskCoordinator,
+      participants: taskParticipants,
+    };
+  }
+
   const tpl = DEBATE_TEMPLATES.find(t => t.id === templateId) ?? DEBATE_TEMPLATES[0];
-  const moderator = byId.get(tpl.moderatorId) ?? byId.get('moderator');
+  const moderator = byId.get(tpl.moderatorId) ?? baseModerator;
 
   const candidateIds = Array.isArray(participantIds) && participantIds.length > 0
     ? participantIds
@@ -333,6 +444,7 @@ export function resolveDebateRoster({ templateId = 'code-architecture', particip
   }
 
   return {
+    mode: 'template',
     template: tpl,
     moderator,
     participants: participants.slice(0, 7),

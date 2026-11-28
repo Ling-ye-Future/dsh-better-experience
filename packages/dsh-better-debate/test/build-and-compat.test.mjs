@@ -59,10 +59,14 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
 
   let registeredSlot = null;
   let registeredSidebarTab = null;
+  let registeredDicts = null;
   loadedClientModule.apply({
     effect(fn) { fn(); },
     locale: {
-      register() { return () => {}; },
+      register(_ns, dicts) {
+        registeredDicts = dicts;
+        return () => {};
+      },
       bind: () => (k => k),
     },
     slots: {
@@ -184,14 +188,20 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(assembly.sections[0].text, /<active_execution_supervision>/);
     assert.match(assembly.sections[0].text, /重构路由模块/);
 
-    // Verify minimalist sidebar panel renders neutral copy with zero flashy hex colors
+    // Verify minimalist sidebar panel renders identity-free group chat UI with zero flashy hex colors
     const panelHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
       }),
     );
-    assert.match(panelHtml, /群组探讨/);
+    assert.match(panelHtml, />群聊</);
+    assert.match(panelHtml, /自由分工/);
+    assert.match(panelHtml, /群管理/);
+    assert.match(panelHtml, /自由交锋步数上限/);
     assert.doesNotMatch(panelHtml, /科研群聊与督导/);
+    assert.equal(registeredDicts?.zh?.handoffBtn, '移交主对话执行');
+    assert.equal(registeredDicts?.zh?.collapseChatBtn, '收起聊天 ▴');
+    assert.equal(registeredDicts?.zh?.continueChatBtn, '继续讨论');
     assert.doesNotMatch(clientCode, /#6366f1|#10b981|#f59e0b|#ef4444/i);
 
     // Run `/debate handoff` and verify main session agent receives structured handoff execution prompt

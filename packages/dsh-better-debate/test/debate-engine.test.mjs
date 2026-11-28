@@ -176,6 +176,60 @@ test('DebateEngine enforces blind Round 1 isolation, 2-hop @mention circuit brea
     assert.equal(afterReopen.reopenCount, 1);
     assert.ok(afterReopen.messages.some(m => m.roleId === 'empirical-feedback'));
     assert.ok(events.some(e => e.type === 'debate/stream' || e.type === 'debate/message'));
+    assert.ok(events.some(e => e.type === 'debate/activity'));
+
+    // Verify identity-free Task-Only Group Chat (`mode: 'tasks'`), custom turns, anytime continue, follow-up message, and delete!
+    moderatorTurnCalls = 1; // converge right after 1st moderator check so turn budget stays crisp
+    const taskDebate = await engine.startDebate({
+      sessionId: 'sess-tasks-1',
+      cwd,
+      mode: 'tasks',
+      agentTasks: [
+        { task: '检查 model.py 损失实现细节' },
+        { task: '核对数值稳定性与边界输入' },
+      ],
+      maxTurns: 3,
+    });
+    assert.equal(taskDebate.record.mode, 'tasks');
+    assert.equal(taskDebate.record.maxTurns, 3);
+    assert.deepEqual(taskDebate.record.participants.map(p => p.id), ['agent1', 'agent2']);
+    assert.match(taskDebate.record.topic, /分工群聊/);
+
+    const taskFinished = await taskDebate.completion;
+    assert.equal(taskFinished.phase, 'completed');
+
+    // Anytime continue without typing a prompt (`continueDebate`)
+    moderatorTurnCalls = 0; // 1 turn then converge
+    const continued = await engine.continueDebate({
+      cwd,
+      sessionId: 'sess-tasks-1',
+      debateId: taskDebate.debateId,
+      extraTurns: 2,
+    });
+    const afterContinue = await continued.completion;
+    assert.equal(afterContinue.phase, 'completed');
+    assert.ok(afterContinue.messages.some(m => m.roleId === 'system' && m.text.includes('续加 2 步')));
+
+    // Follow-up user message after completion (`sendUserMessage`)
+    const followUp = await engine.sendUserMessage({
+      cwd,
+      sessionId: 'sess-tasks-1',
+      debateId: taskDebate.debateId,
+      text: '@agent1 请确认输入为空张量时的行为',
+      extraTurns: 1,
+    });
+    assert.equal(followUp.message.roleName, '我');
+    const afterFollowUp = await followUp.completion;
+    assert.equal(afterFollowUp.phase, 'completed');
+
+    // Delete group chat (`deleteDebate`)
+    const delOut = await engine.deleteDebate({
+      cwd,
+      sessionId: 'sess-tasks-1',
+      debateId: taskDebate.debateId,
+    });
+    assert.equal(delOut.deletedId, taskDebate.debateId);
+    assert.equal(delOut.recentDebates.some(d => d.id === taskDebate.debateId), false);
   } finally {
     await rm(globalDir, { recursive: true, force: true });
     await rm(cwd, { recursive: true, force: true });

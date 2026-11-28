@@ -91,6 +91,26 @@ function ShieldMiniIcon() {
   );
 }
 
+function ChatMiniIcon() {
+  return (
+    <svg className="dbe-hub-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.6 3.4h7.8c.7 0 1.3.6 1.3 1.3v4.2c0 .7-.6 1.3-1.3 1.3H6.1l-2.5 1.9v-1.9H2.6c-.7 0-1.3-.6-1.3-1.3V4.7c0-.7.6-1.3 1.3-1.3Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M11.8 6h1.6c.7 0 1.3.6 1.3 1.3v3.6c0 .7-.6 1.3-1.3 1.3h-.7v1.5l-1.9-1.5H9.1"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function ChevronIcon({ open }) {
   return (
     <svg className="dbe-hub-chevron" data-open={String(Boolean(open))} viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -123,6 +143,7 @@ export function SuiteComposerHub(props) {
     locked = false,
     defaultMenuOpen = false,
     initialSuperviseState,
+    initialDebateState,
   } = props;
   const sessionId = injectedSessionId ?? props.session?.id;
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
@@ -148,6 +169,9 @@ export function SuiteComposerHub(props) {
   });
   const [superviseLive, setSuperviseLive] = useState(
     () => initialSuperviseState ?? { active: false, lastVerdict: 'IDLE' },
+  );
+  const [debateLive, setDebateLive] = useState(
+    () => initialDebateState ?? { running: false, phase: null },
   );
   const [menuOpen, setMenuOpen] = useState(Boolean(defaultMenuOpen));
   const [busy, setBusy] = useState(false);
@@ -229,6 +253,7 @@ export function SuiteComposerHub(props) {
               setCapFlags(prev => ({ ...prev, supervise: false }));
             }
             if (d.supervise) setSuperviseLive(d.supervise);
+            if (d.debate) setDebateLive(d.debate);
           })
           .catch(() => {}),
       );
@@ -279,6 +304,7 @@ export function SuiteComposerHub(props) {
   const singleGrillOnly = grillOn && !planOn;
   const boostOn = capFlags.boost && effectiveProjectionActive(boostView);
   const superviseOn = capFlags.supervise && Boolean(superviseLive.active || projectedDebate?.active);
+  const debateRunning = capFlags.supervise && Boolean(debateLive?.running);
   const superviseVerdict = superviseOn
     ? (superviseLive.lastVerdict && superviseLive.lastVerdict !== 'IDLE' ? superviseLive.lastVerdict : 'PASS')
     : 'IDLE';
@@ -465,6 +491,26 @@ export function SuiteComposerHub(props) {
           >
             <ShieldMiniIcon />
             <span>{superviseInlineLabel}</span>
+          </button>
+        )}
+
+        {capFlags.supervise && typeof openDebateWorkbench === 'function' && (
+          <button
+            type="button"
+            className="dbe-hub-btn dbe-hub-debate"
+            data-active={String(debateRunning)}
+            title={debateRunning ? t('hubDebateRunningTitle') : t('hubDebateQuickTitle')}
+            disabled={Boolean(locked)}
+            onMouseDown={keepFocus}
+            onClick={() => {
+              const openErr = openDebateWorkbench();
+              if (typeof openErr === 'string' && openErr) {
+                setError(openErr);
+              }
+            }}
+          >
+            {debateRunning ? <span className="dbe-hub-dot" aria-hidden="true" /> : <ChatMiniIcon />}
+            <span>{t('hubDebateLabel')}</span>
           </button>
         )}
 

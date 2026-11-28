@@ -337,11 +337,14 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
       sessionId: 'sess-hub-1',
       useProjection: key => (key === 'boost' ? { active: true, pending: false } : { active: false, pending: false }),
       initialSuperviseState: { active: true, lastVerdict: 'CRITICAL' },
+      initialDebateState: { running: true, phase: 'free_debate' },
       openDebateWorkbench: injectedProps.openDebateWorkbench,
       defaultMenuOpen: true,
     }),
   );
   assert.match(activeHubHtml, /dbe-hub-boost/);
+  assert.match(activeHubHtml, /dbe-hub-debate/);
+  assert.match(activeHubHtml, />群聊</);
   assert.match(activeHubHtml, /dbe-hub-supervise/);
   assert.match(activeHubHtml, /data-verdict="CRITICAL"/);
   assert.match(activeHubHtml, /dbe-hub-popover/);

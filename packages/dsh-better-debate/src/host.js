@@ -142,6 +142,20 @@ async function readJsonBody(req, maxBytes = 65_536) {
   return raw ? JSON.parse(raw) : {};
 }
 
+function summarizeDebateList(records = []) {
+  return records.map(d => ({
+    id: d.id,
+    mode: d.mode || 'template',
+    topic: d.topic,
+    phase: d.phase,
+    turnCount: d.turnCount ?? 0,
+    maxTurns: d.maxTurns ?? 6,
+    membersCount: (Array.isArray(d.participants) ? d.participants.length : 0) + 1,
+    messageCount: Array.isArray(d.messages) ? d.messages.filter(m => m.roleId !== 'system').length : 0,
+    updatedAt: d.updatedAt,
+  }));
+}
+
 function sendJson(res, status, payload) {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -490,6 +504,20 @@ export function apply(ctx, rawConfig) {
               ok: true,
               config: cfg,
               supervise: supervisorEngine.getSessionStatus(sessionId),
+              debate: debateEngine.getLiveSessionSummary(sessionId),
+            });
+          }
+
+          if (action === 'debate-snapshot') {
+            const [activeDebate, recentDebates] = await Promise.all([
+              debateEngine.getSessionDebateSnapshot(cwd, sessionId, body.debateId || ''),
+              cwd ? listDebateRecords(cwd, 15) : [],
+            ]);
+            return sendJson(res, 200, {
+              ok: true,
+              activeDebate,
+              debate: debateEngine.getLiveSessionSummary(sessionId),
+              recentDebates: summarizeDebateList(recentDebates),
             });
           }
 
@@ -498,7 +526,7 @@ export function apply(ctx, rawConfig) {
             const [catalog, activeDebate, recentDebates, activeContract, recentAudits, ledgerEntries] = await Promise.all([
               listAvailableCatalog(webScope, sessionId),
               debateEngine.getSessionDebateSnapshot(cwd, sessionId, body.debateId || ''),
-              cwd ? listDebateRecords(cwd, 10) : [],
+              cwd ? listDebateRecords(cwd, 15) : [],
               cwd ? readActiveContract(cwd) : null,
               cwd && sessionId ? readAuditRecords(cwd, sessionId, 25) : [],
               cwd ? readLedgerEntries(cwd, 30) : [],
@@ -514,13 +542,8 @@ export function apply(ctx, rawConfig) {
               guardrails: RESEARCH_GUARDRAILS,
               catalog,
               activeDebate,
-              recentDebates: recentDebates.map(d => ({
-                id: d.id,
-                topic: d.topic,
-                phase: d.phase,
-                turnCount: d.turnCount,
-                updatedAt: d.updatedAt,
-              })),
+              debate: debateEngine.getLiveSessionSummary(sessionId),
+              recentDebates: summarizeDebateList(recentDebates),
               supervise: supervisorEngine.getSessionStatus(sessionId),
               activeContract,
               recentAudits,
@@ -576,21 +599,68 @@ export function apply(ctx, rawConfig) {
             const started = await debateEngine.startDebate({
               sessionId,
               cwd,
+              mode: body.mode,
               topic: body.topic,
               templateId: body.templateId,
               participantIds: body.participantIds,
+              agentTasks: body.agentTasks,
               maxTurns: body.maxTurns,
               enableEvidence: body.enableEvidence !== false,
             });
-            return sendJson(res, 200, { ok: true, debateId: started.debateId, activeDebate: started.record });
+            const recentDebates = cwd ? await listDebateRecords(cwd, 15) : [started.record];
+            return sendJson(res, 200, {
+              ok: true,
+              debateId: started.debateId,
+              activeDebate: started.record,
+              recentDebates: summarizeDebateList(recentDebates),
+            });
           }
 
           if (action === 'debate-interject') {
-            const msg = debateEngine.interject(body.debateId, {
+            const out = await debateEngine.sendUserMessage({
+              cwd,
+              sessionId,
+              debateId: body.debateId,
               text: body.text,
               mentions: body.mentions,
+              extraTurns: body.extraTurns,
             });
-            return sendJson(res, 200, { ok: true, message: msg });
+            return sendJson(res, 200, {
+              ok: true,
+              message: out.message,
+              activeDebate: out.activeDebate,
+            });
+          }
+
+          if (action === 'debate-continue') {
+            const out = await debateEngine.continueDebate({
+              cwd,
+              sessionId,
+              debateId: body.debateId || '',
+              extraTurns: body.extraTurns,
+            });
+            const recentDebates = cwd ? await listDebateRecords(cwd, 15) : [];
+            return sendJson(res, 200, {
+              ok: true,
+              debateId: out.debateId,
+              activeDebate: out.activeDebate,
+              extendedLive: out.extendedLive,
+              recentDebates: summarizeDebateList(recentDebates),
+            });
+          }
+
+          if (action === 'debate-delete') {
+            const out = await debateEngine.deleteDebate({
+              cwd,
+              sessionId,
+              debateId: body.debateId,
+            });
+            return sendJson(res, 200, {
+              ok: true,
+              deletedId: out.deletedId,
+              activeDebate: out.activeDebate,
+              recentDebates: summarizeDebateList(out.recentDebates),
+            });
           }
 
           if (action === 'debate-control') {

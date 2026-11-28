@@ -4,7 +4,6 @@ import {
   verifyEvidenceCitations,
 } from './evidence.js';
 import {
-  listAvailableCatalog,
   resolveRoleModelRoute,
   streamRoleLlm,
 } from './model-router.js';
@@ -13,6 +12,7 @@ import {
   resolveDebateRoster,
 } from './roles-presets.js';
 import {
+  deleteDebateRecord,
   listDebateRecords,
   normalizeSupervisionContract,
   readDebateRecord,
@@ -21,7 +21,7 @@ import {
 } from './storage.js';
 
 export const MAX_MENTION_HOPS = 2;
-const STREAM_EMIT_INTERVAL_MS = 180;
+const STREAM_EMIT_INTERVAL_MS = 90;
 
 export function extractFirstJsonObject(rawText = '') {
   const text = String(rawText ?? '').trim();
@@ -79,7 +79,8 @@ export function extractRoleMentions(text = '', validRoles = [], speakerRoleId = 
   const found = [];
 
   for (const role of validRoles) {
-    const aliases = [role.id, role.badge, role.name].filter(Boolean);
+    const compactName = role.name ? String(role.name).replace(/\s+/g, '') : '';
+    const aliases = [role.id, role.badge, role.name, compactName].filter(Boolean);
     for (const alias of aliases) {
       const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(`@${escaped}(?![a-zA-Z0-9_-])`, 'i');
@@ -113,8 +114,30 @@ export class DebateEngine {
     }
   }
 
+  getLiveSessionSummary(sessionId) {
+    if (!sessionId) return { running: false, debateId: null, phase: null };
+    for (const run of this.activeRuns.values()) {
+      if (run.record?.sessionId === sessionId) {
+        const phase = run.record.phase;
+        const running = ['blind_round', 'free_debate', 'synthesizing', 'paused'].includes(phase);
+        if (running) {
+          return { running: phase !== 'paused', paused: phase === 'paused', debateId: run.debateId, phase };
+        }
+      }
+    }
+    return {
+      running: false,
+      paused: false,
+      debateId: this.latestDebateBySession.get(sessionId) || null,
+      phase: null,
+    };
+  }
+
   async getSessionDebateSnapshot(cwd, sessionId, debateId = '') {
-    let targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
+    const targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
+    if (targetId && this.activeRuns.has(targetId)) {
+      return this.activeRuns.get(targetId).record;
+    }
     if (targetId && cwd) {
       const loaded = await readDebateRecord(cwd, targetId);
       if (loaded) return loaded;
@@ -132,17 +155,48 @@ export class DebateEngine {
   async startDebate({
     sessionId,
     cwd = '',
+    mode,
     topic,
     templateId = 'code-architecture',
     participantIds,
+    agentTasks,
     maxTurns,
     enableEvidence = true,
   }) {
-    const cleanTopic = String(topic ?? '').trim();
-    if (!cleanTopic) throw new Error('探讨议题不能为空（Topic is required）。');
+    const hasTasks = mode === 'tasks'
+      || (Array.isArray(agentTasks) && agentTasks.some(t => String(typeof t === 'string' ? t : t?.task || '').trim()));
 
     const settings = await readGlobalSettings({ globalDir: this.globalDir });
-    const roster = resolveDebateRoster({ templateId, participantIds, settings });
+    const roster = resolveDebateRoster({
+      mode: hasTasks ? 'tasks' : 'template',
+      templateId,
+      participantIds,
+      agentTasks,
+      settings,
+    });
+
+    let cleanTopic = String(topic ?? '').trim();
+    if (roster.mode === 'tasks') {
+      if (roster.participants.length === 0) {
+        throw new Error('请至少填写一个智能体要执行的任务内容。');
+      }
+      if (!cleanTopic) {
+        const briefTasks = roster.participants
+          .slice(0, 2)
+          .map(p => p.task.replace(/\s+/g, ' ').slice(0, 14));
+        cleanTopic = `分工群聊 · ${briefTasks.join(' & ')}${roster.participants.length > 2 ? ` 等${roster.participants.length}人` : ''}`;
+      }
+    } else if (!cleanTopic) {
+      throw new Error('探讨议题不能为空（Topic is required）。');
+    }
+
+    const taskModelOverrides = {};
+    for (const p of roster.participants) {
+      if (p.routeOverride?.provider && p.routeOverride?.model) {
+        taskModelOverrides[p.id] = p.routeOverride;
+      }
+    }
+
     const workspaceBrief = cwd && enableEvidence ? await buildWorkspaceBrief(cwd) : '';
     const now = new Date().toISOString();
     const debateId = `debate_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -151,27 +205,34 @@ export class DebateEngine {
       id: debateId,
       sessionId,
       cwd,
+      mode: roster.mode,
       topic: cleanTopic,
+      sharedGoal: String(topic ?? '').trim(),
       templateId: roster.template.id,
       phase: 'blind_round',
-      maxTurns: Math.max(2, Math.min(24, Number(maxTurns) || roster.template.defaultMaxTurns || 8)),
+      maxTurns: Math.max(2, Math.min(30, Number(maxTurns) || roster.template.defaultMaxTurns || 6)),
       turnCount: 0,
       consecutiveMentionHops: 0,
       reopenCount: 0,
       enableEvidence: Boolean(enableEvidence && cwd),
       workspaceBrief,
+      taskModelOverrides,
       moderator: {
         id: roster.moderator.id,
         name: roster.moderator.name,
+        avatar: roster.moderator.avatar || '主',
         badge: roster.moderator.badge,
-        color: roster.moderator.color,
       },
       participants: roster.participants.map(r => ({
         id: r.id,
         name: r.name,
+        avatar: r.avatar || r.name.slice(0, 1),
         badge: r.badge,
-        color: r.color,
-        isSkeptic: r.isSkeptic,
+        task: r.task || '',
+        description: r.description || '',
+        systemPrompt: r.systemPrompt || '',
+        routeOverride: r.routeOverride || null,
+        isSkeptic: Boolean(r.isSkeptic),
       })),
       blindEntries: [],
       roleAnchors: {},
@@ -200,9 +261,9 @@ export class DebateEngine {
 
   interject(debateId, { text, mentions = [] } = {}) {
     const clean = String(text ?? '').trim();
-    if (!clean) throw new Error('插话内容不能为空。');
+    if (!clean) throw new Error('消息内容不能为空。');
     const run = this.activeRuns.get(debateId);
-    if (!run) throw new Error('当前讨论未在运行中，可使用“回流二轮会诊”或重新发起讨论。');
+    if (!run) throw new Error('当前群聊未在运行中，请使用 sendUserMessage 自动唤醒续聊。');
 
     const validMentions = Array.isArray(mentions) && mentions.length > 0
       ? mentions
@@ -211,15 +272,147 @@ export class DebateEngine {
     const msg = {
       id: `msg_user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       roleId: 'user',
-      roleName: '用户',
-      roleBadge: 'USER',
+      roleName: '我',
+      roleAvatar: '我',
+      roleBadge: 'ME',
       text: clean,
       mentions: validMentions,
       createdAt: new Date().toISOString(),
     };
-    run.interjectionQueue.push(msg);
+    run.record.messages.push(msg);
+    run.pendingUserMessages.push(msg);
+    run.record.maxTurns = Math.max(run.record.maxTurns, run.record.turnCount + 2);
+    this.emit(run.record.sessionId, 'debate/message', { debateId, message: msg });
+    void this.#enqueuePersist(run);
     if (run.paused) this.resume(debateId);
     return msg;
+  }
+
+  async sendUserMessage({ cwd, sessionId, debateId = '', text, mentions = [], extraTurns = 2 } = {}) {
+    const clean = String(text ?? '').trim();
+    if (!clean) throw new Error('发送消息不能为空。');
+
+    const targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
+    if (targetId && this.activeRuns.has(targetId)) {
+      const msg = this.interject(targetId, { text: clean, mentions });
+      return { debateId: targetId, message: msg, activeDebate: this.activeRuns.get(targetId).record };
+    }
+
+    const record = await this.getSessionDebateSnapshot(cwd, sessionId, targetId);
+    if (!record) {
+      throw new Error('未找到当前群聊记录，请先新建一个群聊。');
+    }
+
+    const settings = await readGlobalSettings({ globalDir: this.globalDir });
+    const roster = this.#rebuildRosterFromRecord(record, settings);
+    const validMentions = Array.isArray(mentions) && mentions.length > 0
+      ? mentions
+      : extractRoleMentions(clean, roster.participants, 'user');
+
+    const msg = {
+      id: `msg_user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      roleId: 'user',
+      roleName: '我',
+      roleAvatar: '我',
+      roleBadge: 'ME',
+      text: clean,
+      mentions: validMentions,
+      createdAt: new Date().toISOString(),
+    };
+
+    record.messages.push(msg);
+    this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: msg });
+
+    const resumed = await this.#resumeRecordLifecycle(record, roster, settings, {
+      cwd: cwd || record.cwd,
+      sessionId: sessionId || record.sessionId,
+      extraTurns: Math.max(1, Math.min(20, Number(extraTurns) || (validMentions.length > 0 ? 2 : 3))),
+      pendingUserMessages: [msg],
+    });
+    return { debateId: record.id, message: msg, activeDebate: resumed.record, completion: resumed.completion };
+  }
+
+  async continueDebate({ cwd, sessionId, debateId = '', extraTurns = 4 } = {}) {
+    const add = Math.max(1, Math.min(20, Number(extraTurns) || 4));
+    const targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
+
+    const liveRun = targetId ? this.activeRuns.get(targetId) : undefined;
+    if (liveRun) {
+      liveRun.forceConverge = false;
+      liveRun.record.maxTurns = Math.min(60, (Number(liveRun.record.maxTurns) || 6) + add);
+      const sysMsg = {
+        id: `msg_sys_${Date.now()}`,
+        roleId: 'system',
+        roleName: '系统',
+        text: `已扩容 +${add} 步（当前上限 ${liveRun.record.maxTurns} 步）`,
+        createdAt: new Date().toISOString(),
+      };
+      liveRun.record.messages.push(sysMsg);
+      this.emit(liveRun.record.sessionId, 'debate/message', { debateId: liveRun.debateId, message: sysMsg });
+      if (liveRun.paused) this.resume(liveRun.debateId);
+      await this.#enqueuePersist(liveRun);
+      return {
+        debateId: liveRun.debateId,
+        activeDebate: liveRun.record,
+        extendedLive: true,
+        completion: liveRun.promise,
+      };
+    }
+
+    const record = await this.getSessionDebateSnapshot(cwd, sessionId, targetId);
+    if (!record) {
+      throw new Error('未找到可继续的群聊会话，请先新建群聊。');
+    }
+
+    const settings = await readGlobalSettings({ globalDir: this.globalDir });
+    const roster = this.#rebuildRosterFromRecord(record, settings);
+    const sysMsg = {
+      id: `msg_sys_${Date.now()}`,
+      roleId: 'system',
+      roleName: '系统',
+      text: `已续加 ${add} 步，群成员继续深入讨论`,
+      createdAt: new Date().toISOString(),
+    };
+    record.messages.push(sysMsg);
+    this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: sysMsg });
+
+    const resumed = await this.#resumeRecordLifecycle(record, roster, settings, {
+      cwd: cwd || record.cwd,
+      sessionId: sessionId || record.sessionId,
+      extraTurns: add,
+    });
+    return {
+      debateId: record.id,
+      activeDebate: resumed.record,
+      extendedLive: false,
+      completion: resumed.completion,
+    };
+  }
+
+  async deleteDebate({ cwd, sessionId, debateId }) {
+    const targetId = String(debateId ?? '').trim();
+    if (!targetId) throw new Error('缺少要删除的群聊 ID。');
+
+    if (this.activeRuns.has(targetId)) {
+      this.abort(targetId);
+      this.activeRuns.delete(targetId);
+    }
+    if (sessionId && this.latestDebateBySession.get(sessionId) === targetId) {
+      this.latestDebateBySession.delete(sessionId);
+    }
+    if (cwd) {
+      await deleteDebateRecord(cwd, targetId);
+    }
+
+    const recentDebates = cwd ? await listDebateRecords(cwd, 15) : [];
+    const activeDebate = recentDebates[0] || null;
+    if (sessionId && activeDebate) {
+      this.latestDebateBySession.set(sessionId, activeDebate.id);
+    }
+    if (sessionId) {
+      this.emit(sessionId, 'debate/deleted', { debateId: targetId, activeDebate });
+    }
+    return { deletedId: targetId, activeDebate, recentDebates };
   }
 
   pause(debateId) {
@@ -276,18 +469,14 @@ export class DebateEngine {
   }) {
     const record = await this.getSessionDebateSnapshot(cwd, sessionId, debateId);
     if (!record) {
-      throw new Error('未找到可回流的群组探讨记录，请先发起一次 /debate。');
+      throw new Error('未找到可回流的群聊记录，请先发起一次群聊。');
     }
     if (this.activeRuns.has(record.id)) {
-      throw new Error('该群组探讨正在运行中，请直接发送插话或等待收敛后再回流。');
+      throw new Error('该群聊正在运行中，请直接发送消息或等待本轮结束后再回流。');
     }
 
     const settings = await readGlobalSettings({ globalDir: this.globalDir });
-    const roster = resolveDebateRoster({
-      templateId: record.templateId,
-      participantIds: record.participants.map(p => p.id),
-      settings,
-    });
+    const roster = this.#rebuildRosterFromRecord(record, settings);
 
     const ledgerSummary = Array.isArray(ledgerEntries) && ledgerEntries.length > 0
       ? ledgerEntries.slice(-5).map(e => `- [${e.verdict}] ${e.hypothesisOrChange} => 结果: ${e.metrics}`).join('\n')
@@ -301,13 +490,14 @@ export class DebateEngine {
       gitDiffStat ? `**代码变更摘要 (Git Diff)**：\n\`\`\`text\n${gitDiffStat.slice(0, 3500)}\n\`\`\`` : '',
       logExcerpt ? `**运行/测试日志关键片段**：\n\`\`\`text\n${logExcerpt.slice(0, 3500)}\n\`\`\`` : '',
       '',
-      '请全体席位（尤其是原提案者与红队审视员）对照各自首轮预测与上述真实运行结果，进行根因归因复盘并给出修正后的实施方案与更新契约！',
+      '请全体成员对照各自判断与上述真实运行现象，进行根因复盘并给出修正后的下一步方案！',
     ].filter(Boolean).join('\n\n');
 
     record.messages.push({
       id: `msg_emp_${Date.now()}`,
       roleId: 'empirical-feedback',
       roleName: '结果回流反馈',
+      roleAvatar: '回',
       roleBadge: 'FEEDBACK',
       text: feedbackLines,
       mentions: [],
@@ -315,13 +505,37 @@ export class DebateEngine {
     });
 
     record.reopenCount = (record.reopenCount || 0) + 1;
+    return this.#resumeRecordLifecycle(record, roster, settings, {
+      cwd: cwd || record.cwd,
+      sessionId: sessionId || record.sessionId,
+      extraTurns: Math.max(2, Math.min(12, Number(extraTurns) || 4)),
+    });
+  }
+
+  #rebuildRosterFromRecord(record, settings) {
+    return resolveDebateRoster({
+      mode: record.mode || 'template',
+      templateId: record.templateId,
+      participantIds: (record.participants || []).map(p => p.id),
+      storedParticipants: record.participants,
+      settings,
+    });
+  }
+
+  async #resumeRecordLifecycle(record, roster, settings, { cwd, sessionId, extraTurns = 4, pendingUserMessages = [] }) {
+    if (cwd) record.cwd = cwd;
+    if (sessionId) record.sessionId = sessionId;
     record.phase = 'free_debate';
-    record.maxTurns = record.turnCount + Math.max(2, Math.min(10, Number(extraTurns) || 4));
+    record.maxTurns = record.turnCount + Math.max(1, Number(extraTurns) || 4);
     record.consecutiveMentionHops = 0;
     record.updatedAt = new Date().toISOString();
-    if (cwd) await saveDebateRecord(cwd, record);
+    if (record.cwd) await saveDebateRecord(record.cwd, record);
+    if (record.sessionId) this.latestDebateBySession.set(record.sessionId, record.id);
 
-    const runState = this.#createRunController(record.id, record, roster, settings, { skipBlindRound: true });
+    const runState = this.#createRunController(record.id, record, roster, settings, {
+      skipBlindRound: true,
+      pendingUserMessages,
+    });
     this.activeRuns.set(record.id, runState);
     runState.promise = this.#driveDebateLifecycle(runState).finally(() => {
       if (this.activeRuns.get(record.id) === runState) {
@@ -329,11 +543,11 @@ export class DebateEngine {
       }
     });
 
-    this.emit(sessionId, 'debate/state', { debateId: record.id, phase: record.phase, record });
+    this.emit(record.sessionId, 'debate/state', { debateId: record.id, phase: record.phase, record });
     return { debateId: record.id, record, completion: runState.promise };
   }
 
-  #createRunController(debateId, record, roster, settings, { skipBlindRound = false } = {}) {
+  #createRunController(debateId, record, roster, settings, { skipBlindRound = false, pendingUserMessages = [] } = {}) {
     return {
       debateId,
       record,
@@ -343,10 +557,32 @@ export class DebateEngine {
       paused: false,
       resumeResolver: null,
       forceConverge: false,
-      interjectionQueue: [],
+      pendingUserMessages: [...pendingUserMessages],
+      saveChain: Promise.resolve(),
       abortController: new AbortController(),
       promise: null,
     };
+  }
+
+  #emitActivity(run, roleId, roleName, detail = '') {
+    this.emit(run.record.sessionId, 'debate/activity', {
+      debateId: run.debateId,
+      roleId,
+      roleName,
+      detail,
+    });
+  }
+
+  #resolveEffectiveRoute(run, roleId) {
+    const taskOverride = run.record?.taskModelOverrides?.[roleId];
+    if (taskOverride?.provider && taskOverride?.model) {
+      return {
+        provider: taskOverride.provider,
+        model: taskOverride.model,
+        source: 'task-pinned',
+      };
+    }
+    return resolveRoleModelRoute(this.ctx, run.record.sessionId, roleId, run.settings);
   }
 
   async #waitIfPaused(run) {
@@ -357,48 +593,52 @@ export class DebateEngine {
     }
   }
 
-  async #persistAndBroadcast(run) {
-    run.record.updatedAt = new Date().toISOString();
-    if (run.record.cwd) {
-      await saveDebateRecord(run.record.cwd, run.record);
-    }
-    this.emit(run.record.sessionId, 'debate/state', {
-      debateId: run.debateId,
-      phase: run.record.phase,
-      record: run.record,
-    });
+  #enqueuePersist(run) {
+    run.saveChain = run.saveChain
+      .then(async () => {
+        run.record.updatedAt = new Date().toISOString();
+        if (run.record.cwd) {
+          await saveDebateRecord(run.record.cwd, run.record);
+        }
+        this.emit(run.record.sessionId, 'debate/state', {
+          debateId: run.debateId,
+          phase: run.record.phase,
+          record: run.record,
+        });
+      })
+      .catch(() => {});
+    return run.saveChain;
   }
 
   async #driveDebateLifecycle(run) {
     const { record } = run;
     try {
-      // Refresh latest settings right before execution so new model bindings take immediate effect.
       run.settings = await readGlobalSettings({ globalDir: this.globalDir });
 
       if (!run.skipBlindRound) {
         record.phase = 'blind_round';
-        await this.#persistAndBroadcast(run);
+        await this.#enqueuePersist(run);
         await this.#runBlindRound(run);
       }
 
       if (!run.forceConverge && !run.abortController.signal.aborted) {
         record.phase = 'free_debate';
-        await this.#persistAndBroadcast(run);
+        await this.#enqueuePersist(run);
         await this.#runFreeDebateLoop(run);
       }
 
       if (!run.abortController.signal.aborted) {
         record.phase = 'synthesizing';
-        await this.#persistAndBroadcast(run);
+        await this.#enqueuePersist(run);
         await this.#runSynthesis(run);
         record.phase = 'completed';
-        await this.#persistAndBroadcast(run);
+        await this.#enqueuePersist(run);
       }
       return record;
     } catch (error) {
       record.phase = run.abortController.signal.aborted ? 'aborted' : 'error';
       record.lastError = error instanceof Error ? error.message : String(error);
-      await this.#persistAndBroadcast(run);
+      await this.#enqueuePersist(run);
       this.emit(record.sessionId, 'debate/error', {
         debateId: run.debateId,
         error: record.lastError,
@@ -413,8 +653,10 @@ export class DebateEngine {
       return { traces: [], formattedBlock: '' };
     }
 
-    const route = resolveRoleModelRoute(this.ctx, record.sessionId, role.id, run.settings);
+    const route = this.#resolveEffectiveRoute(run, role.id);
     if (!route) return { traces: [], formattedBlock: '' };
+
+    this.#emitActivity(run, role.id, role.name, '正在检索相关代码与文件…');
 
     const plannerSystem = [
       `你是「${role.name}」的只读取证规划器。`,
@@ -427,7 +669,7 @@ export class DebateEngine {
       const planRes = await streamRoleLlm(this.ctx, {
         route,
         system: plannerSystem,
-        userText: `议题：${record.topic}\n\n工作区概览：\n${record.workspaceBrief || '(无)'}\n\n当前关注点：\n${contextSummary}`,
+        userText: `议题：${record.topic}\n${role.task ? `负责任务：${role.task}\n` : ''}\n工作区概览：\n${record.workspaceBrief || '(无)'}\n\n当前关注点：\n${contextSummary}`,
         maxTokens: 360,
         timeoutMs: 35_000,
         signal: run.abortController.signal,
@@ -435,7 +677,12 @@ export class DebateEngine {
       const parsed = extractFirstJsonObject(planRes.text);
       const queries = Array.isArray(parsed?.queries) ? parsed.queries : [];
       if (queries.length === 0) return { traces: [], formattedBlock: '' };
-      return executeEvidenceBatch(record.cwd, queries, maxQueries);
+      const batch = await executeEvidenceBatch(record.cwd, queries, maxQueries);
+      if (batch.traces.length > 0) {
+        const paths = batch.traces.map(t => t.path || t.kind).filter(Boolean).slice(0, 2).join(', ');
+        this.#emitActivity(run, role.id, role.name, `已查阅 ${paths}`);
+      }
+      return batch;
     } catch {
       return { traces: [], formattedBlock: '' };
     }
@@ -443,8 +690,10 @@ export class DebateEngine {
 
   async #streamRoleSpeech(run, role, { system, userText, tempId, maxTokens = 1600 }) {
     const { record } = run;
-    const route = resolveRoleModelRoute(this.ctx, record.sessionId, role.id, run.settings);
+    const route = this.#resolveEffectiveRoute(run, role.id);
     let lastEmit = 0;
+
+    this.#emitActivity(run, role.id, role.name, '正在组织发言…');
 
     const result = await streamRoleLlm(this.ctx, {
       route,
@@ -461,6 +710,7 @@ export class DebateEngine {
             tempMessageId: tempId,
             roleId: role.id,
             roleName: role.name,
+            roleAvatar: role.avatar || role.name?.slice(0, 1) || 'A',
             roleBadge: role.badge,
             modelRoute: route,
             text: fullText,
@@ -469,37 +719,48 @@ export class DebateEngine {
       },
     });
 
+    this.#emitActivity(run, role.id, role.name, '');
     return result;
   }
 
   /**
-   * Stage 1: Physical Blind Round.
-   * All deliberative roles analyze the topic in parallel with ZERO peer visibility,
-   * eliminating first-speaker anchoring and sycophancy.
+   * Stage 1: Parallel Independent Round 1.
+   * Prompts remain 100% isolated from peers, while each finished agent's message
+   * is committed and broadcast to the group chat IMMEDIATELY upon completion!
    */
   async #runBlindRound(run) {
     const { record, roster } = run;
     const participants = roster.participants;
+    const isTaskMode = record.mode === 'tasks';
 
-    const blindResults = await Promise.all(participants.map(async (role) => {
+    await Promise.all(participants.map(async (role) => {
       const evidence = await this.#planAndGatherRoleEvidence(
         run,
         role,
-        '首轮独立盲审立论：核查与议题最相关的核心代码实现、接口定义、配置或基准日志。',
+        role.task
+          ? `执行分配给你的分工任务：${role.task}`
+          : '首轮独立盲审立论：核查与议题最相关的核心代码实现、接口定义、配置或基准日志。',
         3,
       );
 
       const system = buildTopicFocusedSystemPrompt(role, {
         topic: record.topic,
         workspaceBrief: record.workspaceBrief,
-        antiSycophancyExtra: '【物理盲审隔离锁】当前为第 1 轮全员独立盲审，所有其他席位发言均已物理屏蔽。请完全基于自身专业视角与只读取证结果独立立论，控制在 450 字以内。',
+        antiSycophancyExtra: '【物理盲审隔离锁】当前为第 1 轮全员独立分析，其他成员的发言尚未公开。请完全基于自身分工与只读取证结果独立输出，控制在 420 字以内。',
       });
 
-      const userPrompt = [
-        `请针对以下议题发表你的【首轮独立盲审立论】：\n${record.topic}`,
-        evidence.formattedBlock ? `\n## 你刚刚执行的只读工作区取证结果\n${evidence.formattedBlock}` : '',
-        '\n请按以下紧凑结构输出：\n1. **核心判断与主张**（区分 `[Verified: path#Lx-Ly]` 与 `[Hypothesis]`）\n2. **代码、架构或理论依据**\n3. **关键风险与边界情况**\n4. **最小可复现验证方式与判据**',
-      ].filter(Boolean).join('\n');
+      const userPrompt = isTaskMode
+        ? [
+          `请完成分配给你的任务并在群聊中汇报核心发现：\n**你的分工任务**：${role.task}`,
+          record.sharedGoal ? `**群聊共享目标**：${record.sharedGoal}` : '',
+          evidence.formattedBlock ? `\n## 你刚刚执行的只读工作区取证结果\n${evidence.formattedBlock}` : '',
+          '\n请直奔主题输出（区分 `[Verified: path#Lx-Ly]` 与 `[Hypothesis]`）：\n1. **核查结论与关键发现**\n2. **涉及的代码/接口细节**\n3. **需要其他群成员配合或核对的点**',
+        ].filter(Boolean).join('\n')
+        : [
+          `请针对以下议题发表你的【首轮独立盲审立论】：\n${record.topic}`,
+          evidence.formattedBlock ? `\n## 你刚刚执行的只读工作区取证结果\n${evidence.formattedBlock}` : '',
+          '\n请按以下紧凑结构输出：\n1. **核心判断与主张**（区分 `[Verified: path#Lx-Ly]` 与 `[Hypothesis]`）\n2. **代码、架构或理论依据**\n3. **关键风险与边界情况**\n4. **最小可复现验证方式与判据**',
+        ].filter(Boolean).join('\n');
 
       const tempId = `blind_${role.id}_${Date.now()}`;
       const speech = await this.#streamRoleSpeech(run, role, {
@@ -510,12 +771,12 @@ export class DebateEngine {
       });
 
       const verified = verifyEvidenceCitations(speech.text, evidence.traces, []);
-      return {
-        id: `msg_blind_${role.id}_${Date.now()}`,
+      const entry = {
+        id: `msg_blind_${role.id}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         roleId: role.id,
         roleName: role.name,
+        roleAvatar: role.avatar || role.name.slice(0, 1),
         roleBadge: role.badge,
-        roleColor: role.color,
         isBlindOpening: true,
         modelRoute: speech.route,
         evidence: evidence.traces.map(t => ({ kind: t.kind, path: t.path || '', summary: t.summary })),
@@ -523,13 +784,11 @@ export class DebateEngine {
         unverifiedClaims: verified.unverifiedClaims,
         newlyVerifiedPaths: verified.newlyVerifiedPaths,
         text: verified.sanitizedText,
-        mentions: [],
+        mentions: extractRoleMentions(verified.sanitizedText, participants, role.id),
         createdAt: new Date().toISOString(),
       };
-    }));
 
-    // Commit all blind openings together ONLY AFTER every participant has finished!
-    for (const entry of blindResults) {
+      // Commit & broadcast IMMEDIATELY so fast agents appear in real time without waiting for slower peers!
       record.blindEntries.push(entry);
       record.messages.push(entry);
       record.roleAnchors[entry.roleId] = entry.text;
@@ -539,18 +798,9 @@ export class DebateEngine {
         }
       }
       this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: entry });
-    }
-  }
-
-  #drainInterjections(run) {
-    let drained = false;
-    while (run.interjectionQueue.length > 0) {
-      const msg = run.interjectionQueue.shift();
-      run.record.messages.push(msg);
-      this.emit(run.record.sessionId, 'debate/message', { debateId: run.debateId, message: msg });
-      drained = true;
-    }
-    return drained;
+      await this.#enqueuePersist(run);
+      return entry;
+    }));
   }
 
   async #selectNextSpeaker(run) {
@@ -558,22 +808,27 @@ export class DebateEngine {
     const participants = roster.participants;
     const byId = new Map(participants.map(p => [p.id, p]));
 
-    const nonBlindMessages = record.messages.filter(m => !m.isBlindOpening);
-    const lastMsg = nonBlindMessages[nonBlindMessages.length - 1];
-
-    // 1. Human interjection with explicit @mention takes immediate priority.
-    if (lastMsg && lastMsg.roleId === 'user' && Array.isArray(lastMsg.mentions) && lastMsg.mentions.length > 0) {
-      const target = byId.get(lastMsg.mentions[0]);
-      if (target) {
-        record.consecutiveMentionHops = 0;
-        return {
-          action: 'speak',
-          role: target,
-          routingReason: 'human-mention',
-          focusQuestion: `用户刚刚直接点名追问了你：「${lastMsg.text}」，请正面给出扎实回应。`,
-        };
+    // 1. Queued user message takes top priority even if another agent finished mid-flight!
+    while (run.pendingUserMessages.length > 0) {
+      const userMsg = run.pendingUserMessages.shift();
+      if (Array.isArray(userMsg.mentions) && userMsg.mentions.length > 0) {
+        const target = byId.get(userMsg.mentions[0]);
+        if (target) {
+          record.consecutiveMentionHops = 0;
+          return {
+            action: 'speak',
+            role: target,
+            routingReason: 'human-mention',
+            focusQuestion: `用户在群里直接点名追问了你：「${userMsg.text}」，请正面给出清晰回应。`,
+          };
+        }
       }
+      // User sent a general message without @mention -> ask coordinator to pick best responder
+      return this.#moderatorDecide(run, userMsg.text);
     }
+
+    const nonBlindMessages = record.messages.filter(m => !m.isBlindOpening && m.roleId !== 'system');
+    const lastMsg = nonBlindMessages[nonBlindMessages.length - 1];
 
     // 2. Agent-to-Agent @mention cross-examination (strictly capped at MAX_MENTION_HOPS = 2).
     if (
@@ -591,20 +846,32 @@ export class DebateEngine {
           action: 'speak',
           role: target,
           routingReason: `mention-hop-${record.consecutiveMentionHops}`,
-          focusQuestion: `${lastMsg.roleName} (@${lastMsg.roleId}) 刚刚向你发起了定向质询（当前连续追问第 ${record.consecutiveMentionHops}/${MAX_MENTION_HOPS} 跳），请逐条正面回应其质疑，禁止顾左右而言他。`,
+          focusQuestion: `${lastMsg.roleName} (@${lastMsg.roleId}) 刚刚向你发起了定向沟通（连续追问第 ${record.consecutiveMentionHops}/${MAX_MENTION_HOPS} 跳），请正面回应并对齐细节。`,
         };
       }
     }
 
-    // 3. Otherwise reset hop counter and invoke Moderator (max-disagreement routing).
+    // 3. Otherwise reset hop counter and invoke Moderator / Coordinator.
     record.consecutiveMentionHops = 0;
     return this.#moderatorDecide(run);
   }
 
-  async #moderatorDecide(run) {
+  async #moderatorDecide(run, latestUserPrompt = '') {
     const { record, roster } = run;
     const participants = roster.participants;
     const byId = new Map(participants.map(p => [p.id, p]));
+
+    if (participants.length === 1) {
+      return {
+        action: 'speak',
+        role: participants[0],
+        routingReason: 'single-agent',
+        focusQuestion: latestUserPrompt
+          ? `用户刚刚在群聊中发言：「${latestUserPrompt}」，请结合代码核实并回应。`
+          : '请补充完善未尽边界细节或验证步骤。',
+        moderatorNote: '',
+      };
+    }
 
     const speakCounts = new Map(participants.map(p => [p.id, 0]));
     for (const m of record.messages) {
@@ -613,37 +880,44 @@ export class DebateEngine {
       }
     }
 
-    const canConvergeNow = record.turnCount >= Math.min(participants.length, 3);
-    const route = resolveRoleModelRoute(this.ctx, record.sessionId, roster.moderator.id, run.settings);
+    const canConvergeNow = !latestUserPrompt && record.turnCount >= Math.min(participants.length, 3);
+    const route = this.#resolveEffectiveRoute(run, roster.moderator.id);
 
-    const recentSlice = record.messages.slice(-10).map((m) => {
-      const tag = m.isBlindOpening ? '[盲审立论]' : `[发言]`;
-      return `${tag} ${m.roleName} (@${m.roleId}):\n${m.text.slice(0, 650)}`;
-    }).join('\n\n---\n\n');
+    const recentSlice = record.messages
+      .filter(m => m.roleId !== 'system')
+      .slice(-10)
+      .map((m) => {
+        const tag = m.isBlindOpening ? '[首轮汇报]' : '[群聊发言]';
+        return `${tag} ${m.roleName} (@${m.roleId}):\n${m.text.slice(0, 650)}`;
+      })
+      .join('\n\n---\n\n');
 
     const countSummary = participants
-      .map(p => `- @${p.id} (${p.name}${p.isSkeptic ? ' · 红队审视员' : ''}): 自由交锋已发言 ${speakCounts.get(p.id)} 次`)
+      .map(p => `- @${p.id} (${p.name}${p.task ? ` · 任务: ${p.task.slice(0, 28)}` : ''}${p.isSkeptic ? ' · 红队审视员' : ''}): 自由讨论已发言 ${speakCounts.get(p.id)} 次`)
       .join('\n');
 
     const modSystem = [
       roster.moderator.systemPrompt,
-      '你是群组交锋调度器，请基于【最大未决架构/方法论分歧】决定下一步行动。',
+      '你是群组交锋调度器，请基于【最大未决分歧、跨任务接口对齐需求或用户最新问题】决定下一步行动。',
       '只输出一个严格 JSON 对象，二选一：',
-      '1) 点名发言：{"action": "speak", "speakTo": "<席位ID>", "focusQuestion": "<要求该席位直面的核心冲突或用户追问>", "moderatorNote": "<可选的一句话串场提示>"}',
+      '1) 点名发言：{"action": "speak", "speakTo": "<席位ID>", "focusQuestion": "<要求该成员回应的具体问题>", "moderatorNote": "<可选的一句话串场提示>"}',
       canConvergeNow
-        ? '2) 进入终局收敛：{"action": "converge", "reason": "<核心争点已充分交锋且具备明确验证方案>"}'
-        : '（注意：当前自由交锋轮次尚浅，本步禁止选 converge，必须选 speak 让正反观点正面碰撞！）',
+        ? '2) 进入终局收敛：{"action": "converge", "reason": "<核心问题已对齐且具备清晰方案>"}'
+        : '（注意：本步禁止选 converge，必须选 speak 推进群内协作或回应用户！）',
     ].join('\n');
+
+    this.#emitActivity(run, 'moderator', roster.moderator.name, '正在协调下一位发言成员…');
 
     try {
       const res = await streamRoleLlm(this.ctx, {
         route,
         system: modSystem,
-        userText: `议题：${record.topic}\n\n各席位发言统计：\n${countSummary}\n\n最近讨论记录：\n${recentSlice}`,
+        userText: `群聊主题：${record.topic}\n${latestUserPrompt ? `用户最新消息：${latestUserPrompt}\n` : ''}\n成员统计：\n${countSummary}\n\n最近群聊记录：\n${recentSlice}`,
         maxTokens: 380,
         timeoutMs: 40_000,
         signal: run.abortController.signal,
       });
+      this.#emitActivity(run, 'moderator', roster.moderator.name, '');
       const parsed = extractFirstJsonObject(res.text);
       if (parsed?.action === 'converge' && canConvergeNow) {
         return { action: 'converge', reason: String(parsed.reason || 'moderator-converged') };
@@ -656,16 +930,15 @@ export class DebateEngine {
             action: 'speak',
             role: chosen,
             routingReason: 'moderator-disagreement',
-            focusQuestion: String(parsed.focusQuestion || '请针对当前最核心的方法论分歧给出可验证论据。'),
+            focusQuestion: String(parsed.focusQuestion || '请针对当前群内最关键的分歧或接口衔接给出核实依据。'),
             moderatorNote: typeof parsed.moderatorNote === 'string' ? parsed.moderatorNote.trim() : '',
           };
         }
       }
     } catch {
-      // Fall through to deterministic least-spoken fallback.
+      this.#emitActivity(run, 'moderator', roster.moderator.name, '');
     }
 
-    // Deterministic fallback: pick least-spoken role (prioritizing skeptic on ties).
     const sorted = [...participants].sort((a, b) => {
       const diff = (speakCounts.get(a.id) || 0) - (speakCounts.get(b.id) || 0);
       if (diff !== 0) return diff;
@@ -676,29 +949,27 @@ export class DebateEngine {
       action: 'speak',
       role: sorted[0],
       routingReason: 'fallback-least-spoken',
-      focusQuestion: '请针对前序发言中的薄弱假设或未核实论断发表独立批评或补充实证方案。',
+      focusQuestion: latestUserPrompt
+        ? `请回应用户刚才在群里的提问：「${latestUserPrompt}」`
+        : '请对照其他群成员的发现，指出潜在冲突、边界遗漏或补充具体落地方案。',
       moderatorNote: '',
     };
   }
 
-  /**
-   * Assemble layered context window so roles NEVER suffer from cross-round amnesia
-   * (`dsh-debate-plugin` bug) while keeping token growth strictly bounded.
-   */
   buildRoleTurnPrompt(record, role, focusQuestion = '') {
-    const ownAnchor = record.roleAnchors[role.id] || '(无首轮盲审底牌)';
+    const ownAnchor = record.roleAnchors[role.id] || '(无首轮记录)';
     const ownLaterMsgs = record.messages
       .filter(m => !m.isBlindOpening && m.roleId === role.id)
-      .map((m, idx) => `第 ${idx + 1} 次交锋摘要: ${m.text.slice(0, 280)}`)
+      .map((m, idx) => `第 ${idx + 1} 次发言摘要: ${m.text.slice(0, 280)}`)
       .join('\n');
 
-    const nonBlind = record.messages.filter(m => !m.isBlindOpening);
+    const nonBlind = record.messages.filter(m => !m.isBlindOpening && m.roleId !== 'system');
     const recentWindow = nonBlind.slice(-8);
     const olderCount = Math.max(0, nonBlind.length - recentWindow.length);
 
     const blindDigest = record.blindEntries
       .filter(b => b.roleId !== role.id)
-      .map(b => `- [${b.roleName} (@${b.roleId})] 首轮核心主张：\n${b.text.slice(0, 360)}`)
+      .map(b => `- [${b.roleName} (@${b.roleId})] 首轮汇报：\n${b.text.slice(0, 360)}`)
       .join('\n\n');
 
     const recentTranscript = recentWindow
@@ -708,11 +979,11 @@ export class DebateEngine {
     const sections = [
       `## 1. 你的首轮独立盲审底牌（跨轮记忆锚点）\n${ownAnchor}`,
       ownLaterMsgs ? `## 2. 你此前在群聊中的历次表态\n${ownLaterMsgs}` : '',
-      blindDigest ? `## 3. 同行席位首轮盲审主张概览\n${blindDigest}` : '',
-      olderCount > 0 ? `> 注：较早的 ${olderCount} 条交锋已折叠，以下为最近 ${recentWindow.length} 条完整群聊记录。` : '',
-      recentTranscript ? `## 4. 最近群聊交锋全文\n${recentTranscript}` : '',
+      blindDigest ? `## 3. 其他群成员首轮汇报概览\n${blindDigest}` : '',
+      olderCount > 0 ? `> 注：较早的 ${olderCount} 条消息已折叠，以下为最近 ${recentWindow.length} 条群聊记录。` : '',
+      recentTranscript ? `## 4. 最近群聊记录\n${recentTranscript}` : '',
       `## 5. 本步聚焦任务（最高优先级）\n${focusQuestion}`,
-      '输出要求：控制在 400 字以内；直接切入争点，严禁客套寒暄与“我非常赞同前几位专家”式顺从开场！如需向某位席位发起追问，请在末尾显式写 `@席位ID`（如 `@skeptic`、`@innovator`）。',
+      '输出要求：控制在 380 字以内；像真实技术群聊一样直接回应争点或对表细节，严禁客套寒暄与无依据附和！如需追问其他成员，请在末尾写 `@成员ID`（如 `@agent1`、`@skeptic`）。',
     ];
 
     return sections.filter(Boolean).join('\n\n');
@@ -724,8 +995,6 @@ export class DebateEngine {
     while (record.turnCount < record.maxTurns && !run.forceConverge && !run.abortController.signal.aborted) {
       await this.#waitIfPaused(run);
       if (run.forceConverge || run.abortController.signal.aborted) break;
-
-      this.#drainInterjections(run);
 
       const decision = await this.#selectNextSpeaker(run);
       if (decision.action === 'converge') {
@@ -774,8 +1043,8 @@ export class DebateEngine {
         id: `msg_${Date.now()}_${speaker.id}`,
         roleId: speaker.id,
         roleName: speaker.name,
+        roleAvatar: speaker.avatar || speaker.name.slice(0, 1),
         roleBadge: speaker.badge,
-        roleColor: speaker.color,
         isBlindOpening: false,
         routingReason: decision.routingReason,
         mentionHop: record.consecutiveMentionHops,
@@ -792,81 +1061,91 @@ export class DebateEngine {
       record.messages.push(msg);
       record.turnCount += 1;
       this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: msg });
-      await this.#persistAndBroadcast(run);
+      await this.#enqueuePersist(run);
     }
   }
 
   async #runSynthesis(run) {
     const { record, roster } = run;
-    const route = resolveRoleModelRoute(this.ctx, record.sessionId, roster.moderator.id, run.settings);
+    const route = this.#resolveEffectiveRoute(run, roster.moderator.id);
 
-    const fullDigest = record.messages.map((m) => {
-      const stageTag = m.isBlindOpening ? '[盲审]' : '[交锋]';
-      return `${stageTag} ${m.roleName} (@${m.roleId}):\n${m.text}`;
-    }).join('\n\n---\n\n').slice(-22_000);
+    this.#emitActivity(run, 'moderator', roster.moderator.name, '正在生成群小结…');
+
+    const fullDigest = record.messages
+      .filter(m => m.roleId !== 'system')
+      .map((m) => {
+        const stageTag = m.isBlindOpening ? '[首轮]' : '[群聊]';
+        return `${stageTag} ${m.roleName} (@${m.roleId}):\n${m.text}`;
+      })
+      .join('\n\n---\n\n')
+      .slice(-22_000);
 
     const synthSystem = [
       roster.moderator.systemPrompt,
-      '现在请对整场群组探讨做【反和稀泥终局收敛与监督契约提取】。',
-      '铁律：必须原汁原味保留红队审视员（@skeptic）及其他少数派尚未被完全证伪的异议，严禁强行抹平！',
+      '现在请对整场群聊做【反和稀泥终局收敛与监督契约提取】。',
+      '铁律：整合清晰的下一步执行方案，并完整保留群内尚未被完全排除的风险提示或不同意见，严禁强行抹平！',
       '请输出严格 JSON 对象，结构如下：',
       JSON.stringify({
-        recommendedDirection: '分步骤的可执行实施方案与最小可复现验证步骤',
-        evidenceSummary: ['经核实的关键代码/配置/文档依据 1', '依据 2'],
-        preservedDissent: ['保留的少数派异议或高危边界风险 1', '异议 2'],
-        falsificationCriteria: '明确的测试/指标证伪条件与止损线',
+        recommendedDirection: '分步骤的可执行实施方案与最小验证步骤',
+        evidenceSummary: ['经核实的关键代码/配置/日志依据 1', '依据 2'],
+        preservedDissent: ['待留意的边界风险或不同意见 1'],
+        falsificationCriteria: '明确的测试/现象叫停条件与回群复盘判据',
         draftContract: {
           objective: '一句话执行核心目标',
           immutablePaths: ['tests/', 'eval.py'],
           allowedPaths: ['允许修改的模块/配置路径'],
-          lockedInvariants: ['变更边界约束 1', '测试与验证完整性要求 2'],
-          falsificationRule: '验证未达预期触发回流会诊的具体判据',
+          lockedInvariants: ['变更边界约束 1', '验证完整性要求 2'],
+          falsificationRule: '验证未达预期触发回群重聊的具体判据',
         },
       }, null, 2),
     ].join('\n');
 
-    const res = await streamRoleLlm(this.ctx, {
-      route,
-      system: synthSystem,
-      userText: `探讨议题：${record.topic}\n\n已核实工作区路径：${record.verifiedPathRegistry.join(', ') || '(无)'}\n\n完整探讨记录：\n${fullDigest}`,
-      maxTokens: 2200,
-      timeoutMs: 90_000,
-      signal: run.abortController.signal,
-    });
+    try {
+      const res = await streamRoleLlm(this.ctx, {
+        route,
+        system: synthSystem,
+        userText: `群聊主题：${record.topic}\n\n已核实工作区路径：${record.verifiedPathRegistry.join(', ') || '(无)'}\n\n完整群聊记录：\n${fullDigest}`,
+        maxTokens: 2200,
+        timeoutMs: 90_000,
+        signal: run.abortController.signal,
+      });
 
-    const parsed = extractFirstJsonObject(res.text);
-    const skepticMsgs = record.messages.filter(m => m.roleId === 'skeptic');
-    const fallbackDissent = skepticMsgs.length > 0
-      ? [`红队审视员 (@skeptic) 提示风险：${skepticMsgs[skepticMsgs.length - 1].text.slice(0, 260)}`]
-      : ['需在实际验证步骤中严格排查是否存在隐性边界回归。'];
+      const parsed = extractFirstJsonObject(res.text);
+      const skepticMsgs = record.messages.filter(m => m.roleId === 'skeptic');
+      const fallbackDissent = skepticMsgs.length > 0
+        ? [`红队审视员 (@skeptic) 提示风险：${skepticMsgs[skepticMsgs.length - 1].text.slice(0, 260)}`]
+        : [];
 
-    const preservedDissent = Array.isArray(parsed?.preservedDissent) && parsed.preservedDissent.length > 0
-      ? parsed.preservedDissent.map(String)
-      : fallbackDissent;
+      const preservedDissent = Array.isArray(parsed?.preservedDissent)
+        ? parsed.preservedDissent.map(String).filter(Boolean)
+        : fallbackDissent;
 
-    const draftContract = normalizeSupervisionContract({
-      sourceDebateId: record.id,
-      objective: parsed?.draftContract?.objective || `按研讨收敛路线执行：${record.topic}`,
-      immutablePaths: parsed?.draftContract?.immutablePaths,
-      allowedPaths: parsed?.draftContract?.allowedPaths,
-      lockedInvariants: parsed?.draftContract?.lockedInvariants,
-      falsificationRule: parsed?.draftContract?.falsificationRule || parsed?.falsificationCriteria,
-      preservedRisks: preservedDissent,
-    });
+      const draftContract = normalizeSupervisionContract({
+        sourceDebateId: record.id,
+        objective: parsed?.draftContract?.objective || `按群聊结论执行：${record.topic}`,
+        immutablePaths: parsed?.draftContract?.immutablePaths,
+        allowedPaths: parsed?.draftContract?.allowedPaths,
+        lockedInvariants: parsed?.draftContract?.lockedInvariants,
+        falsificationRule: parsed?.draftContract?.falsificationRule || parsed?.falsificationCriteria,
+        preservedRisks: preservedDissent,
+      });
 
-    record.synthesis = {
-      recommendedDirection: typeof parsed?.recommendedDirection === 'string' && parsed.recommendedDirection.trim()
-        ? parsed.recommendedDirection.trim()
-        : res.text,
-      evidenceSummary: Array.isArray(parsed?.evidenceSummary) ? parsed.evidenceSummary.map(String) : [],
-      preservedDissent,
-      falsificationCriteria: typeof parsed?.falsificationCriteria === 'string' && parsed.falsificationCriteria.trim()
-        ? parsed.falsificationCriteria.trim()
-        : draftContract.falsificationRule,
-      draftContract,
-      synthesizedBy: res.route,
-      completedAt: new Date().toISOString(),
-    };
+      record.synthesis = {
+        recommendedDirection: typeof parsed?.recommendedDirection === 'string' && parsed.recommendedDirection.trim()
+          ? parsed.recommendedDirection.trim()
+          : res.text,
+        evidenceSummary: Array.isArray(parsed?.evidenceSummary) ? parsed.evidenceSummary.map(String) : [],
+        preservedDissent,
+        falsificationCriteria: typeof parsed?.falsificationCriteria === 'string' && parsed.falsificationCriteria.trim()
+          ? parsed.falsificationCriteria.trim()
+          : draftContract.falsificationRule,
+        draftContract,
+        synthesizedBy: res.route,
+        completedAt: new Date().toISOString(),
+      };
+    } finally {
+      this.#emitActivity(run, 'moderator', roster.moderator.name, '');
+    }
   }
 }
 
@@ -881,9 +1160,9 @@ export function buildHandoffExecutionPrompt(debateRecord, contract) {
 
   return [
     `<debate_execution_handoff debate_id="${debateRecord?.id || 'manual'}" contract_id="${contract.id}">`,
-    `## 多 Agent 研讨收敛执行任务：${debateRecord?.topic || contract.objective}`,
+    `## 多 Agent 群聊移交执行任务：${debateRecord?.topic || contract.objective}`,
     '',
-    '### 1. 收敛实施方案与验证步骤',
+    '### 1. 讨论结论与实施步骤',
     syn?.recommendedDirection || contract.objective,
     '',
     '### 2. 独立执行督导硬红线（后台 Supervisor Agent 已挂载实时巡检）',
@@ -893,8 +1172,8 @@ export function buildHandoffExecutionPrompt(debateRecord, contract) {
       : '',
     invariantLines,
     '',
-    dissentLines ? `### 3. 研讨保留的少数派风险提示（实施时重点防范）\n${dissentLines}\n` : '',
-    `### 4. 证伪与止损条件\n${contract.falsificationRule}`,
+    dissentLines ? `### 3. 待留意的边界风险与不同意见\n${dissentLines}\n` : '',
+    `### 4. 叫停与止损条件\n${contract.falsificationRule}`,
     '',
     '> 请严格遵循上述变更边界与验证完整性要求开始执行，并在完成后汇报真实测试/验证结果与相关路径。',
     '</debate_execution_handoff>',

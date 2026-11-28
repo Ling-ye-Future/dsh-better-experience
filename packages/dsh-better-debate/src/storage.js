@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -138,11 +138,20 @@ export function formatDebateMarkdown(record) {
     '',
     `- **讨论 ID**：\`${record.id}\``,
     `- **状态**：\`${record.phase}\``,
-    `- **阵容模板**：\`${record.templateId}\``,
+    `- **模式 / 模板**：\`${record.mode === 'tasks' ? '自由分工' : record.templateId}\``,
+    `- **步数进度**：\`${record.turnCount ?? 0}/${record.maxTurns ?? 0}\``,
     `- **创建时间**：${record.createdAt}`,
     `- **更新时间**：${record.updatedAt}`,
     '',
   ];
+
+  if (record.mode === 'tasks' && Array.isArray(record.participants) && record.participants.length > 0) {
+    lines.push('## 群成员分工清单', '');
+    for (const p of record.participants) {
+      lines.push(`- **${p.name}** (\`@${p.id}\`)：${p.task || p.description || '-'}`);
+    }
+    lines.push('');
+  }
 
   if (Array.isArray(record.blindEntries) && record.blindEntries.length > 0) {
     lines.push('## 一、首轮物理盲审独立立论（互不可见）', '');
@@ -162,8 +171,12 @@ export function formatDebateMarkdown(record) {
   if (chatMessages.length > 0) {
     lines.push('## 二、混合调度群组交锋记录', '');
     for (const msg of chatMessages) {
+      if (msg.roleId === 'system') {
+        lines.push(`> 系统提示：${msg.text || ''}`, '');
+        continue;
+      }
       const speaker = msg.roleId === 'user'
-        ? '用户（插话/补充）'
+        ? '我（用户插话/追问）'
         : msg.roleId === 'empirical-feedback'
           ? '执行结果回流反馈'
           : `${msg.roleName || msg.roleId}${msg.modelRoute ? ` (\`${msg.modelRoute.provider}/${msg.modelRoute.model}\`)` : ''}`;
@@ -221,6 +234,18 @@ export async function readDebateRecord(cwd, debateId) {
   if (!root || !debateId) return null;
   const jsonPath = path.join(root, 'debates', `${sanitizeFileSegment(debateId)}.json`);
   return readJsonSafe(jsonPath, null);
+}
+
+export async function deleteDebateRecord(cwd, debateId) {
+  const root = workspaceDebateRoot(cwd);
+  if (!root || !debateId) return false;
+  const safeId = sanitizeFileSegment(debateId);
+  const debatesDir = path.join(root, 'debates');
+  await Promise.all([
+    rm(path.join(debatesDir, `${safeId}.json`), { force: true }),
+    rm(path.join(debatesDir, `${safeId}.md`), { force: true }),
+  ]);
+  return true;
 }
 
 export async function listDebateRecords(cwd, limit = 15) {

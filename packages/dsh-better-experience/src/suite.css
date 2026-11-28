@@ -81,6 +81,12 @@
   font-weight: 600;
 }
 
+.dbe-hub-debate[data-active="true"] {
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 13%, transparent);
+  font-weight: 600;
+}
+
 .dbe-hub-supervise[data-verdict="PASS"] {
   color: var(--dsw-alias-state-success-primary, #16a34a);
   background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 13%, transparent);
