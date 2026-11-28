@@ -24,7 +24,7 @@ export const SUITE_MODULES = [
   {
     entryId: 'exp-agent-toolkit',
     packageName: '@local/dsh-agent-toolkit',
-    version: '0.1.0',
+    version: '0.1.1',
     origin: 'new',
     requiresSidebar: false,
     titleZh: 'Agent 工具箱',

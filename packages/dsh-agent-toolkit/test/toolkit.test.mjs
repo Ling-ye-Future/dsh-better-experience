@@ -183,18 +183,101 @@ test('boost projection, host slash commands, and built client bundle register cl
   assert.equal(assembly.sections[1].name, BOOST_SECTION_NAME);
   assert.equal(applyBoostAssembly(assembly, { boostActive: true }), false);
 
-  const registeredCommands = new Map();
-  const mockCtx = {
-    sessionProjections: { register() {}, stateOf: () => state, snapshot: () => ({ values: { [BOOST_PROJECTION_KEY]: view } }) },
-    commands: { register(def) { registeredCommands.set(def.name, def); return () => {}; } },
-    webServer: { register() { return () => {}; } },
-    on() { return () => {}; },
-    effect(fn) { fn(); },
-    inject(_deps, fn) { fn(mockCtx); },
-  };
-  applyHost(mockCtx, {});
-  for (const cmd of ['boost', 'checkpoint', 'rewind', 'review', 'remember', 'learn', 'init']) {
-    assert.equal(registeredCommands.has(cmd), true, `Expected slash command /${cmd}`);
+  const tmpRpcDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-rpc-'));
+  try {
+    await runGitRaw(['init'], { cwd: tmpRpcDir });
+    await runGitRaw(['config', 'user.name', 'RPC Test'], { cwd: tmpRpcDir });
+    await runGitRaw(['config', 'user.email', 'rpc@example.com'], { cwd: tmpRpcDir });
+    await writeFile(path.join(tmpRpcDir, 'demo.js'), 'export const demo = 1;\n', 'utf8');
+
+    const registeredCommands = new Map();
+    let rpcRoute;
+    const mockSession = { header: { id: 's1', cwd: tmpRpcDir }, seq: 1 };
+    const mockAgent = { session: mockSession, steer() {} };
+    const serviceRegistry = {
+      sessionProjections: {
+        register() {},
+        stateOf: () => state,
+        snapshot: () => ({ values: { [BOOST_PROJECTION_KEY]: view } }),
+      },
+      systemPrompt: {},
+      commands: {
+        register(def) { registeredCommands.set(def.name, def); return () => {}; },
+        async execute(_agent, cmdLine) { return { kind: 'success', text: cmdLine }; },
+      },
+      webServer: {
+        register(route) { rpcRoute = route; return () => {}; },
+      },
+      sessions: {
+        get: id => (id === 's1' ? mockSession : undefined),
+      },
+      agents: {
+        get: id => (id === 's1' ? mockAgent : undefined),
+      },
+    };
+
+    const makeStrictCordisProxy = (allowedDeps) => {
+      const allowed = new Set([...allowedDeps, 'get', 'effect', 'on', 'inject', 'then']);
+      const base = {
+        get(name) { return serviceRegistry[name]; },
+        on() { return () => {}; },
+        effect(fn) { fn(); },
+        inject(deps, fn) { fn(makeStrictCordisProxy(deps)); },
+      };
+      return new Proxy(base, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'symbol') return Reflect.get(target, prop, receiver);
+          if (!allowed.has(prop)) {
+            throw new Error(`cannot get property "${String(prop)}" without inject`);
+          }
+          if (prop in target) return Reflect.get(target, prop, receiver);
+          return serviceRegistry[prop];
+        },
+      });
+    };
+
+    applyHost(makeStrictCordisProxy([]), {});
+    for (const cmd of ['boost', 'checkpoint', 'rewind', 'review', 'remember', 'learn', 'init']) {
+      assert.equal(registeredCommands.has(cmd), true, `Expected slash command /${cmd}`);
+    }
+    assert.equal(rpcRoute?.path, '/agent-toolkit/api/rpc');
+
+    const invokeRpc = async (payload) => {
+      let status = 0;
+      let rawBody = '';
+      const req = {
+        method: 'POST',
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(JSON.stringify(payload), 'utf8');
+        },
+      };
+      const res = {
+        writeHead(code) { status = code; },
+        end(chunk) { rawBody = String(chunk ?? ''); },
+      };
+      await rpcRoute.handler(req, res);
+      return { status, body: JSON.parse(rawBody) };
+    };
+
+    const overviewRes = await invokeRpc({ action: 'overview', sessionId: 's1' });
+    assert.equal(overviewRes.status, 200);
+    assert.equal(overviewRes.body.ok, true);
+    assert.equal(overviewRes.body.boost.active, true);
+    assert.equal(overviewRes.body.checkpoints.available, true);
+
+    const boostStateRes = await invokeRpc({ action: 'boost-state', sessionId: 's1' });
+    assert.equal(boostStateRes.status, 200);
+    assert.equal(boostStateRes.body.ok, true);
+
+    const ckptRes = await invokeRpc({ action: 'checkpoint-create', sessionId: 's1', label: 'Strict proxy snapshot' });
+    assert.equal(ckptRes.status, 200);
+    assert.equal(ckptRes.body.ok, true);
+
+    const runCmdRes = await invokeRpc({ action: 'run-command', sessionId: 's1', commandLine: '/boost' });
+    assert.equal(runCmdRes.status, 200);
+    assert.equal(runCmdRes.body.ok, true);
+  } finally {
+    await rm(tmpRpcDir, { recursive: true, force: true });
   }
 
   const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');

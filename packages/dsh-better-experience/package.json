@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-experience",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Plan, Better View, Grill-Me, Better SSH, Git SCM, Capability Panel, Notice, Collaboration Preset, and Context.",
   "type": "module",
@@ -70,7 +70,7 @@
     "dsh-preset-collaboration-prompt": "1.0.0",
     "@local/dsh-grill-me": "0.1.1",
     "@local/dsh-better-view": "0.1.2",
-    "@local/dsh-agent-toolkit": "0.1.0"
+    "@local/dsh-agent-toolkit": "0.1.1"
   },
   "bundledDependencies": [
     "@local/dsh-better-plan",

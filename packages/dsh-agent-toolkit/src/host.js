@@ -125,12 +125,27 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function readService(ctx, name) {
+  try {
+    const direct = ctx?.[name];
+    if (direct !== undefined && direct !== null) return direct;
+  } catch {
+    // Uninjected Cordis service property throws; fall back to passive reflective lookup.
+  }
+  try {
+    if (typeof ctx?.get === 'function') return ctx.get(name, false);
+  } catch {
+    // Service unavailable in this runtime.
+  }
+  return undefined;
+}
+
 async function resolveSessionCwd(ctx, sessionId) {
   if (typeof sessionId !== 'string' || !sessionId) return '';
-  const liveCwd = ctx.sessions?.get?.(sessionId)?.header?.cwd;
+  const liveCwd = readService(ctx, 'sessions')?.get?.(sessionId)?.header?.cwd;
   if (typeof liveCwd === 'string' && liveCwd) return liveCwd;
   try {
-    const persistence = ctx.get?.('sessionPersistence');
+    const persistence = readService(ctx, 'sessionPersistence');
     const stat = await persistence?.stat?.(sessionId);
     if (typeof stat?.header?.cwd === 'string') return stat.header.cwd;
   } catch {
@@ -140,20 +155,22 @@ async function resolveSessionCwd(ctx, sessionId) {
 }
 
 async function resolveSessionAgent(ctx, sessionId) {
-  if (typeof ctx.typert?.lookups?.resolve === 'function') {
-    return ctx.typert.lookups.resolve('agent', sessionId);
+  const typert = readService(ctx, 'typert');
+  if (typeof typert?.lookups?.resolve === 'function') {
+    return typert.lookups.resolve('agent', sessionId);
   }
-  const direct = ctx.agents?.get?.(sessionId);
+  const direct = readService(ctx, 'agents')?.get?.(sessionId);
   if (direct) return direct;
   throw new Error(`Unable to resolve live agent for session "${sessionId}"`);
 }
 
 function readBoostSnapshot(ctx, sessionId) {
-  const session = ctx.sessions?.get?.(sessionId);
-  if (!session || !ctx.sessionProjections) {
+  const session = readService(ctx, 'sessions')?.get?.(sessionId);
+  const projections = readService(ctx, 'sessionProjections');
+  if (!session || !projections) {
     return { active: false, pending: false };
   }
-  const snap = ctx.sessionProjections.snapshot(session, [BOOST_PROJECTION_KEY]);
+  const snap = projections.snapshot(session, [BOOST_PROJECTION_KEY]);
   return snap?.values?.[BOOST_PROJECTION_KEY] ?? { active: false, pending: false };
 }
 
@@ -344,12 +361,12 @@ export function apply(ctx, rawConfig) {
     }
   });
 
-  ctx.inject(['webServer'], (webScope) => {
+  ctx.inject(['webServer', 'sessions'], (webScope) => {
     const dispose = webScope.webServer.register({
       kind: 'exact',
       path: '/agent-toolkit/api/rpc',
       handler: async (req, res) => {
-        const rejection = checkAdmission(webScope.get?.('connection'), req);
+        const rejection = checkAdmission(readService(webScope, 'connection'), req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
 
@@ -370,7 +387,7 @@ export function apply(ctx, rawConfig) {
             const agent = await resolveSessionAgent(webScope, sessionId);
             const cur = effectiveBoostActive(readBoostSnapshot(webScope, agent.session?.header?.id ?? sessionId));
             const desired = typeof body.active === 'boolean' ? body.active : !cur;
-            const commands = agent?.ctx?.get?.('commands') ?? webScope.get?.('commands');
+            const commands = readService(agent?.ctx, 'commands') ?? readService(webScope, 'commands');
             if (!commands?.execute) throw new Error('Commands runtime unavailable');
             if (cur !== desired) {
               await commands.execute(agent, desired ? '/boost' : '/boost off', [], AbortSignal.timeout(10_000));
@@ -384,7 +401,7 @@ export function apply(ctx, rawConfig) {
               return sendJson(res, 400, { ok: false, error: 'unsupported-command' });
             }
             const agent = await resolveSessionAgent(webScope, sessionId);
-            const commands = agent?.ctx?.get?.('commands') ?? webScope.get?.('commands');
+            const commands = readService(agent?.ctx, 'commands') ?? readService(webScope, 'commands');
             if (!commands?.execute) throw new Error('Commands runtime unavailable');
             const outcome = await commands.execute(agent, commandLine, [], AbortSignal.timeout(15_000));
             return sendJson(res, 200, { ok: true, outcome });

@@ -6,9 +6,9 @@ DSH Better Experience 为 DeepSeek Harness（DSH）提供需求澄清、计划�
 
 | 你需要什么 | 安装包 |
 | --- | --- |
-| 一次安装整套增强功能 | [Better Experience](./packages/dsh-better-experience/README.md) · `dsh-better-experience-0.1.4.tgz` |
+| 一次安装整套增强功能 | [Better Experience](./packages/dsh-better-experience/README.md) · `dsh-better-experience-0.1.5.tgz` |
 | 先澄清需求，再进入计划与审批 | [Grill-Me](./packages/dsh-grill-me/README.md) · `dsh-grill-me-0.1.1.tgz` |
-| Git 快照与恢复、代码审查、项目记忆和 Boost | [Agent Toolkit](./packages/dsh-agent-toolkit/README.md) · `dsh-agent-toolkit-0.1.0.tgz` |
+| Git 快照与恢复、代码审查、项目记忆和 Boost | [Agent Toolkit](./packages/dsh-agent-toolkit/README.md) · `dsh-agent-toolkit-0.1.1.tgz` |
 | 在 DSH 侧栏预览、批注和编辑文档 | [Better View](./packages/dsh-better-view/README.md) · `dsh-better-view-0.1.2.tgz` |
 
 聚合套件已包含这三个独立插件，无需再装一遍。单独安装时，Better View 和 Agent Toolkit 的侧栏界面依赖 Better Sidebar。
@@ -19,7 +19,7 @@ DSH Better Experience 为 DeepSeek Harness（DSH）提供需求澄清、计划�
 
 ```powershell
 dsh --version
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-0.1.4.tgz" -ErrorAction Stop).Path
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-0.1.5.tgz" -ErrorAction Stop).Path
 dsh plugin --profile desktop add "$archive"
 ```
 

@@ -552,7 +552,7 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
 
 function buildRemoteCommandExecutor(ctx, sessionId) {
   try {
-    const remoteCommands = ctx.get?.('remote.commands') ?? ctx.remote?.commands;
+    const remoteCommands = ctx.get?.('remote.commands', false);
     if (typeof remoteCommands?.execute === 'function') {
       return async (commandLine) => {
         const result = await remoteCommands.execute(sessionId, commandLine, []);
@@ -624,7 +624,7 @@ export function apply(ctx) {
     });
   } else {
     try {
-      const sb = ctx.get?.('betterSidebar') ?? ctx.betterSidebar;
+      const sb = ctx.get?.('betterSidebar', false);
       if (sb) ctx.effect(() => registerSidebarTab(sb), 'dsh-agent-toolkit: better-sidebar tab');
     } catch {
       // Optional surface unavailable.
