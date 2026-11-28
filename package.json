@@ -1,6 +1,6 @@
 {
   "name": "dsh-better-experience-monorepo",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Monorepo for DSH Better Experience suite and its standalone plugins (@local/dsh-grill-me, @local/dsh-better-view, @local/dsh-agent-toolkit, @local/dsh-better-experience).",
   "type": "module",

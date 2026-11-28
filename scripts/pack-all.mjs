@@ -13,7 +13,7 @@ const TARGETS = [
   { dir: path.join(repoRoot, 'packages', 'dsh-grill-me'), outName: 'dsh-grill-me-0.1.1.tgz' },
   { dir: path.join(repoRoot, 'packages', 'dsh-better-view'), outName: 'dsh-better-view-0.1.2.tgz' },
   { dir: path.join(repoRoot, 'packages', 'dsh-agent-toolkit'), outName: 'dsh-agent-toolkit-0.1.0.tgz' },
-  { dir: path.join(repoRoot, 'packages', 'dsh-better-experience'), outName: 'dsh-better-experience-0.1.3.tgz' },
+  { dir: path.join(repoRoot, 'packages', 'dsh-better-experience'), outName: 'dsh-better-experience-0.1.4.tgz' },
 ];
 
 import { existsSync } from 'node:fs';

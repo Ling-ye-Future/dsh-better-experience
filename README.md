@@ -22,7 +22,7 @@ npm test
 - `dist/dsh-grill-me-0.1.1.tgz`
 - `dist/dsh-better-view-0.1.2.tgz`
 - `dist/dsh-agent-toolkit-0.1.0.tgz`
-- `dist/dsh-better-experience-0.1.3.tgz`
+- `dist/dsh-better-experience-0.1.4.tgz`
 
 ## 安装示例
 
@@ -33,5 +33,5 @@ dsh plugin --profile desktop add "./dist/dsh-better-view-0.1.2.tgz"
 dsh plugin --profile desktop add "./dist/dsh-agent-toolkit-0.1.0.tgz"
 
 # 或在任意环境一键安装全量体验增强套件（自动兼容已有独立插件，不重复挂载）
-dsh plugin --profile desktop add "./dist/dsh-better-experience-0.1.3.tgz"
+dsh plugin --profile desktop add "./dist/dsh-better-experience-0.1.4.tgz"
 ```

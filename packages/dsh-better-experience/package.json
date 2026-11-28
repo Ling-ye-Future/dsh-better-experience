@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-experience",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Plan, Better View, Grill-Me, Better SSH, Git SCM, Capability Panel, Notice, Collaboration Preset, and Context.",
   "type": "module",

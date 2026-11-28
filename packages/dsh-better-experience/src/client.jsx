@@ -62,43 +62,41 @@ export function SuiteSettingsSection({ t: rawT, initialModules }) {
   }, [initialModules, refresh]);
 
   const isZh = t('refresh') === zh.ui.refresh;
+  const activeCount = modules.filter(m => m.state !== 'disabled').length;
 
   return (
     <div className="dbe-panel" data-plugin={PLUGIN_ID}>
       <div className="dbe-header">
-        <div>
+        <div className="dbe-heading">
           <h3 className="dbe-title">{t('title')}</h3>
-          <p className="dbe-subtitle">{t('subtitle')}</p>
+          <span className="dbe-count">{activeCount}/{modules.length} {t('activeSummary')}</span>
         </div>
         <button type="button" className="dbe-refresh" disabled={loading} onClick={() => { void refresh(); }}>
           {loading ? t('loading') : t('refresh')}
         </button>
       </div>
-      <div className="dbe-grid">
+      <div className="dbe-list">
         {modules.map((mod) => {
           const stateLabel = mod.state === 'standalone'
             ? t('stateStandalone')
             : mod.state === 'disabled'
               ? t('stateDisabled')
               : t('stateBundled');
+          const stateHint = mod.state === 'standalone'
+            ? t('hintStandalone')
+            : mod.state === 'disabled'
+              ? t('hintDisabled')
+              : t('hintBundled');
           return (
-            <div key={mod.entryId} className="dbe-card">
-              <div className="dbe-card-top">
-                <span className="dbe-card-name">
-                  <span>{isZh ? mod.titleZh : mod.titleEn}</span>
-                  <span className="dbe-pkg">{mod.packageName}@{mod.version}</span>
-                </span>
-                <span className="dbe-badges">
-                  <span className="dbe-pill" data-origin={mod.origin}>
-                    {mod.origin === 'new' ? t('sourceNew') : t('sourceIncluded')}
-                  </span>
-                  {mod.requiresSidebar && (
-                    <span className="dbe-pill">{t('requiresSidebar')}</span>
-                  )}
-                  <span className="dbe-pill" data-state={mod.state}>{stateLabel}</span>
-                </span>
-              </div>
-              <p className="dbe-desc">{isZh ? mod.descZh : mod.descEn}</p>
+            <div key={mod.entryId} className="dbe-row" title={isZh ? mod.descZh : mod.descEn}>
+              <span className="dbe-row-name">
+                <span>{isZh ? mod.titleZh : mod.titleEn}</span>
+                <span className="dbe-pkg">{mod.packageName}@{mod.version}</span>
+              </span>
+              <span className="dbe-status" data-state={mod.state} title={stateHint}>
+                <span className="dbe-dot" aria-hidden="true" />
+                <span>{stateLabel}</span>
+              </span>
             </div>
           );
         })}

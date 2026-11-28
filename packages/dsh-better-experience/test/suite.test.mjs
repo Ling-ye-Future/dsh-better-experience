@@ -177,7 +177,7 @@ test('all 8 bundled local modules and 4 dist release tarballs exist and pass int
     'dsh-grill-me-0.1.1.tgz',
     'dsh-better-view-0.1.2.tgz',
     'dsh-agent-toolkit-0.1.0.tgz',
-    'dsh-better-experience-0.1.3.tgz',
+    'dsh-better-experience-0.1.4.tgz',
   ];
   for (const tgz of distTarballs) {
     const full = path.join(repoRoot, 'dist', tgz);
@@ -185,7 +185,7 @@ test('all 8 bundled local modules and 4 dist release tarballs exist and pass int
     const { stdout } = await execFileAsync('tar', ['-tzf', full]);
     assert.match(stdout, /package\/package\.json/);
     assert.match(stdout, /package\/cordis\.patch\.yml/);
-    if (tgz === 'dsh-better-experience-0.1.3.tgz') {
+    if (tgz === 'dsh-better-experience-0.1.4.tgz') {
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-plan\/package\.json/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-ssh\/package\.json/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-grill-me\/package\.json/);
@@ -221,6 +221,8 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
       initialModules: SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
     }),
   );
+  assert.match(html, /11\/11/);
+  assert.doesNotMatch(html, /dbe-pill|dbe-card/);
   assert.match(html, /@local\/dsh-grill-me/);
   assert.match(html, /@local\/dsh-agent-toolkit/);
   assert.match(html, /@local\/dsh-better-view/);
