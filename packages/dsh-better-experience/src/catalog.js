@@ -38,7 +38,7 @@ export const SUITE_MODULES = [
     entryId: 'exp-better-debate',
     packageName: '@local/dsh-better-debate',
     legacyNames: ['@local/dsh-agents-debate'],
-    version: '0.2.3',
+    version: '0.2.4',
     origin: 'new',
     requiresSidebar: true,
     titleZh: 'Better Debate',

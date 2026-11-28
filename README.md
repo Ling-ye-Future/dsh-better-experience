@@ -6,10 +6,10 @@ DSH Better Experience 是面向 DeepSeek Harness（DSH）的**全量自包含增
 
 | 你需要什么 | 子包说明与归档文件 |
 | --- | --- |
-| **一次安装整套 12 项增强功能（推荐）** | [Better Experience](./packages/dsh-better-experience/README.md) · `dsh-better-experience-0.2.3.tgz` |
+| **一次安装整套 12 项增强功能（推荐）** | [Better Experience](./packages/dsh-better-experience/README.md) · `dsh-better-experience-0.2.4.tgz` |
 | 先决策树澄清需求，再一键联动计划模式 | [Better Grill](./packages/dsh-better-grill/README.md) · `dsh-better-grill-0.2.0.tgz` |
 | Git 快照与 `/rewind` 恢复、`/review` 审查、项目记忆和 Boost | [Better Toolkit](./packages/dsh-better-toolkit/README.md) · `dsh-better-toolkit-0.2.0.tgz` |
-| 多 Agent 防误导科研探讨（`/debate`）与实验独立督导（`/supervise`） | [Better Debate](./packages/dsh-better-debate/README.md) · `dsh-better-debate-0.2.3.tgz` |
+| 多 Agent 防误导科研探讨（`/debate`）与实验独立督导（`/supervise`） | [Better Debate](./packages/dsh-better-debate/README.md) · `dsh-better-debate-0.2.4.tgz` |
 | 在侧栏预览、批注和编辑 Markdown / Skill / Workflow / HTML | [Better View](./packages/dsh-better-view/README.md) · `dsh-better-view-0.1.2.tgz` |
 | 将原生计划卡片升级为右栏 Antigravity 风格富文档与行级批注 | [Better Plan](./packages/dsh-better-plan/README.md) · `dsh-better-plan-0.1.14.tgz` |
 | 在桌面端侧栏浏览、跳转与预览远程 SSH 工作区文件 | [Better SSH](./packages/dsh-better-ssh/README.md) · `dsh-better-ssh-0.6.3.tgz` |
@@ -21,11 +21,11 @@ DSH Better Experience 是面向 DeepSeek Harness（DSH）的**全量自包含增
 
 ## 从本地归档安装
 
-当前套件版本为 `0.2.3`（DSH 兼容范围 `>=0.2.2-rc.5 <0.3.0-0`）。以下 PowerShell 示例假设 `dsh` 在 PATH 中，且归档位于仓库 `dist/` 目录：
+当前套件版本为 `0.2.4`（DSH 兼容范围 `>=0.2.2-rc.5 <0.3.0-0`）。以下 PowerShell 示例假设 `dsh` 在 PATH 中，且归档位于仓库 `dist/` 目录：
 
 ```powershell
 dsh --version
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-0.2.3.tgz" -ErrorAction Stop).Path
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-0.2.4.tgz" -ErrorAction Stop).Path
 dsh plugin --profile desktop add "$archive"
 ```
 

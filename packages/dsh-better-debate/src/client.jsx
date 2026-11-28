@@ -260,6 +260,20 @@ export function SuperviseCapsuleControl(props) {
 
 const DEFAULT_TEMPLATE = DEBATE_TEMPLATES[0];
 
+const GUARDRAIL_LABEL_KEYS = {
+  eval_integrity: 'guardEval',
+  ablation_control: 'guardAblation',
+  paper_fidelity: 'guardFidelity',
+  anti_thrashing_ledger: 'guardThrash',
+};
+
+function formatAuditTrigger(trigger, t) {
+  if (trigger === 'immutable-path-guard') return t('triggerImmutable');
+  if (trigger === 'step-checkpoint') return t('triggerStep');
+  if (trigger === 'turn-end') return t('triggerTurnEnd');
+  return t('triggerManual');
+}
+
 export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSidebar, t: rawT }) {
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
@@ -310,16 +324,15 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
 
   // Supervision & Ledger state
   const [superviseState, setSuperviseState] = useState({ active: false, lastVerdict: 'IDLE', auditing: false });
+  const [rulesOpen, setRulesOpen] = useState(false);
   const [contractDraft, setContractDraft] = useState({
     objective: '',
     immutablePaths: '',
     allowedPaths: '',
     lockedInvariants: '',
-    falsificationRule: '',
   });
   const [recentAudits, setRecentAudits] = useState([]);
   const [ledgerEntries, setLedgerEntries] = useState([]);
-  const [reopenNote, setReopenNote] = useState('');
 
   // Role-Model Binding & Custom Role state
   const [draftBindings, setDraftBindings] = useState({});
@@ -349,7 +362,6 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
       immutablePaths: (contract.immutablePaths || []).join(', '),
       allowedPaths: (contract.allowedPaths || []).join(', '),
       lockedInvariants: (contract.lockedInvariants || []).join('\n'),
-      falsificationRule: contract.falsificationRule || '',
     });
   }, []);
 
@@ -944,18 +956,26 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
       const contractPayload = {
         objective: contractDraft.objective,
         allowedPaths: contractDraft.allowedPaths,
-        falsificationRule: contractDraft.falsificationRule,
         ...(contractDraft.immutablePaths.trim() ? { immutablePaths: contractDraft.immutablePaths } : {}),
         ...(contractDraft.lockedInvariants.trim() ? { lockedInvariants: contractDraft.lockedInvariants } : {}),
         active: superviseState.active,
       };
-      const data = await callDebateRpc({
-        action: 'contract-save',
-        sessionId,
-        contract: contractPayload,
-      }, betterSidebar);
-      if (data.activeContract) syncContractForm(data.activeContract);
-      setBanner({ error: false, text: '监督契约已保存至 .agents/debate/contracts/active-contract.md' });
+      const [contractRes, bindRes] = await Promise.all([
+        callDebateRpc({
+          action: 'contract-save',
+          sessionId,
+          contract: contractPayload,
+        }, betterSidebar),
+        callDebateRpc({
+          action: 'bindings-save',
+          sessionId,
+          supervisorDefaults: draftSupDefaults,
+        }, betterSidebar),
+      ]);
+      if (contractRes.activeContract) syncContractForm(contractRes.activeContract);
+      if (bindRes.settings) setSettings(bindRes.settings);
+      setRulesOpen(false);
+      setBanner({ error: false, text: t('rulesSavedBanner') });
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -989,9 +1009,8 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
         action: 'debate-reopen-empirical',
         sessionId,
         debateId: activeDebate?.id || '',
-        userNote: reopenNote.trim(),
+        userNote: '',
       }, betterSidebar);
-      setReopenNote('');
       setActiveDebate(data.activeDebate);
       setSubTab('debate');
       setSetupOpen(false);
@@ -1013,11 +1032,10 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
         action: 'bindings-save',
         sessionId,
         roleBindings: draftBindings,
-        supervisorDefaults: draftSupDefaults,
       }, betterSidebar);
       if (data.settings) setSettings(data.settings);
       if (data.roles) setRoles(data.roles);
-      setBanner({ error: false, text: '角色模型绑定表与督导偏好已保存至全局配置。' });
+      setBanner({ error: false, text: '角色模型绑定配置已保存。' });
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -1735,14 +1753,24 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     {t('handoffBtn')}
                   </button>
                   {!isDebateRunning && (
-                    <button
-                      type="button"
-                      className="dad-btn"
-                      disabled={busy}
-                      onClick={() => { void handleContinueDebate(continueSteps); }}
-                    >
-                      {t('continueMoreBtn').replace('{steps}', String(continueSteps))}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="dad-btn"
+                        disabled={busy}
+                        onClick={() => { void handleContinueDebate(continueSteps); }}
+                      >
+                        {t('continueMoreBtn').replace('{steps}', String(continueSteps))}
+                      </button>
+                      <button
+                        type="button"
+                        className="dad-btn"
+                        disabled={busy}
+                        onClick={() => { void handleReopenEmpirical(); }}
+                      >
+                        {t('reopenShortBtn')}
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
@@ -2185,7 +2213,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
             </div>
           )}
 
-          {/* ==================== SUB-TAB 2: SUPERVISION & LEDGER ==================== */}
+          {/* ==================== SUB-TAB 2: STREAMLINED EXECUTION SUPERVISOR ==================== */}
           {subTab === 'supervise' && (
             <>
               <div className="dad-card">
@@ -2210,92 +2238,106 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     </button>
                   </div>
 
-                  {betterSidebar?.openFile && (
+                  <div className="dad-row" style={{ gap: 4 }}>
+                    {ledgerEntries.length > 0 && betterSidebar?.openFile && (
+                      <button
+                        type="button"
+                        className="dad-btn dad-btn-xs"
+                        onClick={() => openWorkspaceFile('.agents/debate/ledger/EXPERIMENTS.md')}
+                      >
+                        {t('ledgerCountBtn').replace('{count}', String(ledgerEntries.length))}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="dad-btn"
-                      onClick={() => openWorkspaceFile('.agents/debate/contracts/active-contract.md')}
+                      className="dad-btn dad-btn-xs"
+                      data-active={String(rulesOpen)}
+                      onClick={() => setRulesOpen(v => !v)}
                     >
-                      {t('openContractBtn')}
+                      {t(rulesOpen ? 'rulesCloseBtn' : 'rulesOpenBtn')}
                     </button>
-                  )}
+                  </div>
                 </div>
 
-                {/* Post-Execution Re-Deliberation Feedback Loop */}
-                <div className="dad-subbox">
-                  <input
-                    type="text"
-                    className="dad-input"
-                    placeholder={t('reopenNotePlaceholder')}
-                    value={reopenNote}
-                    onChange={e => setReopenNote(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="dad-btn"
-                    disabled={busy}
-                    onClick={() => void handleReopenEmpirical()}
-                  >
-                    {t('reopenEmpiricalBtn')}
-                  </button>
+                <div className="dad-meta">
+                  {contractDraft.objective.trim() || t('defaultRuleSummary')}
                 </div>
-              </div>
 
-              {/* Supervision Contract Editor */}
-              <div className="dad-card">
-                <div className="dad-label">{t('contractTitle')}</div>
+                {rulesOpen && (
+                  <div className="dad-subbox">
+                    <span className="dad-meta">{t('objectiveLabel')}</span>
+                    <input
+                      type="text"
+                      className="dad-input"
+                      placeholder={t('objectivePlaceholder')}
+                      value={contractDraft.objective}
+                      onChange={e => setContractDraft(p => ({ ...p, objective: e.target.value }))}
+                    />
 
-                <span className="dad-meta">{t('objectiveLabel')}</span>
-                <input
-                  type="text"
-                  className="dad-input"
-                  placeholder={t('objectivePlaceholder')}
-                  value={contractDraft.objective}
-                  onChange={e => setContractDraft(p => ({ ...p, objective: e.target.value }))}
-                />
+                    <span className="dad-meta">{t('immutableLabel')}</span>
+                    <input
+                      type="text"
+                      className="dad-input"
+                      placeholder={t('immutablePlaceholder')}
+                      value={contractDraft.immutablePaths}
+                      onChange={e => setContractDraft(p => ({ ...p, immutablePaths: e.target.value }))}
+                    />
 
-                <span className="dad-meta">{t('immutableLabel')}</span>
-                <input
-                  type="text"
-                  className="dad-input"
-                  placeholder={t('immutablePlaceholder')}
-                  value={contractDraft.immutablePaths}
-                  onChange={e => setContractDraft(p => ({ ...p, immutablePaths: e.target.value }))}
-                />
+                    <span className="dad-meta">{t('allowedLabel')}</span>
+                    <input
+                      type="text"
+                      className="dad-input"
+                      placeholder={t('allowedPlaceholder')}
+                      value={contractDraft.allowedPaths}
+                      onChange={e => setContractDraft(p => ({ ...p, allowedPaths: e.target.value }))}
+                    />
 
-                <span className="dad-meta">{t('allowedLabel')}</span>
-                <input
-                  type="text"
-                  className="dad-input"
-                  placeholder={t('allowedPlaceholder')}
-                  value={contractDraft.allowedPaths}
-                  onChange={e => setContractDraft(p => ({ ...p, allowedPaths: e.target.value }))}
-                />
+                    <span className="dad-meta">{t('invariantsLabel')}</span>
+                    <textarea
+                      rows={2}
+                      className="dad-textarea"
+                      value={contractDraft.lockedInvariants}
+                      onChange={e => setContractDraft(p => ({ ...p, lockedInvariants: e.target.value }))}
+                    />
 
-                <span className="dad-meta">{t('invariantsLabel')}</span>
-                <textarea
-                  rows={3}
-                  className="dad-textarea"
-                  value={contractDraft.lockedInvariants}
-                  onChange={e => setContractDraft(p => ({ ...p, lockedInvariants: e.target.value }))}
-                />
+                    <label className="dad-row dad-meta">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draftSupDefaults.autoSteerOnCritical)}
+                        onChange={e => setDraftSupDefaults(p => ({ ...p, autoSteerOnCritical: e.target.checked }))}
+                      />
+                      <span>{t('criticalSteerLabel')}</span>
+                    </label>
+                    <label className="dad-row dad-meta">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draftSupDefaults.autoInterruptOnCritical)}
+                        onChange={e => setDraftSupDefaults(p => ({ ...p, autoInterruptOnCritical: e.target.checked }))}
+                      />
+                      <span>{t('criticalInterruptLabel')}</span>
+                    </label>
 
-                <span className="dad-meta">{t('falsificationLabel')}</span>
-                <input
-                  type="text"
-                  className="dad-input"
-                  value={contractDraft.falsificationRule}
-                  onChange={e => setContractDraft(p => ({ ...p, falsificationRule: e.target.value }))}
-                />
-
-                <button
-                  type="button"
-                  className="dad-btn dad-btn-primary"
-                  disabled={busy}
-                  onClick={() => void handleSaveContract()}
-                >
-                  {t('saveContractBtn')}
-                </button>
+                    <div className="dad-space-between" style={{ marginTop: 2 }}>
+                      <button
+                        type="button"
+                        className="dad-btn dad-btn-primary"
+                        disabled={busy}
+                        onClick={() => void handleSaveContract()}
+                      >
+                        {t('saveRulesBtn')}
+                      </button>
+                      {betterSidebar?.openFile && (
+                        <button
+                          type="button"
+                          className="dad-btn dad-btn-xs"
+                          onClick={() => openWorkspaceFile('.agents/debate/contracts/active-contract.md')}
+                        >
+                          {t('openContractBtn')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Live Audit Feed */}
@@ -2317,7 +2359,7 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                             <span className="dad-dot" data-verdict={audit.verdict} />
                             <span>{audit.verdict}</span>
                           </span>
-                          <span className="dad-subtle">{audit.trigger}</span>
+                          <span className="dad-subtle">{formatAuditTrigger(audit.trigger, t)}</span>
                           {audit.intervened && (
                             <span className="dad-pill">
                               {audit.verdict === 'CRITICAL' ? '已自动纠偏' : '已注入提醒'}
@@ -2330,7 +2372,9 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                       {audit.guardrailsTriggered?.length > 0 && (
                         <div className="dad-row">
                           {audit.guardrailsTriggered.map(gid => (
-                            <span key={gid} className="dad-pill dad-code">{gid}</span>
+                            <span key={gid} className="dad-pill">
+                              {t(GUARDRAIL_LABEL_KEYS[gid] || gid)}
+                            </span>
                           ))}
                         </div>
                       )}
@@ -2354,46 +2398,6 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     </div>
                   );
                 })
-              )}
-
-              {/* Verification & Execution Ledger */}
-              <div className="dad-space-between">
-                <span className="dad-sec-title">{t('ledgerTitle')}</span>
-                {ledgerEntries.length > 0 && betterSidebar?.openFile && (
-                  <button
-                    type="button"
-                    className="dad-btn"
-                    onClick={() => openWorkspaceFile('.agents/debate/ledger/EXPERIMENTS.md')}
-                  >
-                    {t('openLedgerBtn')}
-                  </button>
-                )}
-              </div>
-              {ledgerEntries.length === 0 ? (
-                <div className="dad-empty">{t('ledgerEmpty')}</div>
-              ) : (
-                <div className="dad-table-wrap">
-                  <table className="dad-table">
-                    <thead>
-                      <tr>
-                        <th>回合</th>
-                        <th>变更摘要 / 假设</th>
-                        <th>验证结果</th>
-                        <th>结论</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ledgerEntries.map(row => (
-                        <tr key={row.id}>
-                          <td>{row.turn ?? '-'}</td>
-                          <td>{row.hypothesisOrChange}</td>
-                          <td>{row.metrics}</td>
-                          <td>{row.verdict}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
               )}
             </>
           )}
@@ -2454,24 +2458,6 @@ export function DebateWorkbenchPanel({ scope, sessionId: propSessionId, betterSi
                     </div>
                   );
                 })}
-
-                <div className="dad-label" style={{ marginTop: 2 }}>督导自动化偏好</div>
-                <label className="dad-row dad-meta">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draftSupDefaults.autoSteerOnCritical)}
-                    onChange={e => setDraftSupDefaults(p => ({ ...p, autoSteerOnCritical: e.target.checked }))}
-                  />
-                  <span>CRITICAL 违规时自动向主会话发送 steer 强制整改指令</span>
-                </label>
-                <label className="dad-row dad-meta">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draftSupDefaults.autoInterruptOnCritical)}
-                    onChange={e => setDraftSupDefaults(p => ({ ...p, autoInterruptOnCritical: e.target.checked }))}
-                  />
-                  <span>CRITICAL 违规时先中断正在运行的主会话回合 (interrupt)</span>
-                </label>
 
                 <button
                   type="button"
