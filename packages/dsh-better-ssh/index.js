@@ -42,59 +42,17 @@ function detectRichViewer(ctx) {
   return false;
 }
 
-function isEmptyRecord(val) {
-  return !val || typeof val !== 'object' || Array.isArray(val) || Object.keys(val).length === 0;
-}
-
-function findOrphanedSiblingConfig(ctx, activeId) {
-  try {
-    const loader = readService(ctx, 'loader');
-    for (const entry of loader?.entries?.() ?? []) {
-      const opts = entry?.options;
-      if (opts?.name !== '@local/dsh-better-ssh' || !opts?.id || opts.id === activeId) continue;
-      const cfg = opts.config;
-      if (!cfg || typeof cfg !== 'object') continue;
-      const roots = readVolatile(cfg.roots);
-      const workspaceHosts = readVolatile(cfg.workspaceHosts);
-      const sessionHosts = readVolatile(cfg.sessionHosts);
-      if (!isEmptyRecord(roots) || !isEmptyRecord(workspaceHosts) || !isEmptyRecord(sessionHosts)) {
-        return {
-          roots: isEmptyRecord(roots) ? {} : roots,
-          workspaceHosts: isEmptyRecord(workspaceHosts) ? {} : workspaceHosts,
-          sessionHosts: isEmptyRecord(sessionHosts) ? {} : sessionHosts,
-          sessionExcludedHosts: isEmptyRecord(readVolatile(cfg.sessionExcludedHosts)) ? {} : readVolatile(cfg.sessionExcludedHosts),
-        };
-      }
-    }
-  } catch { /* ignore reflective loader errors */ }
-  return null;
-}
-
 export function apply(ctx, rawConfig) {
   const activeEntryId = resolveOwnEntryId(ctx, '@local/dsh-better-ssh');
   const rootsRef = rawConfig?.roots;
   const workspaceHostsRef = rawConfig?.workspaceHosts;
   const sessionHostsRef = rawConfig?.sessionHosts;
   const sessionExcludedRef = rawConfig?.sessionExcludedHosts;
-  const rawInitialRoots = readVolatile(rootsRef);
-  const rawInitialWorkspaceHosts = readVolatile(workspaceHostsRef);
-  const rawInitialSessionHosts = readVolatile(sessionHostsRef);
-  const rawInitialSessionExcluded = readVolatile(sessionExcludedRef);
-  const ownEmpty = isEmptyRecord(rawInitialRoots) && isEmptyRecord(rawInitialWorkspaceHosts) && isEmptyRecord(rawInitialSessionHosts);
-  const orphanCfg = ownEmpty ? findOrphanedSiblingConfig(ctx, activeEntryId) : null;
-  const initialRoots = orphanCfg ? orphanCfg.roots : rawInitialRoots;
-  const initialWorkspaceHosts = orphanCfg ? orphanCfg.workspaceHosts : rawInitialWorkspaceHosts;
-  const initialSessionHosts = orphanCfg ? orphanCfg.sessionHosts : rawInitialSessionHosts;
-  const initialSessionExcluded = orphanCfg ? orphanCfg.sessionExcludedHosts : rawInitialSessionExcluded;
-  const config = normalizeConfig({
-    ...rawConfig,
-    roots: initialRoots,
-    workspaceHosts: initialWorkspaceHosts,
-    sessionHosts: initialSessionHosts,
-    sessionExcludedHosts: initialSessionExcluded,
-  });
-
-  let lastRoots = rawInitialRoots;
+  // Only this entry’s live settings can grant access. Initial malformed policies
+  // are handled by the same fail-closed getters as subsequent updates.
+  const config = normalizeConfig({ desktopLinkPort: rawConfig?.desktopLinkPort });
+  const unread = Symbol();
+  let lastRoots = unread;
   let lastPolicy = config.roots;
   Object.defineProperty(config, 'roots', { get() {
     const roots = readVolatile(rootsRef);
@@ -106,7 +64,7 @@ export function apply(ctx, rawConfig) {
     return lastPolicy;
   } });
 
-  let lastWorkspaceRaw = rawInitialWorkspaceHosts;
+  let lastWorkspaceRaw = unread;
   let lastWorkspaceMap = config.workspaceHosts;
   let workspaceValid = true;
   Object.defineProperty(config, 'workspaceHosts', { get() {
@@ -124,7 +82,7 @@ export function apply(ctx, rawConfig) {
     return lastWorkspaceMap;
   } });
 
-  let lastSessionRaw = rawInitialSessionHosts;
+  let lastSessionRaw = unread;
   let lastSessionMap = config.sessionHosts;
   let sessionHostsValid = true;
   Object.defineProperty(config, 'sessionHosts', { get() {
@@ -142,7 +100,7 @@ export function apply(ctx, rawConfig) {
     return lastSessionMap;
   } });
 
-  let lastExcludedRaw = rawInitialSessionExcluded;
+  let lastExcludedRaw = unread;
   let lastExcludedMap = config.sessionExcludedHosts;
   let excludedValid = true;
   Object.defineProperty(config, 'sessionExcludedHosts', { get() {
@@ -206,22 +164,6 @@ export function apply(ctx, rawConfig) {
       isRichViewerActive,
       entryId: activeEntryId,
     });
-    if (orphanCfg && activeEntryId && typeof ctx.inject === 'function') {
-      try {
-        ctx.inject(['settings'], sctx => {
-          const loader = readService(ctx, 'loader');
-          void Promise.resolve(loader?.await?.()).then(async () => {
-            const settings = readService(sctx, 'settings');
-            if (typeof settings?.describe !== 'function' || typeof settings?.update !== 'function') return;
-            const row = settings.describe({ redactSecrets: true }).find(item => item.ns === activeEntryId);
-            if (!row) return;
-            const user = row.user;
-            if (user && typeof user === 'object' && (!isEmptyRecord(user.roots) || !isEmptyRecord(user.workspaceHosts) || !isEmptyRecord(user.sessionHosts))) return;
-            await settings.update(activeEntryId, orphanCfg, row.revision);
-          }).catch(() => {});
-        });
-      } catch { /* ignore optional settings injection error */ }
-    }
     const unregister = [];
     try {
       for (const route of routes) unregister.push(ctx.connection.fetch.register(route));

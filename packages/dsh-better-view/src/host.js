@@ -79,7 +79,7 @@ export function apply(ctx, rawConfig) {
 
   if (typeof ctx?.inject !== 'function') return;
 
-  ctx.inject(['webServer'], (webScope) => {
+  ctx.inject(['webServer', 'connection'], (webScope) => {
     const dispose = webScope.webServer.register({
       kind: 'exact',
       path: '/better-view/api/doc-meta',

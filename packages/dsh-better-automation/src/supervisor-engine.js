@@ -140,9 +140,10 @@ async function findRecentExperimentLog(cwd) {
 }
 
 export class SupervisorEngine {
-  constructor({ ctx, globalDir, resolveSessionAgent, resolveSessionCwd, onEvent, maxSessions = 256 } = {}) {
+  constructor({ ctx, globalDir, readDefaultStepAuditInterval, resolveSessionAgent, resolveSessionCwd, onEvent, maxSessions = 256 } = {}) {
     this.ctx = ctx;
     this.globalDir = globalDir;
+    this.readDefaultStepAuditInterval = readDefaultStepAuditInterval;
     this.resolveSessionAgent = resolveSessionAgent;
     this.resolveSessionCwd = resolveSessionCwd;
     this.onEvent = typeof onEvent === 'function' ? onEvent : () => {};
@@ -309,8 +310,11 @@ export class SupervisorEngine {
     if (!sessionId || !this.isSessionSupervised(sessionId)) return;
 
     const st = this.#ensureState(sessionId);
-    const settings = await readGlobalSettings({ globalDir: this.globalDir });
-    const interval = settings.supervisorDefaults.stepAuditInterval || 4;
+    const settings = await readGlobalSettings({
+      globalDir: this.globalDir,
+      defaultStepAuditInterval: this.readDefaultStepAuditInterval?.(),
+    });
+    const interval = settings.supervisorDefaults.stepAuditInterval;
 
     if (event.type === 'turn/start') {
       st.turnBuffer = this.#freshTurnBuffer(event.data?.turn ?? null);

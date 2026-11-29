@@ -6,7 +6,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 
+import { createHostRuntime } from '../src/host.js';
 import { PLUGIN_SOURCE_KIND } from '../src/roles-presets.js';
+import { saveGlobalSettings } from '../src/storage.js';
 import { SupervisorEngine } from '../src/supervisor-engine.js';
 
 const execFileAsync = promisify(execFile);
@@ -144,4 +146,33 @@ test('SupervisorEngine ignores subagents, records PASS silently, injects WARN qu
     await rm(globalDir, { recursive: true, force: true });
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+test('runtime supervisor uses the live plugin interval until a stored override takes precedence', async t => {
+  const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-sup-interval-'));
+  let interval = 2;
+  const { supervisorEngine: engine } = createHostRuntime({}, { globalDir, readDefaultStepAuditInterval: () => interval });
+  t.after(async () => {
+    engine.disposeAll();
+    await rm(globalDir, { recursive: true, force: true });
+  });
+  const session = { header: { id: 'interval-test' } };
+  const audits = [];
+  engine.auditNow = async (_sessionId, data) => { audits.push(data.trigger); };
+  await engine.setSupervisionActive(session.header.id, true);
+  const tool = () => engine.handleSessionEvent(session, { type: 'tool/call', data: { name: 'edit_file', args: { path: 'models/net.py' } } });
+
+  await tool();
+  assert.equal(audits.length, 0);
+  await tool();
+  assert.deepEqual(audits, ['step-checkpoint']);
+  interval = 1;
+  await tool();
+  assert.equal(audits.length, 2);
+  await saveGlobalSettings({ supervisorDefaults: { stepAuditInterval: 3 } }, { globalDir });
+  await tool();
+  await tool();
+  assert.equal(audits.length, 2, 'the running plugin default must not replace the persisted override');
+  await tool();
+  assert.deepEqual(audits, ['step-checkpoint', 'step-checkpoint', 'step-checkpoint']);
 });

@@ -360,7 +360,7 @@ test('bundled lib/index.js and minified lib/client.js load cleanly without exter
   assert.equal(typeof clientExports.apply, 'function');
 });
 
-test('apply exposes active entryId on /config and adopts orphaned sibling @local/dsh-better-ssh grants when active config is empty', async t => {
+test('apply exposes its own entryId and only honors grants from the active entry', async t => {
   const reservation = createServer();
   reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening');
@@ -432,16 +432,40 @@ test('apply exposes active entryId on /config and adopts orphaned sibling @local
     },
   });
 
-  apply(ctx, { desktopLinkPort: port, roots: {}, workspaceHosts: {}, sessionHosts: {}, sessionExcludedHosts: {} });
+  let active = {};
+  apply(ctx, {
+    desktopLinkPort: port,
+    roots: { get: () => active.roots },
+    workspaceHosts: { get: () => active.workspaceHosts },
+    sessionHosts: { get: () => active.sessionHosts },
+    sessionExcludedHosts: { get: () => active.sessionExcludedHosts },
+  });
   t.after(async () => { for (const stop of effects.splice(0).reverse()) await stop?.(); });
 
   const cfgRoute = routes.get('/api/dsh-better-ssh/v1/config');
-  const payload = await (await cfgRoute.fetch(new Request('http://localhost/api/dsh-better-ssh/v1/config?sessionId=s-1'))).json();
+  const readConfig = async () => (await cfgRoute.fetch(new Request('http://localhost/api/dsh-better-ssh/v1/config?sessionId=s-1'))).json();
+  const payload = await readConfig();
   assert.equal(payload.entryId, 'exp-better-ssh');
-  assert.deepEqual(payload.hosts, [{ alias: 'lab', roots: ['/srv/a'] }]);
+  assert.deepEqual(payload.hosts, []);
+  assert.deepEqual(payload.access.effectiveHosts, []);
+  const opsRoute = routes.get('/api/dsh-better-ssh/v1/ops');
+  const locked = await opsRoute.fetch(new Request('http://localhost' + opsRoute.path, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'resolve', sessionId: 's-1', alias: 'lab', path: '/srv/a/doc.md' }),
+  }));
+  assert.equal(locked.status, 403);
+  assert.equal((await locked.json()).code, 'host_locked');
+  assert.deepEqual(settingsUpdates, []);
 
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(settingsUpdates.length, 1);
-  assert.equal(settingsUpdates[0].ns, 'exp-better-ssh');
-  assert.deepEqual(settingsUpdates[0].patch.roots, { lab: ['/srv/a'] });
+  active = { roots: { lab: ['/srv/new'] }, workspaceHosts: { 'ws-1': ['lab'] }, sessionHosts: { 's-1': ['lab'] } };
+  assert.deepEqual((await readConfig()).hosts, [{ alias: 'lab', roots: ['/srv/new'] }]);
+  active.sessionExcludedHosts = { 's-1': ['lab'] };
+  assert.deepEqual((await readConfig()).hosts, []);
+  active.sessionExcludedHosts = { 's-1': 'lab' };
+  const invalid = await readConfig();
+  assert.equal(invalid.access.policyValid, false);
+  assert.deepEqual(invalid.hosts, []);
+  active = {};
+  assert.deepEqual((await readConfig()).hosts, []);
+  assert.deepEqual(settingsUpdates, []);
 });

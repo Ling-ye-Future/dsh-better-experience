@@ -39,6 +39,7 @@ function makeContext() {
       logger: { warn: (message, ...rest) => { warnings.push([message, ...rest]) } },
       on(name, listener) { listeners.set(name, listener); return () => { listeners.delete(name) } },
       get: () => undefined,
+      connection: { admit: () => ({ peer: {} }) },
       webServer: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
       effect(fn) { const c = fn(); return () => c?.() },
     },
@@ -86,6 +87,7 @@ test('a route registration failure does not prevent session event handling', () 
     logger: { warn: (m, ...r) => warnings.push([m, ...r]) },
     on(name, listener) { listeners.set(name, listener); return () => {} },
     get: () => undefined,
+    connection: { admit: () => ({ peer: {} }) },
     webServer: { register() { throw new Error('duplicate route') } },
     effect(fn) { const c = fn(); return () => c?.() },
   }

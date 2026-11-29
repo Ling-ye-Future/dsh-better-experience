@@ -7,7 +7,7 @@
  * no turn, a settlement event with no session id, and the
  * turn/start -> goal/change -> turn/end ordering the harness actually produces.
  */
-import { test } from 'node:test'
+import { after, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import {
@@ -20,6 +20,14 @@ import {
   syncTaskbar,
 } from '../lib/index.js'
 import { NOTICE_PATH } from '../lib/bus.js'
+import { TaskbarFlasher } from '../lib/win32-flash.js'
+
+// Most Host cases model a background window. Keep them independent of where
+// the developer's attention is; the native adapter has its own unit tests.
+mock.method(TaskbarFlasher.prototype, 'isForeground', () => false)
+mock.method(TaskbarFlasher.prototype, 'start', () => {})
+mock.method(TaskbarFlasher.prototype, 'stop', () => {})
+after(() => mock.restoreAll())
 
 /**
  * A stub cordis context. Only the surface `apply()` actually uses is
@@ -40,7 +48,7 @@ function makeContext(options = {}) {
     },
     get(name) {
       if (name === 'taskBoard' && options.taskBoard) return options.taskBoard
-      if (name === 'connection' && options.connection) return options.connection
+      if (name === 'connection') return Object.hasOwn(options, 'connection') ? options.connection : { admit: () => ({ peer: {} }) }
       return undefined
     },
     webServer: {
@@ -575,7 +583,7 @@ test('a malformed event is contained and does not disturb the session', () => {
 test('the route enforces connection admission via admit and requestRejection', () => {
   const hAdmit = makeContext({
     connection: {
-      admit: req => (req.headers.authorization === 'Bearer ok' ? { admitted: true } : { rejection: 401 }),
+      admit: req => (req.headers.authorization === 'Bearer ok' ? { peer: {} } : { rejection: 401 }),
     },
   })
   apply(hAdmit.ctx)
@@ -599,6 +607,24 @@ test('the route enforces connection admission via admit and requestRejection', (
   assert.equal(rejected.status, 403)
   assert.equal(rejected.ended, true)
   hReject.dispose()
+})
+
+test('SSE never attaches a subscriber without a confirmed admission', () => {
+  const absent = makeContext({ connection: null })
+  apply(absent.ctx)
+  assert.equal(absent.routes.has(NOTICE_PATH), false)
+  assert.ok(absent.listeners.has('session/event'))
+  absent.dispose()
+  for (const admit of [() => ({}), null]) {
+    const broken = makeContext({ connection: { admit, requestRejection: () => undefined } })
+    apply(broken.ctx)
+    const res = new FakeResponse()
+    broken.routes.get(NOTICE_PATH).handler({ method: 'GET', headers: {}, url: NOTICE_PATH }, res)
+    assert.equal(res.status, 503)
+    assert.equal(res.ended, true)
+    assert.equal(res.text, '')
+    broken.dispose()
+  }
 })
 
 test('PTC run_code calls containing ask_user_question or ask_question emit ask notices', () => {

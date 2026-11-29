@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BOOST_SECTION_NAME } from '../src/boost.js';
-import { runGitRaw } from '../src/checkpoints.js';
+import { parseRestoreTree, runGitRaw } from '../src/checkpoints.js';
 import {
   addRememberedRule,
   apply as applyHost,
@@ -90,6 +90,76 @@ test('non-invasive Git checkpoints capture unborn & dirty trees, deduplicate, pr
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('restore tree parsing rejects truncated, malformed and lossy Git paths', () => {
+  const header = '100644 blob ' + 'a'.repeat(40) + '\t';
+  const valid = Buffer.from(header + 'src/报告.txt\0');
+  assert.equal(parseRestoreTree({ stdout: valid }).get('src/报告.txt').mode, '100644');
+  assert.throws(() => parseRestoreTree({ stdout: valid, truncated: true }), /Incomplete/);
+  assert.throws(() => parseRestoreTree({ stdout: valid.subarray(0, -1) }), /Incomplete/);
+  assert.throws(() => parseRestoreTree({ stdout: Buffer.from('bad record\0') }), /Invalid/);
+  assert.throws(() => parseRestoreTree({ stdout: Buffer.concat([Buffer.from(header), Buffer.from([255, 0])]) }));
+});
+
+test('rewind preflight preserves ignored files that conflict with the target', async t => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-ignore-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await runGitRaw(['init'], { cwd });
+  await writeFile(path.join(cwd, '.gitignore'), 'slot/private.txt\n');
+  await writeFile(path.join(cwd, 'slot'), 'target');
+  const { checkpoint } = await createCheckpoint(cwd, 'session');
+  await rm(path.join(cwd, 'slot'));
+  await mkdir(path.join(cwd, 'slot'));
+  await writeFile(path.join(cwd, 'slot', 'private.txt'), 'keep me');
+
+  const result = await restoreCheckpoint(cwd, 'session', checkpoint.id);
+  assert.equal(result.ok, false, result.error);
+  assert.equal(result.mayBePartial, false);
+  assert.equal(result.safetyCheckpoint, null);
+  assert.equal(await readFile(path.join(cwd, 'slot', 'private.txt'), 'utf8'), 'keep me');
+});
+
+test('rewind preflight refuses to traverse a linked directory', async t => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-link-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await runGitRaw(['init'], { cwd });
+  const sample = path.join(cwd, 'sample');
+  const sibling = path.join(cwd, 'sibling');
+  await mkdir(sample);
+  await mkdir(sibling);
+  await writeFile(path.join(sample, 'file.txt'), 'target');
+  const { checkpoint } = await createCheckpoint(cwd, 'session');
+  await rm(path.join(sample, 'file.txt'));
+  await rm(sample, { recursive: true });
+  await writeFile(path.join(sibling, 'file.txt'), 'unchanged');
+  await symlink(sibling, sample, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const result = await restoreCheckpoint(cwd, 'session', checkpoint.id);
+  assert.equal(result.ok, false, result.error);
+  assert.equal(result.mayBePartial, false);
+  assert.match(result.error, /linked path/);
+  assert.equal(await readFile(path.join(sibling, 'file.txt'), 'utf8'), 'unchanged');
+});
+
+test('rewind reports Git checkout failure and a retrievable safety checkpoint', async t => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-checkout-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await runGitRaw(['init'], { cwd });
+  await writeFile(path.join(cwd, '.gitattributes'), 'note.txt filter=dsh-test\n');
+  const file = path.join(cwd, 'note.txt');
+  await writeFile(file, 'target');
+  const { checkpoint } = await createCheckpoint(cwd, 'session');
+  await writeFile(file, 'changed');
+  await runGitRaw(['config', 'filter.dsh-test.clean', 'cat'], { cwd });
+  await runGitRaw(['config', 'filter.dsh-test.smudge', 'git rev-parse --verify missing-test-branch'], { cwd });
+  await runGitRaw(['config', 'filter.dsh-test.required', 'true'], { cwd });
+
+  const result = await restoreCheckpoint(cwd, 'session', checkpoint.id);
+  assert.equal(result.ok, false, result.error);
+  assert.equal(result.mayBePartial, true, result.error);
+  assert.ok(result.error.includes(result.safetyCheckpoint.id));
+  assert.ok((await listCheckpoints(cwd, 'session')).checkpoints.some(c => c.id === result.safetyCheckpoint.id));
 });
 
 test('collectReviewContext gathers uncommitted + commit diffs and builds read-only P0-P2 review prompt', async () => {
@@ -226,6 +296,7 @@ test('boost projection, host slash commands, and built client bundle register cl
         register(def) { registeredCommands.set(def.name, def); return () => {}; },
         async execute(_agent, cmdLine) { return { kind: 'success', text: cmdLine }; },
       },
+      connection: { admit: () => ({ peer: {} }) },
       webServer: {
         register(route) { rpcRoute = route; return () => {}; },
       },

@@ -13,7 +13,6 @@ import en from '../locale/en.json' with { type: 'json' };
 import zh from '../locale/zh.json' with { type: 'json' };
 import { SUITE_CATEGORIES, SUITE_MODULES } from '../src/catalog.js';
 import { apply as applyHost, inspectSuiteEntries } from '../src/host.js';
-import { migrateOrphanedSshPatchConfig } from '../../../scripts/lib/ssh-patch-migrate.mjs';
 
 const execFileAsync = promisify(execFile);
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -275,6 +274,7 @@ test('host /better-experience/api/status reports showSettingsOverview, showCompo
         { disabled: false, options: { id: 'custom-grill', name: '@local/dsh-better-grill' }, manifest: { version: '0.8.8' } },
       ],
     },
+    connection: { admit: () => ({ peer: {} }) },
     webServer: {
       register(route) {
         if (route.path === '/better-experience/api/status') statusHandler = route.handler;
@@ -559,44 +559,4 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
     }),
   );
   assert.equal(yieldedHubHtml, '');
-});
-
-test('migrateOrphanedSshPatchConfig surgically migrates local-dsh-better-ssh to exp-better-ssh without touching comments or other entries', () => {
-  const sample = [
-    '- id: ui-theme',
-    '  name: "@deepseek-ai/dsh-client-ui-theme"',
-    '  config:',
-    '    preference: light',
-    '- id: local-dsh-better-ssh',
-    '  name: "@local/dsh-better-ssh"',
-    '  config:',
-    '    roots:',
-    '      gpu-cluster-01:',
-    '        - /root',
-    '    workspaceHosts:',
-    '      ws-alpha:',
-    '        - gpu-cluster-01',
-    '- id: dsh-knowledge-graph',
-    '  disabled: true',
-    "  name: 'dsh-knowledge-graph' # dsh-market",
-    '',
-  ].join('\n');
-
-  // When standalone SSH plugin IS installed, do not touch anything
-  const untouched = migrateOrphanedSshPatchConfig(sample, true);
-  assert.equal(untouched.changed, false);
-  assert.equal(untouched.text, sample);
-
-  // When only suite is installed, rename orphaned local-dsh-better-ssh -> exp-better-ssh preserving comments & formatting
-  const migrated = migrateOrphanedSshPatchConfig(sample, false);
-  assert.equal(migrated.changed, true);
-  assert.ok(migrated.text.includes('- id: exp-better-ssh'));
-  assert.ok(!migrated.text.includes('- id: local-dsh-better-ssh'));
-  assert.ok(migrated.text.includes('# dsh-market'));
-  assert.ok(migrated.text.includes('gpu-cluster-01:'));
-
-  // Idempotent on second run
-  const second = migrateOrphanedSshPatchConfig(migrated.text, false);
-  assert.equal(second.changed, false);
-  assert.equal(second.text, migrated.text);
 });

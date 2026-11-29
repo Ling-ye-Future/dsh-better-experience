@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -118,6 +119,8 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
   assert.ok(hostMod.Config);
   const defaultCfg = hostMod.Config({});
   assert.equal(defaultCfg.showSuperviseCapsule.get(), true);
+  assert.equal(defaultCfg.defaultStepAuditInterval.get(), 4);
+  assert.throws(() => hostMod.Config({ defaultStepAuditInterval: 3.5 }));
 
   const tmpCwd = await mkdtemp(path.join(os.tmpdir(), 'dad-e2e-ws-'));
   try {
@@ -191,6 +194,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
           });
         } else if (deps.includes('webServer')) {
           cb({
+            connection: { admit: () => ({ peer: {} }) },
             webServer: {
               register(route) { registeredRoutes.set(route.path, route); return () => {}; },
             },
@@ -201,12 +205,28 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       },
     };
 
-    hostMod.apply(mockHostCtx, {});
+    let pluginDefault = 7;
+    hostMod.apply(mockHostCtx, { defaultStepAuditInterval: { get: () => pluginDefault } });
     assert.ok(registeredCommands.has('debate'));
     assert.ok(registeredCommands.has('supervise'));
     assert.ok(registeredRoutes.has('/agents-debate/api/rpc'));
     assert.ok(registeredRoutes.has('/agents-debate/api/stream'));
     assert.equal(typeof promptHook, 'function');
+    const readPluginInterval = async () => {
+      const req = Readable.from([Buffer.from(JSON.stringify({ action: 'capsule-state' }))]);
+      req.method = 'POST';
+      let payload;
+      await registeredRoutes.get('/agents-debate/api/rpc').handler(req, {
+        writeHead(status) { assert.equal(status, 200); },
+        end(body) { payload = JSON.parse(body); },
+      });
+      return payload.config.defaultStepAuditInterval;
+    };
+    assert.equal(await readPluginInterval(), 7);
+    pluginDefault = 13;
+    assert.equal(await readPluginInterval(), 13);
+    pluginDefault = 0;
+    assert.equal(await readPluginInterval(), 4);
 
     // Run `/supervise` command and verify system-prompt assembly injects `<active_execution_supervision>`
     const supRes = await registeredCommands.get('supervise').handler({

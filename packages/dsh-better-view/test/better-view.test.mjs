@@ -782,8 +782,9 @@ test('host doc-meta endpoint wires all 4 volatile Config flags and BetterDocView
   };
   applyHost({
     inject(deps, cb) {
-      assert.deepEqual(deps, ['webServer']);
+      assert.deepEqual(deps, ['webServer', 'connection']);
       cb({
+        connection: { admit: () => ({ peer: {} }) },
         webServer: {
           register(route) {
             registeredRoute = route;

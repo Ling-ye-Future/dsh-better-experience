@@ -300,7 +300,7 @@ export function apply(ctx, rawConfig) {
     }
   });
 
-  ctx.inject(['webServer', 'sessions'], (webScope) => {
+  ctx.inject(['webServer', 'connection', 'sessions'], (webScope) => {
     const dispose = webScope.webServer.register({
       kind: 'exact',
       path: '/agent-toolkit/api/rpc',

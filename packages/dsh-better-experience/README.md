@@ -6,10 +6,13 @@
 
 包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。安装时需要能从配置的 npm 源解析未内嵌的运行依赖（如 `dsh-better-sidebar`、`dsh-capability-panel`、`dsh-context` 及 Markdown/归档解析库）；其余 9 个 `@local/dsh-better-*` 模块均已完整内嵌在归档包内。
 
+在仓库根目录构建后，使用以下命令按包清单版本安装；`desktop` 为目标 Profile 示例。已有安装时，脚本仅在能验证独立旧归档的情况下原地升级，并在失败后检查是否需要恢复。详细行为见[仓库安装说明](../../README.md)。
+
 ```powershell
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-0.2.11.tgz" -ErrorAction Stop).Path
-dsh plugin --profile desktop add "$archive"
+node scripts/install-dsh.mjs --profile desktop
 ```
+
+手动安装时，按[包清单](./package.json)的版本选择 `dsh-better-experience-<版本>.tgz`。套件不会沿用独立 Better SSH 条目的授权；如授权只存在于旧条目，请在当前 Profile 的「远程文件」中重新确认。
 
 ## 第一次使用
 

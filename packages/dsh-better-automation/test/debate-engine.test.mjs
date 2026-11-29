@@ -491,7 +491,21 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
   const { debateEngine: engine } = runtime;
   engine.turnEndDebounceMs = 20;
 
-  const waitForMs = ms => new Promise(r => setTimeout(r, ms));
+  const afterEvent = (matches, emitTurnEnd) => {
+    const before = engine.onEvent;
+    let timer;
+    return new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out waiting for the bot event')), 5_000);
+      engine.onEvent = (sessionId, event) => {
+        before(sessionId, event);
+        if (matches(event)) resolve();
+      };
+      emitTurnEnd();
+    }).finally(() => {
+      clearTimeout(timer);
+      engine.onEvent = before;
+    });
+  };
 
   try {
     // Pre-create an existing ordinary group chat in workspace to verify targeted group dispatch
@@ -521,6 +535,16 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
     });
     assert.equal(botStarted.record.patrol.trigger, 'turn_end');
     assert.equal(engine.getLiveSessionSummary('sess-bot').patrolActive, true);
+    const turnEnd = turn => ({ type: 'turn/end', data: { turn, reason: { kind: 'normal' } } });
+    const trigger = event => () => engine.observeSessionEvent(mockSession, event);
+    const waitForYield = event => afterEvent(e => e.debateId === botStarted.debateId
+      && e.type === 'debate/message' && e.message.milestoneKind === 'yield', trigger(event));
+    const finishBotTurn = async event => {
+      await afterEvent(e => e.debateId === botStarted.debateId && e.type === 'debate/state' && e.phase === 'blind_round', trigger(event));
+      const running = engine.activeRuns.get(botStarted.debateId);
+      assert.ok(running?.promise, 'the bot announced a running turn');
+      await running.promise;
+    };
 
     // 1. Gate test A: Main session calls `ask_user_question` via PTC `run_code` -> Bot MUST yield!
     sessionEvents = [
@@ -530,15 +554,13 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
     ];
     engine.observeSessionEvent(mockSession, sessionEvents[0]);
     engine.observeSessionEvent(mockSession, sessionEvents[1]);
-    engine.observeSessionEvent(mockSession, sessionEvents[2]);
-    await waitForMs(60);
+    await waitForYield(sessionEvents[2]);
     assert.equal(steeredMain.length, 0);
     assert.ok(botStarted.record.messages.some(m => m.text.includes('等待你的回答')));
 
     // 2. Gate test B: User manually stops turn (`aborted`) -> Bot MUST yield!
     engine.observeSessionEvent(mockSession, { type: 'turn/start', data: { turn: 2 } });
-    engine.observeSessionEvent(mockSession, { type: 'turn/end', data: { turn: 2, reason: { kind: 'aborted' } } });
-    await waitForMs(60);
+    await waitForYield({ type: 'turn/end', data: { turn: 2, reason: { kind: 'aborted' } } });
     assert.equal(steeredMain.length, 0);
 
     // 3. Normal turn/end with long reply + trailing "下一步建议" -> Bot captures tail & dispatches next task to Main Session!
@@ -558,8 +580,7 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
       { type: 'turn/end', data: { turn: 3, reason: { kind: 'normal' } } },
     ];
     engine.observeSessionEvent(mockSession, sessionEvents[0]);
-    engine.observeSessionEvent(mockSession, sessionEvents[2]);
-    await waitForMs(120);
+    await finishBotTurn(sessionEvents[2]);
 
     assert.equal(steeredMain.length, 1);
     assert.match(capturedBotPrompts[0], /为 api\.js 编写边界单元测试/);
@@ -575,8 +596,7 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
     });
     botScenario = 'GROUP_DISPATCH';
     engine.observeSessionEvent(mockSession, { type: 'turn/start', data: { turn: 4 } });
-    engine.observeSessionEvent(mockSession, { type: 'turn/end', data: { turn: 4, reason: { kind: 'normal' } } });
-    await waitForMs(180);
+    await finishBotTurn(turnEnd(4));
 
     assert.equal(steeredMain.length, 1); // Main session NOT steered!
     const updatedGroup = await engine.getSessionDebateSnapshot(cwd, 'sess-bot', groupStarted.debateId);
@@ -587,10 +607,7 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
     // 5. DONE verdict -> automatically disables Bot!
     botScenario = 'DONE';
     engine.observeSessionEvent(mockSession, { type: 'turn/start', data: { turn: 5 } });
-    engine.observeSessionEvent(mockSession, { type: 'turn/end', data: { turn: 5, reason: { kind: 'normal' } } });
-    for (let i = 0; i < 30 && engine.getLiveSessionSummary('sess-bot').patrolActive; i += 1) {
-      await waitForMs(40);
-    }
+    await finishBotTurn(turnEnd(5));
     const finalBot = await engine.getSessionDebateSnapshot(cwd, 'sess-bot', botStarted.debateId);
     assert.equal(finalBot.patrol.lastVerdict, 'DONE');
     assert.equal(finalBot.patrol.enabled, false);

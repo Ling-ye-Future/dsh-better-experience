@@ -74,19 +74,29 @@ function resolveService(scope, name) {
   }
 }
 
+function isRejectionStatus(value) {
+  return Number.isInteger(value) && value >= 400 && value < 600
+}
+
 function checkAdmission(connection, req) {
-  if (!connection) return undefined
-  if (typeof connection.admit === 'function') {
-    const outcome = connection.admit(req)
-    if (outcome && typeof outcome === 'object' && typeof outcome.rejection === 'number') {
-      return outcome.rejection
+  try {
+    const admit = connection?.admit
+    if (admit !== undefined) {
+      if (typeof admit !== 'function') return 503
+      const result = admit.call(connection, req)
+      if (!result || typeof result !== 'object' || Array.isArray(result)) return 503
+      if ('rejection' in result) return isRejectionStatus(result.rejection) ? result.rejection : 503
+      const peer = result.peer
+      return peer && typeof peer === 'object' && !Array.isArray(peer) ? undefined : 503
     }
-    return undefined
+    if (typeof connection?.requestRejection === 'function') {
+      const status = connection.requestRejection(req)
+      return status === undefined || isRejectionStatus(status) ? status : 503
+    }
+  } catch {
+    // Admission must not degrade to open access if the Host service fails.
   }
-  if (typeof connection.requestRejection === 'function') {
-    return connection.requestRejection(req)
-  }
-  return undefined
+  return 503
 }
 
 /**
@@ -394,10 +404,10 @@ export function apply(ctx) {
   }
 
   if (typeof ctx.inject === 'function') {
-    ctx.inject(['webServer'], (scope) => {
+    ctx.inject(['webServer', 'connection'], (scope) => {
       scope.effect(() => registerRoute(scope), 'dsh-notice: notification route')
     })
-  } else if (ctx.webServer !== undefined) {
+  } else if (resolveService(ctx, 'webServer') && resolveService(ctx, 'connection')) {
     disposers.push(registerRoute(ctx))
   } else {
     warn('[dsh-notice] 注册通知端点失败，系统通知不可用')

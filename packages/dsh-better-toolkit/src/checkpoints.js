@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, realpath, readdir, rm, rmdir, unlink } from 'node:fs/promises';
+import { copyFile, lstat, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -9,6 +9,8 @@ const DEFAULT_MAX_STDOUT_BYTES = 512 * 1024;
 const MAX_FILELIST_STDOUT_BYTES = 8 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 const repoQueues = new Map();
+const SNAPSHOT_GIT_FLAGS = ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false'];
+const treeText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export function sanitizeSessionRefSegment(sessionId) {
   const cleaned = String(sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^\.+|\.+$/g, '').slice(0, 64);
@@ -124,31 +126,32 @@ async function resolveRealGitIndexFile(repoRoot) {
  */
 export async function captureWorkingTreeState(repoRoot) {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-ckpt-idx-'));
-  const tempIndex = path.join(tmpDir, 'index');
   try {
-    const realIndex = await resolveRealGitIndexFile(repoRoot);
-    if (existsSync(realIndex)) {
-      await copyFile(realIndex, tempIndex);
-    }
-    const idxEnv = { GIT_INDEX_FILE: tempIndex };
-    const rawFlags = ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false'];
-    try {
-      await runGitRaw([...rawFlags, 'add', '-A'], { cwd: repoRoot, env: idxEnv });
-    } catch {
-      await runGitRaw([...rawFlags, 'add', '-A', '--ignore-errors'], { cwd: repoRoot, env: idxEnv });
-    }
-    const { stdout: treeOut } = await runGitRaw(['write-tree'], { cwd: repoRoot, env: idxEnv });
-    const treeSha = treeOut.toString('utf8').trim();
-    const { stdout: lsOut } = await runGitRaw(['ls-files', '-z'], {
-      cwd: repoRoot,
-      env: idxEnv,
-      maxStdoutBytes: MAX_FILELIST_STDOUT_BYTES,
-    });
-    const fileCount = lsOut.length === 0 ? 0 : lsOut.toString('utf8').split('\0').filter(Boolean).length;
-    return { treeSha, fileCount };
+    return await captureIndexTree(repoRoot, path.join(tmpDir, 'index'));
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
+}
+
+async function captureIndexTree(repoRoot, tempIndex, forRestore = false) {
+  const realIndex = await resolveRealGitIndexFile(repoRoot);
+  if (existsSync(realIndex)) await copyFile(realIndex, tempIndex);
+  const options = { cwd: repoRoot, env: { GIT_INDEX_FILE: tempIndex } };
+  if (forRestore) {
+    const { stdout } = await runGitRaw(['config', '--type=bool', '--get', 'core.sparseCheckout'], options)
+      .catch(error => { if (error.code !== 1) throw error; return { stdout: Buffer.alloc(0) }; });
+    if (stdout.toString().trim() === 'true') throw new Error('Sparse checkout is not supported by rewind');
+    const staged = await runGitRaw(['ls-files', '-v', '-z'], { ...options, maxStdoutBytes: MAX_FILELIST_STDOUT_BYTES });
+    if (staged.truncated || staged.stdout.toString('latin1').split('\0').some(entry => /^[Sa-z] /.test(entry))) {
+      throw new Error('Cannot verify the index for rewind (incomplete list, skipped or assume-unchanged files)');
+    }
+  }
+  await runGitRaw([...SNAPSHOT_GIT_FLAGS, 'add', '-A'], options);
+  const { stdout: treeOut } = await runGitRaw(['write-tree'], options);
+  const treeSha = treeOut.toString('utf8').trim();
+  const { stdout: lsOut } = await runGitRaw(['ls-files', '-z'], { ...options, maxStdoutBytes: MAX_FILELIST_STDOUT_BYTES });
+  const fileCount = lsOut.length === 0 ? 0 : lsOut.toString('utf8').split('\0').filter(Boolean).length;
+  return { treeSha, fileCount };
 }
 
 function refPrefixForSession(sessionId) {
@@ -203,11 +206,11 @@ async function createCheckpointInternal(repoRoot, sessionId, {
   label = '',
   maxCheckpoints = 25,
   dedupeIfUnchanged = true,
-} = {}) {
+} = {}, snapshot) {
   const prefix = refPrefixForSession(sessionId);
   const listed = await listCheckpoints(repoRoot, sessionId);
   const existing = listed.checkpoints;
-  const { treeSha, fileCount } = await captureWorkingTreeState(repoRoot);
+  const { treeSha, fileCount } = snapshot ?? await captureWorkingTreeState(repoRoot);
 
   if (dedupeIfUnchanged && existing.length > 0 && existing[0].treeSha === treeSha) {
     return { created: false, unchanged: true, checkpoint: existing[0], checkpoints: existing };
@@ -311,25 +314,65 @@ export async function diffCheckpoint(cwd, sessionId, targetRefOrId) {
   };
 }
 
-function isSafeRepoRelativeFile(repoRoot, relPosixPath) {
-  if (!relPosixPath || relPosixPath.includes('\0') || path.isAbsolute(relPosixPath)) return null;
-  const resolved = path.resolve(repoRoot, ...relPosixPath.split('/'));
-  const rel = path.relative(repoRoot, resolved);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  return resolved;
+// Git paths are byte strings. Don't let a shortened or lossy list decide what can be changed.
+export function parseRestoreTree({ stdout, truncated }) {
+  if (truncated || (stdout.length && stdout.at(-1) !== 0)) throw new Error('Incomplete Git tree listing');
+  const entries = new Map();
+  if (!stdout.length) return entries;
+  for (const record of treeText.decode(stdout).slice(0, -1).split('\0')) {
+    const match = /^(100644|100755|120000|160000) (blob|commit) ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/.exec(record);
+    if (!match || (match[1] === '160000') !== (match[2] === 'commit') || entries.has(match[4])) {
+      throw new Error('Invalid Git tree listing');
+    }
+    entries.set(match[4], { mode: match[1], oid: match[3] });
+  }
+  return entries;
 }
 
-async function pruneEmptyParents(fileAbsPath, repoRoot) {
-  let dir = path.dirname(fileAbsPath);
-  const normRoot = process.platform === 'win32' ? repoRoot.toLowerCase() : repoRoot;
-  while (dir && (process.platform === 'win32' ? dir.toLowerCase() : dir) !== normRoot) {
-    try {
-      const items = await readdir(dir);
-      if (items.length > 0) break;
-      await rmdir(dir);
-      dir = path.dirname(dir);
-    } catch {
-      break;
+// Git may replace a directory with a file even when the directory holds ignored data.
+async function checkReplacedDirectory(absolute, prefix, current) {
+  for (const entry of await readdir(absolute, { withFileTypes: true })) {
+    const rel = prefix + '/' + entry.name;
+    const before = current.get(rel);
+    if (entry.isDirectory() && !before) {
+      const child = path.join(absolute, entry.name);
+      if (path.relative(child, await realpath(child)) !== '') throw new Error('Rewind would traverse a redirected path: ' + rel);
+      await checkReplacedDirectory(child, rel, current);
+    } else if (!(entry.isFile() && before?.mode.startsWith('100')) && !(entry.isSymbolicLink() && before?.mode === '120000')) {
+      throw new Error('Rewind would overwrite a file outside the current snapshot: ' + rel);
+    }
+  }
+}
+
+async function checkRestorePath(repoRoot, rel, current, target) {
+  const segments = rel.split('/');
+  if (segments.some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git'
+      || (process.platform === 'win32' && (/[<>:"\\|?*\x00-\x1f]/.test(part) || /[ .]$/.test(part))))) {
+    throw new Error('Unsafe restore path: ' + rel);
+  }
+  let absolute = repoRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    absolute = path.join(absolute, segments[i]);
+    const prefix = segments.slice(0, i + 1).join('/');
+    const isLeaf = i === segments.length - 1;
+    if (current.get(prefix)?.mode === '160000' || target.get(prefix)?.mode === '160000') {
+      throw new Error('Rewind does not change submodules: ' + prefix);
+    }
+    const info = await lstat(absolute).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
+    if (!info) continue; // Still inspect the remaining Git tree entries.
+    if (info.isSymbolicLink()) {
+      if (isLeaf && current.get(prefix)?.mode === '120000') return; // Change the link itself, not its target.
+      throw new Error('Rewind would traverse a linked path: ' + prefix);
+    }
+    if ((!info.isDirectory() && !info.isFile()) || path.relative(absolute, await realpath(absolute)) !== '') {
+      throw new Error('Rewind would traverse a redirected or unsupported path: ' + prefix);
+    }
+    if (isLeaf) {
+      if (info.isDirectory()) await checkReplacedDirectory(absolute, prefix, current);
+      else if (!current.has(prefix)) throw new Error('Rewind would overwrite a file outside the current snapshot: ' + prefix);
+    } else if (!info.isDirectory()) {
+      if (current.get(prefix)?.mode.startsWith('100') && !target.has(prefix)) return; // Git replaces this file with a directory.
+      throw new Error('A file blocks the restore path: ' + prefix);
     }
   }
 }
@@ -339,65 +382,59 @@ export async function restoreCheckpoint(cwd, sessionId, targetRefOrId, { maxChec
   if (!repoRoot) return { ok: false, error: 'not-git-repo' };
 
   return enqueueRepoWrite(repoRoot, async () => {
-    const listed = await listCheckpoints(repoRoot, sessionId);
-    const target = findTargetCheckpoint(listed.checkpoints, targetRefOrId);
-    if (!target) return { ok: false, error: 'checkpoint-not-found' };
-
-    const { treeSha: curTreeSha } = await captureWorkingTreeState(repoRoot);
     let safetyCheckpoint = null;
-    if (curTreeSha !== target.treeSha) {
-      const safetyRes = await createCheckpointInternal(repoRoot, sessionId, {
-        kind: 'safety',
-        label: safetyLabel,
-        maxCheckpoints,
-        dedupeIfUnchanged: true,
-      });
-      safetyCheckpoint = safetyRes.checkpoint;
-    }
-
-    const { stdout: targetLsOut } = await runGitRaw(['ls-tree', '-r', '--name-only', '-z', target.treeSha], {
-      cwd: repoRoot,
-      maxStdoutBytes: MAX_FILELIST_STDOUT_BYTES,
-    });
-    const targetFiles = new Set(targetLsOut.toString('utf8').split('\0').filter(Boolean));
-
-    const { stdout: curLsOut } = await runGitRaw(['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
-      cwd: repoRoot,
-      maxStdoutBytes: MAX_FILELIST_STDOUT_BYTES,
-    });
-    const currentCandidates = curLsOut.toString('utf8').split('\0').filter(Boolean);
-
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-ckpt-restore-'));
-    const tempIndex = path.join(tmpDir, 'index');
+    let mayBePartial = false;
+    let tmpDir;
     try {
-      const idxEnv = { GIT_INDEX_FILE: tempIndex };
-      await runGitRaw(['read-tree', target.treeSha], { cwd: repoRoot, env: idxEnv });
-      await runGitRaw(['-c', 'core.autocrlf=false', 'checkout-index', '-a', '-f'], { cwd: repoRoot, env: idxEnv });
-    } finally {
-      await rm(tmpDir, { recursive: true, force: true });
-    }
+      const { checkpoints } = await listCheckpoints(repoRoot, sessionId);
+      const target = findTargetCheckpoint(checkpoints, targetRefOrId);
+      if (!target) return { ok: false, error: 'checkpoint-not-found' };
 
-    let removedCount = 0;
-    for (const relPath of currentCandidates) {
-      if (targetFiles.has(relPath)) continue;
-      const absTarget = isSafeRepoRelativeFile(repoRoot, relPath);
-      if (!absTarget) continue;
-      try {
-        await unlink(absTarget);
-        removedCount += 1;
-        await pruneEmptyParents(absTarget, repoRoot);
-      } catch {
-        // File already absent or directory — ignore safely.
+      tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-ckpt-restore-'));
+      const tempIndex = path.join(tmpDir, 'index');
+      const snapshot = await captureIndexTree(repoRoot, tempIndex, true);
+      if (snapshot.treeSha === target.treeSha) {
+        return { ok: true, restored: target, safetyCheckpoint, removedCount: 0, checkpoints };
       }
-    }
+      const readTree = async tree => parseRestoreTree(await runGitRaw(['ls-tree', '-r', '-z', tree], {
+        cwd: repoRoot,
+        maxStdoutBytes: MAX_FILELIST_STDOUT_BYTES,
+      }));
+      const [current, wanted] = await Promise.all([readTree(snapshot.treeSha), readTree(target.treeSha)]);
+      let removedCount = 0;
+      for (const rel of new Set([...current.keys(), ...wanted.keys()])) {
+        const before = current.get(rel);
+        const after = wanted.get(rel);
+        if (before?.mode === after?.mode && before?.oid === after?.oid) continue;
+        await checkRestorePath(repoRoot, rel, current, wanted);
+        if (!after) removedCount += 1;
+      }
+      const gitOptions = { cwd: repoRoot, env: { GIT_INDEX_FILE: tempIndex } };
+      const mergeArgs = [...SNAPSHOT_GIT_FLAGS, 'read-tree', '-m', '-u', '--no-recurse-submodules', '--no-sparse-checkout'];
+      const trees = [snapshot.treeSha, target.treeSha];
+      await runGitRaw([...mergeArgs, '--dry-run', ...trees], gitOptions);
+      const safety = await createCheckpointInternal(repoRoot, sessionId, {
+        kind: 'safety', label: safetyLabel, maxCheckpoints, dedupeIfUnchanged: true,
+      }, snapshot);
+      safetyCheckpoint = safety.checkpoint;
 
-    const refreshed = await listCheckpoints(repoRoot, sessionId);
-    return {
-      ok: true,
-      restored: target,
-      safetyCheckpoint,
-      removedCount,
-      checkpoints: refreshed.checkpoints,
-    };
+      mayBePartial = true;
+      await runGitRaw([...mergeArgs, ...trees], gitOptions);
+      const actual = await captureWorkingTreeState(repoRoot);
+      if (actual.treeSha !== target.treeSha) throw new Error('Worktree verification did not match the target checkpoint');
+      return { ok: true, restored: target, safetyCheckpoint, removedCount, checkpoints: safety.checkpoints };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        error: mayBePartial
+          ? detail + '; the worktree may be partially restored. Safety checkpoint: ' + safetyCheckpoint.id
+          : detail + '; rewind did not change worktree files',
+        mayBePartial,
+        safetyCheckpoint,
+      };
+    } finally {
+      if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
   });
 }

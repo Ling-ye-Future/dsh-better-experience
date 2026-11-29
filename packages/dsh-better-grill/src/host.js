@@ -167,7 +167,7 @@ export function apply(ctx, rawConfig) {
     }
   });
 
-  ctx.inject(['webServer', 'sessions'], (webScope) => {
+  ctx.inject(['webServer', 'connection', 'sessions'], (webScope) => {
     const disposeState = webScope.webServer.register({
       kind: 'exact',
       path: '/grill-me/api/state',

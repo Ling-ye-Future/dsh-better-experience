@@ -149,6 +149,7 @@ test('autoExitWithPlan: false keeps Grill-Me active when Plan Mode exits and upd
       },
     },
     commands: mockCommands,
+    connection: { admit: () => ({ peer: {} }) },
     webServer: {
       register(route) {
         routes.set(route.path, route.handler);
@@ -318,6 +319,7 @@ test('host plugin registers /grill-me command, steers message, and handles HTTP 
     agents: { get: id => (id === 's-1' ? mockAgent : undefined) },
     sessionProjections: mockProjections,
     commands: mockCommands,
+    connection: { admit: () => ({ peer: {} }) },
     webServer: {
       register(route) {
         routes.set(route.path, route.handler);

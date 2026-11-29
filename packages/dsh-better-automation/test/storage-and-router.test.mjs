@@ -110,6 +110,38 @@ test('Dual-layer storage persists global bindings and workspace research artifac
   }
 });
 
+test('Supervisor settings keep interval defaults live and preserve explicit stored values', async t => {
+  const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-interval-settings-'));
+  t.after(() => rm(globalDir, { recursive: true, force: true }));
+  const file = path.join(globalDir, 'settings.json');
+  const load = async defaultStepAuditInterval => (await readGlobalSettings({ globalDir, defaultStepAuditInterval })).supervisorDefaults.stepAuditInterval;
+  const stored = async () => JSON.parse(await readFile(file, 'utf8')).supervisorDefaults;
+  const options = { globalDir, defaultStepAuditInterval: 7 };
+
+  assert.equal(await load(), 4);
+  assert.equal(await load(7), 7);
+  assert.equal(await load(7.5), 4);
+  assert.equal(await load(21), 4);
+  const written = await saveGlobalSettings({ roleBindings: { skeptic: null } }, options);
+  assert.equal(written.supervisorDefaults.stepAuditInterval, 7);
+  assert.equal(Object.hasOwn(await stored(), 'stepAuditInterval'), false);
+  await saveGlobalSettings({ supervisorDefaults: { autoInterruptOnCritical: true } }, options);
+  assert.equal(Object.hasOwn(await stored(), 'stepAuditInterval'), false);
+  assert.equal(await load(9), 9);
+
+  await writeFile(file, JSON.stringify({ supervisorDefaults: { stepAuditInterval: 4 } }));
+  assert.equal(await load(9), 4, 'legacy persisted 4 is not the absence of an override');
+  await saveGlobalSettings({ supervisorDefaults: { stepAuditInterval: 0, autoSteerOnCritical: false } }, options);
+  assert.deepEqual(await stored(), { stepAuditInterval: 4, autoInterruptOnCritical: false, autoSteerOnCritical: false });
+  await saveGlobalSettings({ supervisorDefaults: { stepAuditInterval: 20 } }, options);
+  assert.equal(await load(7), 20);
+
+  await writeFile(file, JSON.stringify({ supervisorDefaults: { stepAuditInterval: '9' } }));
+  assert.equal(await load(7), 7);
+  await saveGlobalSettings({ customRoles: [] }, options);
+  assert.equal(Object.hasOwn(await stored(), 'stepAuditInterval'), false);
+});
+
 test('Manual Role-Model Router enforces pinned bindings and strictly follows main session when unbound', async () => {
   const mockCtx = {
     sessions: {

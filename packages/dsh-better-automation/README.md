@@ -50,6 +50,7 @@ dsh plugin --profile desktop add "$archive"
 
 - **配额可控模型绑定**：未在右上角「角色与模型预设」中显式指定 `Provider / Model` 的席位严格跟随主会话当前模型，不会自动跨渠道消耗额外配额。
 - **输入框胶囊显隐**：独立安装时输入框右侧默认显示 `督导` 状态胶囊；安装聚合套件时自动并入套件的 `[⚡ P&G | ▾]` 组合胶囊，也可通过 `showSuperviseCapsule` 配置项单独隐藏胶囊而不影响 `/supervise` 功能。
+- **增量督导间隔**：每累计 1–20 次改动或执行类工具调用触发一次增量巡检。有效的全局 `supervisorDefaults.stepAuditInterval` 优先；未设置时读取插件设置 `defaultStepAuditInterval`（默认 4）。保存角色或督导开关不会把当前默认值写成全局覆盖。
 - **工作区产物目录**：讨论纪要、生效监督契约、审计流水与实验台账保存在工作区的 `.agents/debate/` 目录下。
 
 ## 许可证

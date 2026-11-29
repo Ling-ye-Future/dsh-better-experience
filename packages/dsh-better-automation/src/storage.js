@@ -79,7 +79,15 @@ async function readJsonSafe(filePath, fallback = null) {
   }
 }
 
-export function normalizeGlobalSettings(raw = {}) {
+const validAuditInterval = value => Number.isInteger(value) && value >= 1 && value <= 20;
+
+export function resolveStepAuditInterval(stored, pluginDefault) {
+  if (validAuditInterval(stored)) return stored;
+  if (validAuditInterval(pluginDefault)) return pluginDefault;
+  return DEFAULT_SUPERVISOR_SETTINGS.stepAuditInterval;
+}
+
+function normalizeStoredGlobalSettings(raw = {}) {
   const input = raw && typeof raw === 'object' ? raw : {};
   const rawBindings = input.roleBindings && typeof input.roleBindings === 'object' ? input.roleBindings : {};
   const roleBindings = {};
@@ -127,7 +135,7 @@ export function normalizeGlobalSettings(raw = {}) {
     rolePromptOverrides,
     customRoles,
     supervisorDefaults: {
-      stepAuditInterval: Math.max(1, Math.min(20, Number(sup.stepAuditInterval) || DEFAULT_SUPERVISOR_SETTINGS.stepAuditInterval)),
+      ...(validAuditInterval(sup.stepAuditInterval) ? { stepAuditInterval: sup.stepAuditInterval } : {}),
       autoInterruptOnCritical: typeof sup.autoInterruptOnCritical === 'boolean'
         ? sup.autoInterruptOnCritical
         : DEFAULT_SUPERVISOR_SETTINGS.autoInterruptOnCritical,
@@ -138,15 +146,31 @@ export function normalizeGlobalSettings(raw = {}) {
   };
 }
 
-export async function readGlobalSettings({ globalDir = GLOBAL_DIR_DEFAULT } = {}) {
-  const settingsPath = path.join(globalDir, 'settings.json');
-  const parsed = await readJsonSafe(settingsPath, {});
-  return normalizeGlobalSettings(parsed);
+function withEffectiveInterval(settings, defaultStepAuditInterval) {
+  return {
+    ...settings,
+    supervisorDefaults: {
+      ...settings.supervisorDefaults,
+      stepAuditInterval: resolveStepAuditInterval(settings.supervisorDefaults.stepAuditInterval, defaultStepAuditInterval),
+    },
+  };
 }
 
-export async function saveGlobalSettings(patch = {}, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
-  const current = await readGlobalSettings({ globalDir });
-  const merged = normalizeGlobalSettings({
+export function normalizeGlobalSettings(raw = {}, defaultStepAuditInterval) {
+  return withEffectiveInterval(normalizeStoredGlobalSettings(raw), defaultStepAuditInterval);
+}
+
+export async function readGlobalSettings({ globalDir = GLOBAL_DIR_DEFAULT, defaultStepAuditInterval } = {}) {
+  const parsed = await readJsonSafe(path.join(globalDir, 'settings.json'), {});
+  return normalizeGlobalSettings(parsed, defaultStepAuditInterval);
+}
+
+export async function saveGlobalSettings(patch = {}, { globalDir = GLOBAL_DIR_DEFAULT, defaultStepAuditInterval } = {}) {
+  const settingsPath = path.join(globalDir, 'settings.json');
+  // Merge the stored form, not the effective view, so unrelated saves never pin a default.
+  const current = normalizeStoredGlobalSettings(await readJsonSafe(settingsPath, {}));
+  const interval = patch.supervisorDefaults?.stepAuditInterval;
+  const merged = normalizeStoredGlobalSettings({
     ...current,
     ...patch,
     roleBindings: patch.roleBindings !== undefined
@@ -155,13 +179,14 @@ export async function saveGlobalSettings(patch = {}, { globalDir = GLOBAL_DIR_DE
     rolePromptOverrides: patch.rolePromptOverrides !== undefined
       ? { ...current.rolePromptOverrides, ...patch.rolePromptOverrides }
       : current.rolePromptOverrides,
-    supervisorDefaults: patch.supervisorDefaults !== undefined
-      ? { ...current.supervisorDefaults, ...patch.supervisorDefaults }
-      : current.supervisorDefaults,
+    supervisorDefaults: {
+      ...current.supervisorDefaults,
+      ...patch.supervisorDefaults,
+      stepAuditInterval: validAuditInterval(interval) ? interval : current.supervisorDefaults.stepAuditInterval,
+    },
   });
-  const settingsPath = path.join(globalDir, 'settings.json');
   await writeAtomicJson(settingsPath, merged);
-  return merged;
+  return withEffectiveInterval(merged, defaultStepAuditInterval);
 }
 
 export function workspaceDebateRoot(cwd) {

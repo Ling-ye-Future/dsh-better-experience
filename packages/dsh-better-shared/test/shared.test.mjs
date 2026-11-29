@@ -7,6 +7,7 @@ import {
   togglePlanGrillModes,
 } from '../src/client.js';
 import {
+  checkAdmission,
   createCommandToggleProjection,
   detectGateToolInEvent,
   effectiveProjectionActive,
@@ -16,6 +17,21 @@ import {
 } from '../src/host.js';
 import { extractTocItems, remarkHeadingSlugs } from '../src/markdown.js';
 import { resolveWorkspaceLink } from '../src/workspace-path.js';
+
+test('HTTP admission fails closed on missing or invalid Host responses', () => {
+  const req = {};
+  assert.equal(checkAdmission({ admit: input => ({ peer: { input } }) }, req), undefined);
+  assert.equal(checkAdmission({ admit: () => ({ rejection: 401 }) }, req), 401);
+  assert.equal(checkAdmission({ requestRejection: () => 403 }, req), 403);
+  assert.equal(checkAdmission({ requestRejection: () => undefined }, req), undefined);
+  for (const invalid of [null, {}, false, { peer: null }, { peer: [] }, { rejection: 200 }]) {
+    assert.equal(checkAdmission({ admit: () => invalid, requestRejection: () => undefined }, req), 503);
+  }
+  assert.equal(checkAdmission({ admit() { throw new Error('service unavailable'); } }, req), 503);
+  assert.equal(checkAdmission({ admit: null, requestRejection: () => undefined }, req), 503);
+  assert.equal(checkAdmission({ requestRejection: () => null }, req), 503);
+  assert.equal(checkAdmission(undefined, req), 503);
+});
 
 test('extractTocItems stays 100% synchronized with remarkHeadingSlugs across 4-backtick carousel + inner fences + h5/h6', () => {
   const md = [

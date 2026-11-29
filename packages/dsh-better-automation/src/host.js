@@ -26,12 +26,14 @@ import {
   sanitizeCustomRoleId,
 } from './roles-presets.js';
 import {
+  DEFAULT_SUPERVISOR_SETTINGS,
   listDebateRecords,
   readActiveContract,
   readAuditRecords,
   readDebateRecord,
   readGlobalSettings,
   readLedgerEntries,
+  resolveStepAuditInterval,
   saveActiveContract,
   saveGlobalSettings,
 } from './storage.js';
@@ -58,7 +60,7 @@ export const Config = z.object({
     .description('Enable /supervise independent execution supervisor.'),
   showSuperviseCapsule: z.boolean().default(true).volatile()
     .description('Display the Supervise status capsule in the session composer toolbar.'),
-  defaultStepAuditInterval: z.number().min(1).max(20).default(4).volatile()
+  defaultStepAuditInterval: z.number().step(1).min(1).max(20).default(DEFAULT_SUPERVISOR_SETTINGS.stepAuditInterval).volatile()
     .description('Number of mutating/execution tool calls per incremental mid-turn supervisor check.'),
 });
 
@@ -67,7 +69,7 @@ function readPluginConfig(rawConfig) {
     enableDebate: readVolatile(rawConfig?.enableDebate, true) !== false,
     enableSupervisor: readVolatile(rawConfig?.enableSupervisor, true) !== false,
     showSuperviseCapsule: readVolatile(rawConfig?.showSuperviseCapsule, true) !== false,
-    defaultStepAuditInterval: Number(readVolatile(rawConfig?.defaultStepAuditInterval, 4)) || 4,
+    defaultStepAuditInterval: resolveStepAuditInterval(readVolatile(rawConfig?.defaultStepAuditInterval)),
   };
 }
 
@@ -451,7 +453,7 @@ class LiveSseHub {
   }
 }
 
-export function createHostRuntime(ctx, { globalDir } = {}) {
+export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval } = {}) {
   const sseHub = new LiveSseHub();
   const lineageTracker = new SessionLineageTracker();
 
@@ -560,6 +562,7 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
   const supervisorEngine = new SupervisorEngine({
     ctx,
     globalDir,
+    readDefaultStepAuditInterval,
     resolveSessionAgent,
     resolveSessionCwd,
     onEvent: (sessionId, payload) => sseHub.publish(sessionId, payload),
@@ -604,7 +607,7 @@ export function apply(ctx, rawConfig) {
   const getCfg = () => readPluginConfig(rawConfig);
   if (typeof ctx?.inject !== 'function') return;
 
-  const runtime = createHostRuntime(ctx);
+  const runtime = createHostRuntime(ctx, { readDefaultStepAuditInterval: () => getCfg().defaultStepAuditInterval });
   const {
     sseHub,
     lineageTracker,
@@ -805,7 +808,7 @@ export function apply(ctx, rawConfig) {
   });
 
   // 5. HTTP RPC + SSE stream endpoints for Better Sidebar workbench & Composer capsule.
-  ctx.inject(['webServer', 'sessions'], (webScope) => {
+  ctx.inject(['webServer', 'connection', 'sessions'], (webScope) => {
     const disposeRpc = webScope.webServer.register({
       kind: 'exact',
       path: RPC_PATH,
@@ -818,6 +821,7 @@ export function apply(ctx, rawConfig) {
           const body = await readJsonBody(req);
           const { action, sessionId = '' } = body;
           const cfg = getCfg();
+          const settingsOptions = { defaultStepAuditInterval: cfg.defaultStepAuditInterval };
           const cwd = sessionId ? await resolveSessionCwd(sessionId) : '';
 
           if (action === 'capsule-state') {
@@ -850,7 +854,7 @@ export function apply(ctx, rawConfig) {
           }
 
           if (action === 'overview') {
-            const settings = await readGlobalSettings();
+            const settings = await readGlobalSettings(settingsOptions);
             const [catalog, activeDebate, recentDebates, activeContract, recentAudits, ledgerEntries] = await Promise.all([
               listAvailableCatalog(webScope, sessionId),
               debateEngine.getSessionDebateSnapshot(cwd, sessionId, body.debateId || ''),
@@ -888,7 +892,7 @@ export function apply(ctx, rawConfig) {
               roleBindings: body.roleBindings,
               rolePromptOverrides: body.rolePromptOverrides,
               supervisorDefaults: body.supervisorDefaults,
-            });
+            }, settingsOptions);
             return sendJson(res, 200, {
               ok: true,
               settings: saved,
@@ -897,7 +901,7 @@ export function apply(ctx, rawConfig) {
           }
 
           if (action === 'role-add') {
-            const current = await readGlobalSettings();
+            const current = await readGlobalSettings(settingsOptions);
             const name = String(body.name ?? '').trim();
             if (!name) return sendJson(res, 400, { ok: false, error: 'missing-role-name' });
             const newRole = {
@@ -910,19 +914,19 @@ export function apply(ctx, rawConfig) {
             };
             const saved = await saveGlobalSettings({
               customRoles: [...current.customRoles, newRole],
-            });
+            }, settingsOptions);
             return sendJson(res, 200, { ok: true, settings: saved, roles: getEffectiveRoles(saved) });
           }
 
           if (action === 'role-remove') {
             const roleId = String(body.roleId ?? '').trim();
-            const current = await readGlobalSettings();
+            const current = await readGlobalSettings(settingsOptions);
             const nextBindings = { ...current.roleBindings };
             delete nextBindings[roleId];
             const saved = await saveGlobalSettings({
               customRoles: current.customRoles.filter(r => r.id !== roleId),
               roleBindings: nextBindings,
-            });
+            }, settingsOptions);
             return sendJson(res, 200, { ok: true, settings: saved, roles: getEffectiveRoles(saved) });
           }
 

@@ -351,7 +351,6 @@ export function DebateWorkbenchPanel({
   const [draftBindings, setDraftBindings] = useState({});
   const [draftPromptOverrides, setDraftPromptOverrides] = useState({});
   const [draftSupDefaults, setDraftSupDefaults] = useState({
-    stepAuditInterval: 4,
     autoSteerOnCritical: true,
     autoInterruptOnCritical: false,
   });
@@ -995,7 +994,10 @@ export function DebateWorkbenchPanel({
         callDebateRpc({
           action: 'bindings-save',
           sessionId,
-          supervisorDefaults: draftSupDefaults,
+          supervisorDefaults: {
+            autoSteerOnCritical: draftSupDefaults.autoSteerOnCritical,
+            autoInterruptOnCritical: draftSupDefaults.autoInterruptOnCritical,
+          },
         }, betterSidebar),
       ]);
       if (contractRes.activeContract) {
