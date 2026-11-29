@@ -359,3 +359,89 @@ test('bundled lib/index.js and minified lib/client.js load cleanly without exter
   assert.ok(Array.isArray(clientExports.inject));
   assert.equal(typeof clientExports.apply, 'function');
 });
+
+test('apply exposes active entryId on /config and adopts orphaned sibling @local/dsh-better-ssh grants when active config is empty', async t => {
+  const reservation = createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  const routes = new Map();
+  const effects = [];
+  const settingsUpdates = [];
+  const fiber = { entry: { options: { id: 'exp-better-ssh', name: '@local/dsh-better-ssh' } } };
+  const sessions = new Map([['s-1', { header: { id: 's-1', cwd: '/ws-1' } }]]);
+  const workspaces = [{ id: 'ws-1', title: 'WS 1', path: '/ws-1', sessions: ['s-1'] }];
+  const loaderObj = {
+    await: () => Promise.resolve(),
+    entries: () => [
+      { fiber, disabled: false, options: { id: 'exp-better-ssh', name: '@local/dsh-better-ssh', config: {} } },
+      {
+        disabled: false,
+        options: {
+          id: 'local-dsh-better-ssh',
+          name: '@local/dsh-better-ssh',
+          config: {
+            roots: { lab: ['/srv/a'] },
+            workspaceHosts: { 'ws-1': ['lab'] },
+            sessionHosts: { 's-1': ['lab'] },
+          },
+        },
+      },
+    ],
+  };
+  const baseCtx = {
+    fiber,
+    logger: () => ({ warn() {} }),
+    connection: { fetch: { register(r) { routes.set(r.path, r); return () => routes.delete(r.path); } } },
+    get(key) {
+      if (key === 'loader') return loaderObj;
+      if (key === 'sessions') return sessions;
+      if (key === 'workspaceRegistry') return { list: () => workspaces };
+      return undefined;
+    },
+    inject(deps, cb) {
+      if (deps.length === 1 && deps[0] === 'dshSsh') {
+        cb({
+          dshSsh: { apiVersion: 1, hosts: { list: () => [{ alias: 'lab' }] } },
+          effect(fn) { effects.push(fn()); },
+        });
+      } else if (deps.length === 1 && deps[0] === 'settings') {
+        cb(new Proxy({
+          settings: {
+            describe: () => [{ ns: 'exp-better-ssh', revision: 3, user: {}, value: {} }],
+            update: async (ns, patch, rev) => { settingsUpdates.push({ ns, patch, rev }); },
+          },
+          get(k) { return k === 'settings' ? this.settings : undefined; },
+        }, {
+          get(target, prop, receiver) {
+            if (typeof prop === 'symbol' || prop === 'then' || Object.hasOwn(target, prop)) return Reflect.get(target, prop, receiver);
+            throw new Error(`cannot get property "${String(prop)}" without inject`);
+          },
+        }));
+      }
+      return () => {};
+    },
+    effect(fn) { effects.push(fn()); },
+  };
+  // Wrap in strict Cordis-4-equivalent Proxy that throws on ANY uninjected property read (e.g. ctx.scope, ctx.loader, ctx.sessionPersistence)!
+  const ctx = new Proxy(baseCtx, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'symbol' || prop === 'then' || Object.hasOwn(target, prop)) return Reflect.get(target, prop, receiver);
+      throw new Error(`cannot get property "${String(prop)}" without inject`);
+    },
+  });
+
+  apply(ctx, { desktopLinkPort: port, roots: {}, workspaceHosts: {}, sessionHosts: {}, sessionExcludedHosts: {} });
+  t.after(async () => { for (const stop of effects.splice(0).reverse()) await stop?.(); });
+
+  const cfgRoute = routes.get('/api/dsh-better-ssh/v1/config');
+  const payload = await (await cfgRoute.fetch(new Request('http://localhost/api/dsh-better-ssh/v1/config?sessionId=s-1'))).json();
+  assert.equal(payload.entryId, 'exp-better-ssh');
+  assert.deepEqual(payload.hosts, [{ alias: 'lab', roots: ['/srv/a'] }]);
+
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settingsUpdates.length, 1);
+  assert.equal(settingsUpdates[0].ns, 'exp-better-ssh');
+  assert.deepEqual(settingsUpdates[0].patch.roots, { lab: ['/srv/a'] });
+});

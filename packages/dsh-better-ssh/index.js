@@ -1,4 +1,5 @@
 import z from '@deepseek-ai/schemastery';
+import { readService, readVolatile, resolveOwnEntryId } from '@local/dsh-better-shared/host';
 import { createInbox, startLinkBridge } from './desktop-link.js';
 import { createSshToolGuard } from './host/guard.js';
 import { effectiveHosts, normalizeConfig, normalizeSessionExcludedHosts, normalizeSessionHosts, normalizeWorkspaceHosts } from './host/policy.js';
@@ -27,13 +28,10 @@ export const Config = z.object({
     .description('Legacy per-session SSH host exclusions kept for backward compatibility.'),
 });
 
-function readVolatile(ref) {
-  return typeof ref?.get === 'function' ? ref.get() : ref;
-}
-
 function detectRichViewer(ctx) {
   try {
-    const entries = ctx?.loader?.entries?.();
+    const loader = readService(ctx, 'loader');
+    const entries = loader?.entries?.();
     if (!entries) return false;
     for (const entry of entries) {
       const name = entry?.options?.name ?? entry?.name;
@@ -44,15 +42,50 @@ function detectRichViewer(ctx) {
   return false;
 }
 
+function isEmptyRecord(val) {
+  return !val || typeof val !== 'object' || Array.isArray(val) || Object.keys(val).length === 0;
+}
+
+function findOrphanedSiblingConfig(ctx, activeId) {
+  try {
+    const loader = readService(ctx, 'loader');
+    for (const entry of loader?.entries?.() ?? []) {
+      const opts = entry?.options;
+      if (opts?.name !== '@local/dsh-better-ssh' || !opts?.id || opts.id === activeId) continue;
+      const cfg = opts.config;
+      if (!cfg || typeof cfg !== 'object') continue;
+      const roots = readVolatile(cfg.roots);
+      const workspaceHosts = readVolatile(cfg.workspaceHosts);
+      const sessionHosts = readVolatile(cfg.sessionHosts);
+      if (!isEmptyRecord(roots) || !isEmptyRecord(workspaceHosts) || !isEmptyRecord(sessionHosts)) {
+        return {
+          roots: isEmptyRecord(roots) ? {} : roots,
+          workspaceHosts: isEmptyRecord(workspaceHosts) ? {} : workspaceHosts,
+          sessionHosts: isEmptyRecord(sessionHosts) ? {} : sessionHosts,
+          sessionExcludedHosts: isEmptyRecord(readVolatile(cfg.sessionExcludedHosts)) ? {} : readVolatile(cfg.sessionExcludedHosts),
+        };
+      }
+    }
+  } catch { /* ignore reflective loader errors */ }
+  return null;
+}
+
 export function apply(ctx, rawConfig) {
+  const activeEntryId = resolveOwnEntryId(ctx, '@local/dsh-better-ssh');
   const rootsRef = rawConfig?.roots;
   const workspaceHostsRef = rawConfig?.workspaceHosts;
   const sessionHostsRef = rawConfig?.sessionHosts;
   const sessionExcludedRef = rawConfig?.sessionExcludedHosts;
-  const initialRoots = readVolatile(rootsRef);
-  const initialWorkspaceHosts = readVolatile(workspaceHostsRef);
-  const initialSessionHosts = readVolatile(sessionHostsRef);
-  const initialSessionExcluded = readVolatile(sessionExcludedRef);
+  const rawInitialRoots = readVolatile(rootsRef);
+  const rawInitialWorkspaceHosts = readVolatile(workspaceHostsRef);
+  const rawInitialSessionHosts = readVolatile(sessionHostsRef);
+  const rawInitialSessionExcluded = readVolatile(sessionExcludedRef);
+  const ownEmpty = isEmptyRecord(rawInitialRoots) && isEmptyRecord(rawInitialWorkspaceHosts) && isEmptyRecord(rawInitialSessionHosts);
+  const orphanCfg = ownEmpty ? findOrphanedSiblingConfig(ctx, activeEntryId) : null;
+  const initialRoots = orphanCfg ? orphanCfg.roots : rawInitialRoots;
+  const initialWorkspaceHosts = orphanCfg ? orphanCfg.workspaceHosts : rawInitialWorkspaceHosts;
+  const initialSessionHosts = orphanCfg ? orphanCfg.sessionHosts : rawInitialSessionHosts;
+  const initialSessionExcluded = orphanCfg ? orphanCfg.sessionExcludedHosts : rawInitialSessionExcluded;
   const config = normalizeConfig({
     ...rawConfig,
     roots: initialRoots,
@@ -61,7 +94,7 @@ export function apply(ctx, rawConfig) {
     sessionExcludedHosts: initialSessionExcluded,
   });
 
-  let lastRoots = initialRoots;
+  let lastRoots = rawInitialRoots;
   let lastPolicy = config.roots;
   Object.defineProperty(config, 'roots', { get() {
     const roots = readVolatile(rootsRef);
@@ -73,7 +106,7 @@ export function apply(ctx, rawConfig) {
     return lastPolicy;
   } });
 
-  let lastWorkspaceRaw = initialWorkspaceHosts;
+  let lastWorkspaceRaw = rawInitialWorkspaceHosts;
   let lastWorkspaceMap = config.workspaceHosts;
   let workspaceValid = true;
   Object.defineProperty(config, 'workspaceHosts', { get() {
@@ -91,7 +124,7 @@ export function apply(ctx, rawConfig) {
     return lastWorkspaceMap;
   } });
 
-  let lastSessionRaw = initialSessionHosts;
+  let lastSessionRaw = rawInitialSessionHosts;
   let lastSessionMap = config.sessionHosts;
   let sessionHostsValid = true;
   Object.defineProperty(config, 'sessionHosts', { get() {
@@ -109,7 +142,7 @@ export function apply(ctx, rawConfig) {
     return lastSessionMap;
   } });
 
-  let lastExcludedRaw = initialSessionExcluded;
+  let lastExcludedRaw = rawInitialSessionExcluded;
   let lastExcludedMap = config.sessionExcludedHosts;
   let excludedValid = true;
   Object.defineProperty(config, 'sessionExcludedHosts', { get() {
@@ -152,9 +185,9 @@ export function apply(ctx, rawConfig) {
       onError: error => ctx.logger('dsh-better-ssh').warn('Desktop link listener unavailable: %s', error.code),
     });
     const hasSession = async sessionId => {
-      if (ctx.get?.('sessions')?.get?.(sessionId)?.header) return true;
-      if ((await ctx.get?.('sessionPersistence')?.stat?.(sessionId))?.header) return true;
-      return Boolean(ctx.get?.('workspaceRegistry')?.list?.()?.some(record => {
+      if (readService(ctx, 'sessions')?.get?.(sessionId)?.header) return true;
+      if ((await readService(ctx, 'sessionPersistence')?.stat?.(sessionId))?.header) return true;
+      return Boolean(readService(ctx, 'workspaceRegistry')?.list?.()?.some(record => {
         const list = record?.sessions ?? record?.sessionIds;
         if (!list) return false;
         if (typeof list.has === 'function') return list.has(sessionId);
@@ -162,7 +195,33 @@ export function apply(ctx, rawConfig) {
       }));
     };
     const isRichViewerActive = () => detectRichViewer(ctx);
-    const { routes, close } = createRoutes({ config, getSsh, bridge, inbox, run: runRemote, hasSession, resolveScope, isRichViewerActive });
+    const { routes, close } = createRoutes({
+      config,
+      getSsh,
+      bridge,
+      inbox,
+      run: runRemote,
+      hasSession,
+      resolveScope,
+      isRichViewerActive,
+      entryId: activeEntryId,
+    });
+    if (orphanCfg && activeEntryId && typeof ctx.inject === 'function') {
+      try {
+        ctx.inject(['settings'], sctx => {
+          const loader = readService(ctx, 'loader');
+          void Promise.resolve(loader?.await?.()).then(async () => {
+            const settings = readService(sctx, 'settings');
+            if (typeof settings?.describe !== 'function' || typeof settings?.update !== 'function') return;
+            const row = settings.describe({ redactSecrets: true }).find(item => item.ns === activeEntryId);
+            if (!row) return;
+            const user = row.user;
+            if (user && typeof user === 'object' && (!isEmptyRecord(user.roots) || !isEmptyRecord(user.workspaceHosts) || !isEmptyRecord(user.sessionHosts))) return;
+            await settings.update(activeEntryId, orphanCfg, row.revision);
+          }).catch(() => {});
+        });
+      } catch { /* ignore optional settings injection error */ }
+    }
     const unregister = [];
     try {
       for (const route of routes) unregister.push(ctx.connection.fetch.register(route));

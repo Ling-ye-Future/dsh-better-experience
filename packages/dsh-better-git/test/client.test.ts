@@ -349,6 +349,7 @@ test('the tab type is claimed at kind git, band builtin, under this plugin id', 
   assert.equal(definition.priority, 'builtin')
   assert.equal(definition.title(), 'title')
   assert.equal(definition.guide.length, 1)
+  assert.equal(typeof (definition.guide[0] as { icon?: unknown })?.icon, 'function')
 })
 
 test('the body and chip occupy both keyed seats under the type id', () => {
@@ -514,6 +515,11 @@ test('a better-sidebar tab is registered, and its disposal is bound to the effec
     records.filter((r) => r.label === 'betterSidebar.registerTab').length,
     1,
     'exactly one tab must be registered, and only once',
+  )
+  assert.equal(
+    records.filter((r) => r.label === 'sidebarRightTabs.register').length,
+    0,
+    'native fallback must not double-register when betterSidebar is active',
   )
 
   assert.ok(live() > 0, 'the adaptation must install a disposal')

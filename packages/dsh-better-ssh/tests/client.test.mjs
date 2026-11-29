@@ -14,7 +14,7 @@ const artifact = source.replace('/* @link-codec */', createLinkCodec.toString())
 const seam = "    return {\n      inject: ['betterSidebar', 'locale', 'slots', 'layout', 'configForms', 'sidebarRight'],";
 assert.ok(artifact.includes(seam));
 const internals = ['createApi', 'createRuntime', 'readPage', 'saveDraft', 'draftKey', 'editorPath', 'parseEditorPath',
-  'directoryTrail', 'listedEntries', 'visibleTree', 'keepEndings', 'grantRoot', 'revokeRoot', 'RootGrant', 'updateWorkspaceHosts', 'updateSessionHosts',
+  'directoryTrail', 'listedEntries', 'visibleTree', 'keepEndings', 'grantRoot', 'revokeRoot', 'RootGrant', 'updateWorkspaceHosts', 'updateSessionHosts', 'toggleSessionHost',
   'HostAccessPanel', 'QuickRootGrant', 'createRemoteNativeLauncher', 'parseSshLink', 'parseNativeFileAddress',
   'matchRemotePath', 'canOpenRemoteAddress', 'handleInAppLinkClick', 'placeContextMenu', 'copyTargetPath',
   'renameDestination', 'matchingResourceTabs', 'createPreviewStore', 'createPreviewClient', 'previewFailure',
@@ -881,33 +881,44 @@ test('HostAccessPanel exposes workspace allowlist and strict-subset session narr
   assert.ok(collect(headerToggle[0], node => node.type === 'strong' && node.children?.[0] === 'hostAccessTitle').length === 1);
   assert.equal(collect(collapsedTree, node => node.type === 'button' && ['manageHosts', 'hideHosts'].includes(node.children?.[0])).length, 0);
 
-  // Expanded panel shows both workspace allowlist and session open hosts uniformly without sub-section collapse controls.
+  // Expanded panel shows primary session open hosts (with one-click workspace+session unlock) and workspace allowlist.
   stateIndex = 0;
   states = [true];
   const tree = HostAccessPanel({ form, access, t: key => key, onUpdated: () => { updated++; } });
   const groups = collect(tree, node => node.props?.role === 'group');
   assert.equal(groups.length, 2);
   assert.equal(collect(tree, node => node.type === 'button' && node.props?.['aria-expanded'] !== undefined).length, 1);
+  const sessionGroup = groups.find(g => g.props?.['aria-label'] === 'sessionAccessTitle');
+  const wsGroup = groups.find(g => g.props?.['aria-label'] === 'workspaceAccessTitle');
+  assert.ok(sessionGroup);
+  assert.ok(wsGroup);
   const labelText = label => typeof label.children[1] === 'string' ? label.children[1] : label.children[1]?.children?.[0];
-  const wsLabels = collect(groups[0], node => node.type === 'label').map(labelText);
-  const sessionLabels = collect(groups[1], node => node.type === 'label').map(labelText);
+  const wsLabels = collect(wsGroup, node => node.type === 'label').map(labelText);
+  const sessionLabels = collect(sessionGroup, node => node.type === 'label').map(labelText);
   assert.deepEqual(wsLabels, ['dev', 'gpu', 'prod']);
-  // Session section strictly shows workspace-unlocked hosts only (never 'prod').
-  assert.deepEqual(sessionLabels, ['dev', 'gpu']);
+  assert.deepEqual(sessionLabels, ['dev', 'gpu', 'prod']);
 
-  // Toggle 'prod' on in workspace allowlist.
-  const wsInputs = collect(groups[0], node => node.type === 'input');
+  // Toggle 'prod' on in workspace allowlist independently.
+  const wsInputs = collect(wsGroup, node => node.type === 'input');
   assert.deepEqual(wsInputs.map(input => input.props.checked), [true, true, false]);
   wsInputs[2].props.onChange();
   await sleep(0);
   assert.deepEqual(mutations.shift(), [[{ op: 'set', path: ['workspaceHosts', 'ws-1'], value: ['dev', 'gpu', 'prod'] }], 3]);
 
-  // Toggle 'gpu' on in current session (independent per-session grant via sessionHosts).
-  const sessionInputs = collect(groups[1], node => node.type === 'input');
-  assert.deepEqual(sessionInputs.map(input => input.props.checked), [true, false]);
+  // Toggle 'gpu' on in current session (already in workspaceHosts -> updates sessionHosts only).
+  const sessionInputs = collect(sessionGroup, node => node.type === 'input');
+  assert.deepEqual(sessionInputs.map(input => input.props.checked), [true, false, false]);
   sessionInputs[1].props.onChange();
   await sleep(0);
   assert.deepEqual(mutations.shift(), [[{ op: 'set', path: ['sessionHosts', 's1'], value: ['dev', 'gpu'] }], 3]);
+
+  // Toggle 'prod' on in current session (not yet in workspaceHosts -> atomically unlocks both workspaceHosts and sessionHosts!).
+  sessionInputs[2].props.onChange();
+  await sleep(0);
+  assert.deepEqual(mutations.shift(), [[
+    { op: 'set', path: ['workspaceHosts', 'ws-1'], value: ['dev', 'gpu', 'prod'] },
+    { op: 'set', path: ['sessionHosts', 's1'], value: ['dev', 'prod'] },
+  ], 3]);
 
   // Toggle 'dev' off in current session.
   sessionInputs[0].props.onChange();
@@ -920,7 +931,7 @@ test('HostAccessPanel exposes workspace allowlist and strict-subset session narr
   lockSession.props.onClick();
   await sleep(0);
   assert.deepEqual(mutations.shift(), [[{ op: 'set', path: ['sessionHosts', 's1'], value: [] }], 3]);
-  assert.equal(updated, 4);
+  assert.equal(updated, 5);
 
   // RootGrant offers removeRoot when currentRoot is selected, avoids flex-crushing .brssh-stack, and resets remove mode when currentRoot changes.
   assert.match(artifact, /\.brssh > :not\(\.brssh-child\):not\(\.brssh-editor\)\{flex-shrink:0\}/);
@@ -1269,7 +1280,8 @@ test('RemoteTree collapses locate and search bars behind icon toggles and dismis
   assert.match(artifact, /\.brssh \.brssh-primary\{/);
   assert.match(artifact, /\.brssh \.brssh-icon-btn\{/);
   assert.match(artifact, /\.brssh \.brssh-icon-btn svg\{flex:none;display:block\}/);
-  assert.match(artifact, /\.brssh \.brssh-access-toggle\{width:calc\(100% \+ 8px\);/);
+  assert.match(artifact, /\.brssh \.brssh-access-toggle\{width:100%;/);
+  assert.doesNotMatch(artifact, /\.brssh\{[^}]*overflow-wrap:anywhere/);
 
   const states = [];
   const refs = [];
@@ -1345,17 +1357,51 @@ test('RemoteTree collapses locate and search bars behind icon toggles and dismis
   assert.equal(find(view, el => el.type === 'form' && el.props?.className === 'brssh-subbar'), undefined);
 });
 
-test('configForms resolves standalone local-dsh-better-ssh, suite exp-better-ssh, and fallback by package name', () => {
-  const { resolveConfigForm } = sandbox();
+test('configForms resolves active entryId, writable ready forms, standalone/suite keys, and fallback by package name', () => {
+  const { resolveConfigForm, toggleSessionHost } = sandbox();
   const standaloneForm = { id: 'local', name: '@local/dsh-better-ssh' };
   const suiteForm = { id: 'suite', name: '@local/dsh-better-ssh' };
   const namedForm = { id: 'custom-id', name: '@local/dsh-better-ssh' };
 
   assert.equal(resolveConfigForm(new Map([['local-dsh-better-ssh', standaloneForm], ['exp-better-ssh', suiteForm]])), standaloneForm);
+  assert.equal(resolveConfigForm(new Map([['local-dsh-better-ssh', standaloneForm], ['exp-better-ssh', suiteForm]]), 'exp-better-ssh'), suiteForm);
+  // Prefer ready+writable form when orphaned local-dsh-better-ssh is unwritable!
+  const deadForm = { id: 'dead', name: '@local/dsh-better-ssh', getSnapshot: () => ({ status: 'unavailable', writable: false }) };
+  const liveForm = { id: 'live', name: '@local/dsh-better-ssh', getSnapshot: () => ({ status: 'ready', writable: true, revision: 1, value: {} }) };
+  assert.equal(resolveConfigForm(new Map([['local-dsh-better-ssh', deadForm], ['exp-better-ssh', liveForm]])), liveForm);
   assert.equal(resolveConfigForm(new Map([['exp-better-ssh', suiteForm]])), suiteForm);
   assert.equal(resolveConfigForm(new Map([['other', { name: 'other' }], ['custom', namedForm]])), namedForm);
   assert.equal(resolveConfigForm(new Map([['other', { name: 'other' }]])), undefined);
   assert.equal(resolveConfigForm(undefined), undefined);
+
+  // One-click session unlock atomically adds host to both workspaceHosts and sessionHosts when needed
+  const mutations = [];
+  const mutForm = {
+    getSnapshot: () => ({ status: 'ready', writable: true, revision: 4, value: {} }),
+    mutate: async (ops, rev) => { mutations.push([json(ops), rev]); return true; },
+  };
+  return toggleSessionHost(mutForm, {
+    valid: true, workspaceKey: 'ws-1', sessionId: 's1',
+    allHosts: ['dev', 'prod'], workspaceHosts: ['dev'], sessionHosts: ['dev'], effectiveHosts: ['dev'],
+  }, 'prod').then(async () => {
+    assert.deepEqual(mutations, [[
+      [
+        { op: 'set', path: ['workspaceHosts', 'ws-1'], value: ['dev', 'prod'] },
+        { op: 'set', path: ['sessionHosts', 's1'], value: ['dev', 'prod'] },
+      ],
+      4,
+    ]]);
+    // Unchecking in session revokes only sessionHosts while keeping workspaceHosts untouched
+    mutations.length = 0;
+    await toggleSessionHost(mutForm, {
+      valid: true, workspaceKey: 'ws-1', sessionId: 's1',
+      allHosts: ['dev', 'prod'], workspaceHosts: ['dev', 'prod'], sessionHosts: ['dev', 'prod'], effectiveHosts: ['dev', 'prod'],
+    }, 'prod');
+    assert.deepEqual(mutations, [[
+      [{ op: 'set', path: ['sessionHosts', 's1'], value: ['dev'] }],
+      4,
+    ]]);
+  });
 });
 
 test('head style deduplication, LinkInbox visibility pause, compact green-dot header, single-click preview, and dirty editor dot', async () => {
@@ -1456,6 +1502,9 @@ test('head style deduplication, LinkInbox visibility pause, compact green-dot he
   for (const fn of effects.splice(0)) fn();
   assert.ok(find(cardTree, el => el.props?.className === 'brssh-compact-head'));
   assert.ok(find(cardTree, el => el.props?.className === 'brssh-dot' && el.props?.['data-open'] === true));
+  // Host & Root <select> selector card remains accessible even when stableLocation is active!
+  assert.ok(find(cardTree, el => el.props?.className === 'brssh-card'));
+  assert.ok(find(cardTree, el => el.type === 'select' && el.props?.value === scoped.alias));
   assert.equal(find(cardTree, el => el.type === env.HostAccessPanel), undefined);
   assert.ok(sessionStorageStub.getItem('dsh-better-ssh:choice:s:s1')?.includes(scoped.root));
 

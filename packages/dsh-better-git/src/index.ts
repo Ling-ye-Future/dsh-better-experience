@@ -73,6 +73,125 @@ export const name = 'git-scm'
  */
 export const inject: readonly string[] = ['connection', 'subprocess', 'sessions']
 
+interface SettingsDescriptorView {
+  readonly ns: string
+  readonly revision?: number
+  readonly user?: Readonly<Record<string, unknown>>
+  readonly value?: Readonly<Record<string, unknown>>
+}
+
+interface SettingsServiceView {
+  describe?: (options?: { readonly redactSecrets?: boolean }) => readonly SettingsDescriptorView[]
+  update?: (ns: string, patch: Readonly<Record<string, unknown>>, expectedRevision?: number) => Promise<unknown>
+}
+
+interface LoaderEntryView {
+  readonly disabled?: boolean
+  readonly options?: {
+    readonly id?: string
+    readonly name?: string
+    readonly disabled?: boolean
+  }
+}
+
+/**
+ * Default-hide `dsh-better-sidebar`'s duplicate built-in `git` tab when both
+ * plugins are active and the user has never explicitly toggled `tabsEnabled.git`
+ * in Side Card settings (`user.tabsEnabled.git === undefined`).
+ *
+ * Uses optional `ctx.inject(['settings'], ...)` rather than adding `settings` to
+ * hard `inject`, so deployments without the settings service still activate.
+ * @param ctx - the plugin's Host context.
+ */
+interface LoaderView {
+  entries?: () => Iterable<LoaderEntryView>
+  await?: () => Promise<unknown>
+}
+
+function readHostLoader(ctx: Context): LoaderView | undefined {
+  try {
+    const reflective = (ctx as unknown as { get?: (key: string, strict?: boolean) => unknown }).get
+    if (typeof reflective === 'function') {
+      const got = reflective.call(ctx, 'loader', false)
+      if (got !== undefined && got !== null && typeof got === 'object') {
+        return got as LoaderView
+      }
+    }
+  } catch {
+    // Fall back to direct property read on plain-object unit test mocks.
+  }
+  try {
+    const direct = (ctx as unknown as Record<string, unknown>)['loader']
+    if (direct !== undefined && direct !== null && typeof direct === 'object') {
+      return direct as LoaderView
+    }
+  } catch {
+    // Cordis proxy throws on uninjected direct property read; ignore safely.
+  }
+  return undefined
+}
+
+export function syncBetterSidebarBuiltinGitDefault(ctx: Context): void {
+  const hostCtx = ctx as unknown as {
+    inject?: (deps: readonly string[], callback: (child: Readonly<Record<string, unknown>>) => void) => void
+  }
+  if (typeof hostCtx.inject !== 'function') return
+  try {
+    hostCtx.inject(['settings'], (sctx) => {
+      const loader = readHostLoader(ctx)
+      void Promise.resolve(loader?.await?.())
+        .then(async () => {
+          const settings = sctx['settings'] as SettingsServiceView | undefined
+          if (typeof settings?.describe !== 'function' || typeof settings.update !== 'function') return
+
+          const activeLoader = readHostLoader(ctx) ?? loader
+          let sidebarId: string | undefined
+          for (const entry of activeLoader?.entries?.() ?? []) {
+            const opts = entry.options
+            if (
+              opts?.name === 'dsh-better-sidebar' &&
+              entry.disabled !== true &&
+              opts.disabled !== true &&
+              typeof opts.id === 'string' &&
+              opts.id.length > 0
+            ) {
+              sidebarId = opts.id
+              break
+            }
+          }
+          if (sidebarId === undefined) return
+
+          const row = settings.describe({ redactSecrets: true }).find((item) => item.ns === sidebarId)
+          if (row === undefined) return
+
+          const userTabs = row.user?.['tabsEnabled']
+          if (
+            typeof userTabs === 'object' &&
+            userTabs !== null &&
+            typeof (userTabs as Readonly<Record<string, unknown>>)['git'] === 'boolean'
+          ) {
+            // Respect explicit user choice in Side Card settings.
+            return
+          }
+
+          const currentValueTabs = row.value?.['tabsEnabled']
+          const existingTabs =
+            typeof currentValueTabs === 'object' && currentValueTabs !== null && !Array.isArray(currentValueTabs)
+              ? (currentValueTabs as Readonly<Record<string, unknown>>)
+              : {}
+          if (existingTabs['git'] === false) return
+
+          await settings.update(sidebarId, { tabsEnabled: { ...existingTabs, git: false } }, row.revision)
+        })
+        .catch(() => {
+          // Optional preference sync must never affect git route availability.
+        })
+    })
+  } catch {
+    // Non-fatal if context mock or stripped runtime rejects optional inject.
+  }
+}
+
 /**
  * Host plugin body: register the Git routes on Connection's API channel.
  * @param ctx - the plugin's own Host context.
@@ -80,4 +199,5 @@ export const inject: readonly string[] = ['connection', 'subprocess', 'sessions'
  */
 export function apply(ctx: Context, config: Config = {}): void {
   registerGitScmRoutes(ctx, config)
+  syncBetterSidebarBuiltinGitDefault(ctx)
 }

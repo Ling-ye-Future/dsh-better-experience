@@ -203,6 +203,22 @@ function useFallbackTabInfo(): GitScmTabInfo {
 
 const SESSION_STORES = new Map<string, { readonly store: GitScmStore; readonly signal: AbortSignal | undefined }>()
 
+/**
+ * Pure non-hook lookup of total tracked/untracked changes across repositories
+ * already loaded for `sessionId` (returns `null` when zero or unloaded).
+ */
+export function sessionChangeCount(sessionId: string): number | null {
+  const held = SESSION_STORES.get(sessionId)
+  if (held === undefined) return null
+  const state = held.store.getSnapshot()
+  if (!state.loaded) return null
+  let total = 0
+  for (const repo of state.repositories) {
+    total += changeCount(repo.changes)
+  }
+  return total > 0 ? total : null
+}
+
 function acquireStore(
   sessionId: string,
   fetcher: GitScmFetch | undefined,

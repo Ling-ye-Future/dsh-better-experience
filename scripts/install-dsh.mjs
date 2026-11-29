@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { distDir, readPackageMeta } from './lib/pack-helper.mjs';
+import { migrateOrphanedSshPatchConfig } from './lib/ssh-patch-migrate.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -61,12 +62,21 @@ for (const profile of profiles) {
   if (stdout?.trim()) process.stdout.write(stdout);
   if (stderr?.trim()) process.stderr.write(stderr);
 
-  // Non-destructively guarantee user's cordis.patch.yml (including saved SSH roots/hosts) was never clobbered
+  // Non-destructively guarantee user's cordis.patch.yml (including saved SSH roots/hosts) was never clobbered,
+  // and migrate orphaned `local-dsh-better-ssh` grants onto `exp-better-ssh` when standalone SSH plugin is absent.
   if (patchBackup !== null) {
-    const patchAfter = existsSync(patchPath) ? await readFile(patchPath, 'utf8') : '';
-    if (hadSshGrants && !/-\s+id:\s+(?:local-dsh-better-ssh|exp-better-ssh)\b/.test(patchAfter)) {
+    let currentPatch = existsSync(patchPath) ? await readFile(patchPath, 'utf8') : '';
+    if (hadSshGrants && !/-\s+id:\s+(?:local-dsh-better-ssh|exp-better-ssh)\b/.test(currentPatch)) {
       console.log('  • Restoring preserved SSH authorization block in cordis.patch.yml...');
-      await writeFile(patchPath, patchBackup, 'utf8');
+      currentPatch = patchBackup;
+      await writeFile(patchPath, currentPatch, 'utf8');
+    }
+    const postPkg = existsSync(pkgJsonPath) ? JSON.parse(await readFile(pkgJsonPath, 'utf8')) : {};
+    const hasStandaloneSsh = Boolean(postPkg?.dependencies?.['@local/dsh-better-ssh']);
+    const migrated = migrateOrphanedSshPatchConfig(currentPatch, hasStandaloneSsh);
+    if (migrated.changed) {
+      console.log('  • Migrated orphaned local-dsh-better-ssh grants onto active exp-better-ssh entry in cordis.patch.yml.');
+      await writeFile(patchPath, migrated.text, 'utf8');
     } else if (hadSshGrants) {
       console.log('  • Verified existing SSH host/root authorizations in cordis.patch.yml are 100% intact.');
     }

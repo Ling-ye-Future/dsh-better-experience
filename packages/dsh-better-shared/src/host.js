@@ -19,6 +19,42 @@ export function readService(ctx, name) {
   }
 }
 
+export function resolveOwnEntryId(ctx, packageName) {
+  try {
+    const fiberEntry = ctx?.fiber?.entry;
+    const directId = fiberEntry?.options?.id;
+    if (
+      typeof directId === 'string'
+      && directId.length > 0
+      && (!packageName || fiberEntry?.options?.name === packageName)
+    ) {
+      return directId;
+    }
+  } catch {
+    // Ignore reflective fiber errors on mock or proxied contexts.
+  }
+  let fallback;
+  try {
+    const loader = readService(ctx, 'loader');
+    for (const entry of loader?.entries?.() ?? []) {
+      const id = entry?.options?.id;
+      if (typeof id !== 'string' || !id) continue;
+      if (packageName && entry?.options?.name !== packageName) continue;
+      try {
+        if (ctx?.fiber && entry.fiber === ctx.fiber) return id;
+      } catch {
+        // Ignore fiber read error on partial mocks.
+      }
+      if (entry.disabled !== true && entry?.options?.disabled !== true && !fallback) {
+        fallback = id;
+      }
+    }
+  } catch {
+    // Ignore reflective loader errors.
+  }
+  return fallback;
+}
+
 export function checkAdmission(connection, req) {
   if (!connection) return undefined;
   if (typeof connection.admit === 'function') {

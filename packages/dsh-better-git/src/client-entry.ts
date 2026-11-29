@@ -53,10 +53,12 @@ import { createElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 
 import {
+  GIT_SCM_BETTER_SIDEBAR_ORDER,
   GIT_SCM_BETTER_SIDEBAR_TAB_ID,
   asBetterSidebarService,
+  hasFeature,
 } from './client/better-sidebar.js'
-import { GitScmPanel, GitScmTitle, type GitScmPanelProps } from './client/components.js'
+import { GitScmPanel, GitScmTitle, sessionChangeCount, type GitScmPanelProps } from './client/components.js'
 import { IconBranch } from './client/icons.js'
 import { dictionaries } from './client/locales.js'
 import { GIT_SCM_LOCALE_NS, GIT_SCM_TAB_ID, GIT_SCM_TAB_KIND } from './shared/index.js'
@@ -193,11 +195,48 @@ export function apply(ctx: Context): void {
   // refresh: the manual refresh button always works.
   const remoteService = readService(ctx, 'remote')
 
-  // Stage one: the type. `id` doubles as the key this type's body and chip register
-  // under, so it is the one value that must match across all three.
-  ctx.effect(
-    () =>
-      ctx.sidebarRightTabs.register({
+  const renderBranchIcon = (arg?: unknown) =>
+    createElement(IconBranch, {
+      size:
+        typeof arg === 'number'
+          ? arg
+          : typeof arg === 'object' && arg !== null && typeof (arg as { size?: unknown }).size === 'number'
+            ? (arg as { size: number }).size
+            : 16,
+    })
+
+  const bodyRegistration: GitScmKeyedRegistration = {
+    name: 'sidebar.right.pane.tab',
+    key: GIT_SCM_TAB_ID,
+    locale: GIT_SCM_LOCALE_NS,
+    inject: (sessionId) => ({
+      sessionId,
+      ...(remoteService === undefined ? {} : { remote: remoteService }),
+    }),
+  }
+
+  const titleRegistration: GitScmKeyedRegistration = {
+    name: 'sidebar.right.pane.tab.title',
+    key: GIT_SCM_TAB_ID,
+    locale: GIT_SCM_LOCALE_NS,
+  }
+
+  let disposed = false
+  let nativeRelease: (() => void) | null = null
+
+  const releaseNative = (): void => {
+    const fn = nativeRelease
+    nativeRelease = null
+    if (fn !== null) fn()
+  }
+
+  const mountNativeFallback = (): (() => void) => {
+    if (nativeRelease !== null) return releaseNative
+    let offType: (() => void) | undefined
+    let offBody: (() => void) | undefined
+    let offTitle: (() => void) | undefined
+    try {
+      offType = ctx.sidebarRightTabs.register({
         id: GIT_SCM_TAB_ID,
         kind: GIT_SCM_TAB_KIND,
         priority: 'builtin',
@@ -208,112 +247,121 @@ export function apply(ctx: Context): void {
             order: 40,
             title: () => t('guide.new'),
             description: () => t('guide.description'),
+            icon: renderBranchIcon,
           },
         ],
-      }),
-    'git-scm: sidebar type',
-  )
-
-  // Stage two: the body and the chip, both keyed by the type's id.
-  //
-  // `slots.inject(name, callback)` hands the callback NO arguments — it is not a
-  // scoped registry, and the registration goes through the same `ctx.slots`. The
-  // callback returns the disposer, and the whole wait is wrapped in `ctx.effect` so
-  // unloading cancels a pending wait as well as any live contribution. This is the
-  // shape the shipped sidebar packages use.
-  const bodyRegistration: GitScmKeyedRegistration = {
-    name: 'sidebar.right.pane.tab',
-    key: GIT_SCM_TAB_ID,
-    locale: GIT_SCM_LOCALE_NS,
-    // The Session id arrives here and becomes an ordinary prop. It is the only
-    // identity the browser ever names: the Host resolves that Session's working
-    // directory itself, so no request from this half can point at a path.
-    //
-    // `remote` carries the platform service value itself; the store narrows it
-    // when the panel mounts, so an early activation cannot freeze live refresh
-    // out of a deployment that simply mounts the namespace a moment later.
-    inject: (sessionId) => ({
-      sessionId,
-      ...(remoteService === undefined ? {} : { remote: remoteService }),
-    }),
-  }
-  ctx.effect(
-    () => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(bodyRegistration, GitScmPanel)),
-    'git-scm: sidebar body',
-  )
-
-  const titleRegistration: GitScmKeyedRegistration = {
-    name: 'sidebar.right.pane.tab.title',
-    key: GIT_SCM_TAB_ID,
-    locale: GIT_SCM_LOCALE_NS,
-  }
-  ctx.effect(
-    () => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register(titleRegistration, GitScmTitle)),
-    'git-scm: sidebar title',
-  )
-
-  // Stage three: the optional `dsh-better-sidebar` tab.
-  //
-  // Why this exists at all: better-sidebar registers its own built-in git tab as
-  // `kind: 'git'` at the `extension` band, and a kind carries at most one
-  // `builtin` and one `extension` — the `extension` registration takes the kind,
-  // so co-installed it shadows the type registered above and this panel never
-  // appears. Contributing a tab to better-sidebar's own registry under a
-  // non-colliding id ({@link GIT_SCM_BETTER_SIDEBAR_TAB_ID}) gives the plugin a
-  // surface on both assemblies instead of losing one to the other. The native
-  // registration above is deliberately untouched: on a deployment *without*
-  // better-sidebar it is the only surface there is.
-  //
-  // The whole block is wrapped in a try/catch, and that is not belt-and-braces.
-  // Probing another plugin's namespace from `apply()` has already taken this
-  // page's boot down once (see the `remote` comment above): a throw escaping
-  // `apply()` fails this plugin's fiber, which the boot audit reports as "web
-  // boot: 1 entry did not activate". Every failure mode here — no service, a
-  // service that throws when read, a `registerTab` that rejects the descriptor —
-  // must therefore cost at most this one extra tab.
-  try {
-    // Read defensively: a Cordis context throws on a read of a service it was
-    // not injected with, so `ctx.betterSidebar` on an assembly that lacks the
-    // plugin is an exception, not `undefined`.
-    const betterSidebar = asBetterSidebarService(readService(ctx, 'betterSidebar'))
-    if (betterSidebar !== undefined) {
-      ctx.effect(
-        () =>
-          betterSidebar.registerTab({
-            id: GIT_SCM_BETTER_SIDEBAR_TAB_ID,
-            // Both faces are evaluated at render time, so the tab's copy follows
-            // the active locale rather than freezing the one at activation.
-            title: () => t('title'),
-            description: () => t('guide.description'),
-            icon: (arg?: unknown) =>
-              createElement(IconBranch, {
-                size:
-                  typeof arg === 'number'
-                    ? arg
-                    : typeof arg === 'object' && arg !== null && typeof (arg as { size?: unknown }).size === 'number'
-                      ? (arg as { size: number }).size
-                      : 14,
-              }),
-            single: true,
-            // The Session id reaches the panel as a prop here rather than through
-            // a session-scoped slot `inject`: better-sidebar hands its component
-            // the tab's `scope`, and `scope.sessionId` is the same framework
-            // value the slot machinery would have passed. It stays the only
-            // identity the browser names — the Host resolves that Session's
-            // working directory itself.
-            component: (props) =>
-              createElement(GitScmPanel, {
-                sessionId: props.scope.sessionId,
-                t,
-                ...(remoteService === undefined ? {} : { remote: remoteService }),
-              }),
-          }),
-        'git-scm: better-sidebar tab',
+      })
+      offBody = ctx.slots.inject('sidebar.right.pane.tab', () =>
+        ctx.slots.register(bodyRegistration, GitScmPanel),
       )
+      offTitle = ctx.slots.inject('sidebar.right.pane.tab.title', () =>
+        ctx.slots.register(titleRegistration, GitScmTitle),
+      )
+    } catch (error) {
+      offTitle?.()
+      offBody?.()
+      offType?.()
+      throw error
+    }
+    nativeRelease = () => {
+      offTitle?.()
+      offBody?.()
+      offType?.()
+    }
+    return releaseNative
+  }
+
+  const registerOnBetterSidebar = (
+    betterSidebar: NonNullable<ReturnType<typeof asBetterSidebarService>>,
+  ): (() => void) =>
+    betterSidebar.registerTab({
+      id: GIT_SCM_BETTER_SIDEBAR_TAB_ID,
+      order: GIT_SCM_BETTER_SIDEBAR_ORDER,
+      title: () => t('title'),
+      description: () => t('guide.description'),
+      icon: (arg?: unknown) =>
+        createElement(IconBranch, {
+          size:
+            typeof arg === 'number'
+              ? arg
+              : typeof arg === 'object' && arg !== null && typeof (arg as { size?: unknown }).size === 'number'
+                ? (arg as { size: number }).size
+                : 14,
+        }),
+      single: true,
+      ...(hasFeature(betterSidebar, 'badge')
+        ? {
+            badge: (_ctx: unknown, scope: { readonly sessionId: string }) =>
+              sessionChangeCount(scope.sessionId),
+          }
+        : {}),
+      component: (props) =>
+        createElement(GitScmPanel, {
+          sessionId: props.scope.sessionId,
+          t,
+          ...(remoteService === undefined ? {} : { remote: remoteService }),
+        }),
+    })
+
+  // Mutually exclusive surface selection:
+  // When `dsh-better-sidebar` is active, it bridges every registered tab into
+  // `sidebarRightTabs` and the start-page guide grid itself. Keeping our own
+  // `sidebarRightTabs` fallback mounted at the same time would produce a second
+  // duplicate "源代码管理" card whenever better-sidebar's built-in `git` tab is
+  // disabled (un-shadowing `priority: 'builtin'`).
+  let betterSidebarSync: ReturnType<typeof asBetterSidebarService>
+  try {
+    betterSidebarSync = asBetterSidebarService(readService(ctx, 'betterSidebar'))
+  } catch {
+    betterSidebarSync = undefined
+  }
+
+  if (betterSidebarSync !== undefined) {
+    const activeService = betterSidebarSync
+    ctx.effect(
+      () => registerOnBetterSidebar(activeService),
+      'git-scm: better-sidebar tab',
+    )
+    return
+  }
+
+  // Fallback path when better-sidebar is absent at activation time: mount the
+  // three native registrations, and listen via optional `ctx.inject` in case
+  // `dsh-better-sidebar` activates later in the boot sequence.
+  ctx.effect(() => {
+    const release = mountNativeFallback()
+    return () => {
+      disposed = true
+      release()
+    }
+  }, 'git-scm: sidebar type')
+
+  try {
+    const injectable = ctx as unknown as {
+      inject?: (deps: readonly string[], callback: (child: Context) => void) => void
+    }
+    if (typeof injectable.inject === 'function') {
+      injectable.inject(['betterSidebar'], (childCtx) => {
+        const lateService = asBetterSidebarService(readService(childCtx, 'betterSidebar'))
+        if (lateService === undefined) return
+        childCtx.effect(() => {
+          releaseNative()
+          const offBetter = registerOnBetterSidebar(lateService)
+          return () => {
+            offBetter()
+            if (!disposed) {
+              try {
+                mountNativeFallback()
+              } catch {
+                // Ignore fallback remount errors during full page teardown.
+              }
+            }
+          }
+        }, 'git-scm: better-sidebar tab')
+      })
     }
   } catch {
-    // The optional surface is unavailable, which is a supported deployment. The
-    // native registrations above are already in place and stand on their own.
+    // Optional late-binding listener is best-effort; native registrations above stand on their own.
   }
 }
 

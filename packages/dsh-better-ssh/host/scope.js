@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises';
+import { readService } from '@local/dsh-better-shared/host';
 import { sessionKey, workspaceKey } from './policy.js';
 
 const maxCache = 512;
@@ -107,15 +108,6 @@ function collectLineage(sources, selfId) {
   return out;
 }
 
-function getService(ctx, name) {
-  if (!ctx) return undefined;
-  if (typeof ctx.get === 'function') {
-    const found = ctx.get(name);
-    if (found !== undefined) return found;
-  }
-  return ctx[name];
-}
-
 export function extractExecutionIdentity(ctx, exec) {
   const agent = exec?.agent;
   const sessionId = agent?.sessionId
@@ -132,7 +124,7 @@ export function extractExecutionIdentity(ctx, exec) {
     ?? exec?.context?.cwd;
   if (!cwd && agent) {
     try {
-      const wd = getService(ctx, 'workingDirectory');
+      const wd = readService(ctx, 'workingDirectory');
       cwd = wd?.get?.(agent) ?? wd?.current?.(agent);
     } catch { /* optional service */ }
   }
@@ -151,7 +143,7 @@ export function createScopeResolver(ctx, { platform = process.platform, resolveR
   }
 
   function buildScope(sessionId, cwds, lineageSessionIds, exists) {
-    const registry = getService(ctx, 'workspaceRegistry');
+    const registry = readService(ctx, 'workspaceRegistry');
     const registryHit = resolveWorkspaceFromRegistry(registry, sessionId, cwds, platform);
     if (registryHit) {
       return {
@@ -186,7 +178,7 @@ export function createScopeResolver(ctx, { platform = process.platform, resolveR
     const hasId = sessionId !== undefined && sessionId !== null && sessionId !== '';
     if (hasId && !sessionKey(sessionId)) return { valid: false, sessionId };
     const cached = hasId ? cache.get(sessionId) : undefined;
-    const liveSession = hasId ? getService(ctx, 'sessions')?.get?.(sessionId) : undefined;
+    const liveSession = hasId ? readService(ctx, 'sessions')?.get?.(sessionId) : undefined;
     const liveHeader = liveSession?.header;
     const cwds = [liveHeader?.cwd, hint.cwd, cached?.cwd].filter(value => typeof value === 'string' && value.trim());
     const lineageSessionIds = collectLineage([liveSession, liveHeader, hint, cached], hasId ? sessionId : undefined);
@@ -206,10 +198,10 @@ export function createScopeResolver(ctx, { platform = process.platform, resolveR
   async function resolveSession(sessionId, hint = {}) {
     const hasId = sessionId !== undefined && sessionId !== null && sessionId !== '';
     if (hasId && !sessionKey(sessionId)) return { valid: false, sessionId };
-    const liveSession = hasId ? getService(ctx, 'sessions')?.get?.(sessionId) : undefined;
+    const liveSession = hasId ? readService(ctx, 'sessions')?.get?.(sessionId) : undefined;
     let header = liveSession?.header;
     if (!header && hasId) {
-      try { header = (await getService(ctx, 'sessionPersistence')?.stat?.(sessionId))?.header; }
+      try { header = (await readService(ctx, 'sessionPersistence')?.stat?.(sessionId))?.header; }
       catch { header = undefined; }
     }
     const rawCwd = header?.cwd ?? hint.cwd;

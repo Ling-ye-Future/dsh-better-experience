@@ -14,11 +14,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  GIT_SCM_BETTER_SIDEBAR_ORDER,
   GIT_SCM_BETTER_SIDEBAR_TAB_ID,
   asBetterSidebarService,
   hasFeature,
   type BetterSidebarServiceView,
 } from '#lib/client/better-sidebar.js'
+import { syncBetterSidebarBuiltinGitDefault } from '#lib/index.js'
 
 /** A service shaped like the real one, recording what it was asked. */
 function service(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -149,4 +151,57 @@ test('hasFeature is false rather than throwing when features is absent or empty'
     answer = hasFeature(stripped, 'badge')
   })
   assert.equal(answer, false)
+})
+
+test('better-sidebar registration order aligns with standard Source Control slot (20)', () => {
+  assert.equal(GIT_SCM_BETTER_SIDEBAR_ORDER, 20)
+})
+
+test('syncBetterSidebarBuiltinGitDefault hides built-in git tab only when user has never set tabsEnabled.git', async () => {
+  const updates: Array<{ ns: string; patch: Record<string, unknown>; rev?: number }> = []
+  const makeCtx = (userTabs?: Record<string, unknown>, valueTabs?: Record<string, unknown>) => ({
+    loader: {
+      await: () => Promise.resolve(),
+      entries: () => [
+        {
+          disabled: false,
+          options: { id: 'exp-better-sidebar', name: 'dsh-better-sidebar', disabled: false },
+        },
+      ],
+    },
+    inject(_deps: readonly string[], cb: (sctx: Record<string, unknown>) => void) {
+      cb({
+        settings: {
+          describe: () => [
+            {
+              ns: 'exp-better-sidebar',
+              revision: 11,
+              user: userTabs ? { tabsEnabled: userTabs } : {},
+              value: { tabsEnabled: valueTabs ?? {} },
+            },
+          ],
+          update: async (ns: string, patch: Record<string, unknown>, rev?: number) => {
+            updates.push({ ns, patch, ...(rev === undefined ? {} : { rev }) })
+          },
+        },
+      })
+    },
+  })
+
+  // 1. Fresh user layer (git === undefined) -> writes tabsEnabled.git = false preserving other tabs
+  syncBetterSidebarBuiltinGitDefault(makeCtx(undefined, { subagent: true }) as never)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(updates, [
+    {
+      ns: 'exp-better-sidebar',
+      patch: { tabsEnabled: { subagent: true, git: false } },
+      rev: 11,
+    },
+  ])
+
+  // 2. Explicit user choice (git === true) -> never overwritten
+  updates.length = 0
+  syncBetterSidebarBuiltinGitDefault(makeCtx({ git: true }, { git: true }) as never)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(updates.length, 0)
 })

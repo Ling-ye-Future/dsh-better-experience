@@ -45,6 +45,9 @@
  */
 export const GIT_SCM_BETTER_SIDEBAR_TAB_ID = 'dsh-git-scm'
 
+/** Standard Source Control slot order in `dsh-better-sidebar` (between Files=10 and Subagent=30). */
+export const GIT_SCM_BETTER_SIDEBAR_ORDER = 20
+
 /** One tab descriptor as better-sidebar consumes it (the subset we fill). */
 export interface BetterSidebarTabDescriptor {
   readonly id: string
@@ -53,6 +56,7 @@ export interface BetterSidebarTabDescriptor {
   readonly icon?: unknown
   readonly order?: number
   readonly single?: boolean
+  readonly badge?: (ctx: unknown, scope: { readonly sessionId: string }) => number | string | null
   readonly component: (props: BetterSidebarTabProps) => unknown
 }
 

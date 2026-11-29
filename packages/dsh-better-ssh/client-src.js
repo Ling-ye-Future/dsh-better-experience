@@ -402,10 +402,14 @@ window.__ModuleLoader__.load({
     const searchIcon = (size = 14) => svgIcon(['M7.2 3a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4', 'M10.4 10.4 13.3 13.3'], size);
 
     const css = `
-      .brssh{box-sizing:border-box;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:auto;padding:10px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);overflow-wrap:anywhere}
+      .brssh{box-sizing:border-box;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:auto;padding:10px 12px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);line-height:1.5}
       .brssh > :not(.brssh-child):not(.brssh-editor){flex-shrink:0}
-      .brssh-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px;margin-bottom:8px;padding:0 2px}
-      .brssh-top-title{display:inline-flex;align-items:center;gap:6px;min-width:0;font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-primary)}
+      .brssh > button{align-self:flex-start}
+      .brssh-status-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+      .brssh-status-row p{margin:0}
+      .brssh :where(.brssh-box dd,.brssh-error,.brssh-muted){overflow-wrap:break-word}
+      .brssh-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;margin-bottom:8px;padding:0 2px}
+      .brssh-top-title{display:inline-flex;align-items:center;gap:7px;min-width:0;font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-primary);white-space:nowrap}
       .brssh-top-title svg{flex:none;color:var(--dsw-alias-label-secondary)}
       .brssh-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px}
       .brssh-bar:last-child{margin-bottom:0}
@@ -415,7 +419,7 @@ window.__ModuleLoader__.load({
       .brssh :where(input:not([type=file]):not([type=checkbox])){flex:1 1 100px;padding:3px 8px;appearance:none}
       .brssh :where(input:not([type=file]):not([type=checkbox]):focus,select:focus){border-color:var(--dsw-alias-state-business-primary);outline:none}
       .brssh :where(button:not(:disabled),.brssh-action){cursor:pointer}
-      .brssh-action{display:inline-flex;align-items:center;text-decoration:none}
+      .brssh-action{display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap}
       .brssh :where(button:not(:disabled):hover,.brssh-action:hover){background:var(--dsw-alias-interactive-bg-hover)}
       .brssh :where(button:disabled,select:disabled){opacity:.48;cursor:not-allowed}
       .brssh :focus-visible{outline:1.5px solid var(--dsw-alias-state-business-primary);outline-offset:-1px}
@@ -427,26 +431,26 @@ window.__ModuleLoader__.load({
       .brssh .brssh-icon-btn svg{flex:none;display:block}
       .brssh .brssh-icon-btn:not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
       .brssh .brssh-icon-btn[aria-pressed=true]{background:var(--dsw-alias-interactive-bg-active);border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}
-      .brssh .brssh-btn-sm{min-height:24px;padding:2px 9px;font-size:11.5px;border-radius:5px}
-      .brssh code{font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11.5px;padding:1px 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover)}
-      .brssh-card{flex-shrink:0;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:8px;padding:9px 10px;margin-bottom:8px;background:var(--dsw-alias-bg-layer-1)}
-      .brssh-field{display:flex;align-items:center;gap:8px;min-width:0;margin-bottom:6px}
+      .brssh .brssh-btn-sm{min-height:24px;padding:2px 9px;font-size:11.5px;border-radius:5px;white-space:nowrap}
+      .brssh code{font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11.5px;padding:1px 6px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover)}
+      .brssh-card{flex-shrink:0;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:8px;padding:10px 12px;margin-bottom:8px;background:var(--dsw-alias-bg-layer-1)}
+      .brssh-field{display:grid;grid-template-columns:68px minmax(0,1fr);align-items:center;gap:8px 10px;min-width:0;margin-bottom:8px}
       .brssh-field:last-child{margin-bottom:0}
-      .brssh-field-label{flex:none;width:64px;font-size:11.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
-      .brssh-field select{flex:1 1 auto;min-width:0}
+      .brssh-field-label{font-size:12px;line-height:1.4;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+      .brssh-field select{width:100%;min-width:0}
       .brssh-card-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,var(--dsw-alias-border-l3))}
       .brssh-card-actions p{margin:0}
       .brssh-box{flex-shrink:0;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:8px;padding:10px 12px;margin-bottom:8px;background:var(--dsw-alias-bg-layer-1)}
-      .brssh-card .brssh-box{margin:8px 0 0;padding:8px 10px;border-radius:6px}
+      .brssh-card .brssh-box{margin:8px 0 0;padding:9px 10px;border-radius:6px}
       .brssh-box > strong{display:block;margin-bottom:6px;font:var(--dsw-font-xxs-strong-12)}
-      .brssh-box p{margin:0 0 8px;line-height:1.45}
+      .brssh-box p{margin:0 0 8px;line-height:1.58}
       .brssh-box p:last-child{margin-bottom:0}
-      .brssh-box label{display:flex;flex-direction:column;gap:4px;margin-bottom:8px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
+      .brssh-box label{display:flex;flex-direction:column;gap:5px;margin-bottom:8px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
       .brssh-box label input{flex:none;width:100%;color:var(--dsw-alias-label-primary)}
-      .brssh-dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin:0 0 10px;align-items:baseline}
+      .brssh-dl{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin:0 0 10px;align-items:baseline}
       .brssh-dl dt{color:var(--dsw-alias-label-secondary);font-size:11.5px;white-space:nowrap}
       .brssh-dl dd{margin:0;min-width:0}
-      .brssh p{margin:0 0 8px;line-height:1.45}
+      .brssh p{margin:0 0 8px;line-height:1.58}
       .brssh-error{color:var(--dsw-alias-state-error-primary)}
       .brssh-muted{color:var(--dsw-alias-label-secondary)}
       .brssh-tree-panel{display:flex;flex-direction:column;flex:1 0 auto;min-width:0;border-top:1px solid var(--dsw-alias-border-l1,var(--dsw-alias-border-l3));padding-top:6px}
@@ -494,45 +498,47 @@ window.__ModuleLoader__.load({
       .brssh-menu-sep{height:1px;margin:4px 4px;background:var(--dsw-alias-border-l1,var(--dsw-alias-border-l3))}
       .brssh .brssh-danger{color:var(--dsw-alias-state-error-primary)}
       .brssh .brssh-danger-btn{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary);font-weight:500}
-      .brssh-access{border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:8px;padding:8px 10px;margin-bottom:8px;background:var(--dsw-alias-bg-layer-1)}
+      .brssh-access{border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:8px;padding:10px 12px;margin-bottom:8px;background:var(--dsw-alias-bg-layer-1)}
       .brssh-access-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-      .brssh .brssh-access-toggle{width:calc(100% + 8px);min-height:26px;padding:3px 6px;margin:-3px -4px;border:0;border-radius:6px;background:transparent;text-align:left}
+      .brssh .brssh-access-toggle{width:100%;min-height:28px;padding:2px 0;margin:0;border:0;border-radius:6px;background:transparent;text-align:left}
       .brssh .brssh-access-toggle:hover{background:var(--dsw-alias-interactive-bg-hover)}
-      .brssh-access-title{display:inline-flex;align-items:center;gap:6px;min-width:0}
+      .brssh-access-title{display:inline-flex;align-items:center;gap:8px;min-width:0}
       .brssh-access-title svg{flex:none;color:var(--dsw-alias-label-secondary)}
       .brssh-access-title[data-open=true] svg{color:var(--dsw-alias-state-business-primary)}
-      .brssh-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;line-height:1.45;font-variant-numeric:tabular-nums;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));color:var(--dsw-alias-label-secondary);background:transparent;white-space:nowrap}
+      .brssh-badge{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;font-size:11px;line-height:1.45;font-variant-numeric:tabular-nums;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));color:var(--dsw-alias-label-secondary);background:transparent;white-space:nowrap}
       .brssh-badge[data-open=true]{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-interactive-bg-active)}
-      .brssh-access .brssh-btn-sm{min-height:22px;padding:1px 8px;font-size:11px;border-radius:5px}
-      .brssh-access-summary{margin:6px 0 0;font-size:11.5px;line-height:1.45}
-      .brssh-pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
-      .brssh-pill{display:inline-flex;align-items:center;max-width:100%;padding:2px 7px;border-radius:5px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));background:var(--dsw-alias-interactive-bg-active);font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .brssh-access-sec{border-top:1px solid var(--dsw-alias-border-l1,var(--dsw-alias-border-l3));margin-top:8px;padding-top:8px}
-      .brssh-sec-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px}
+      .brssh-access .brssh-btn-sm{min-height:24px;padding:2px 9px;font-size:11px;border-radius:5px;white-space:nowrap}
+      .brssh-access-summary{margin:6px 0 0;font-size:11.5px;line-height:1.58}
+      .brssh-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+      .brssh-pill{display:inline-flex;align-items:center;max-width:100%;padding:2px 8px;border-radius:5px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));background:var(--dsw-alias-interactive-bg-active);font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .brssh-access-sec{border-top:1px solid var(--dsw-alias-border-l1,var(--dsw-alias-border-l3));margin-top:10px;padding-top:10px}
+      .brssh-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
       .brssh-sec-title{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
       .brssh-ws-tag{display:inline-block;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;border-radius:4px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));background:transparent;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11px;color:var(--dsw-alias-label-secondary)}
-      .brssh-sec-hint{margin:0 0 8px;font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary)}
-      .brssh-checks{display:flex;flex-wrap:wrap;gap:6px;margin:0}
-      .brssh-check{box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:28px;padding:4px 10px 4px 8px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:6px;background:var(--dsw-alias-bg-layer-1);cursor:pointer;user-select:none;transition:background .12s ease,border-color .12s ease,opacity .12s ease}
+      .brssh-sec-hint{margin:0 0 8px;font-size:11.5px;line-height:1.58;color:var(--dsw-alias-label-secondary)}
+      .brssh-checks{display:flex;flex-wrap:wrap;gap:8px;margin:0}
+      .brssh-check{box-sizing:border-box;display:inline-flex;align-items:center;gap:7px;max-width:100%;min-height:28px;padding:4px 10px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:6px;background:var(--dsw-alias-bg-layer-1);cursor:pointer;user-select:none;transition:background .12s ease,border-color .12s ease,opacity .12s ease}
       .brssh-check:not([data-disabled=true]):hover{background:var(--dsw-alias-interactive-bg-hover)}
       .brssh-check[data-active=true]{border-color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-interactive-bg-active)}
       .brssh-check[data-disabled=true]{opacity:.55;cursor:not-allowed}
       .brssh-check input[type=checkbox]{flex:none;width:14px;height:14px;min-height:0;margin:0;padding:0;border:0;background:transparent;accent-color:var(--dsw-alias-state-business-primary);cursor:inherit}
-      .brssh-host-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11.5px;line-height:1.3}
-      .brssh-empty{margin:0;padding:8px 10px;border:1px dashed var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:6px;color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:1.45}
+      .brssh-host-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11.5px;line-height:1.35}
+      .brssh-empty{margin:0;padding:8px 10px;border:1px dashed var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:6px;color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:1.58}
       .brssh-access-foot{margin-top:8px}
       .brssh-access-foot p{margin:0}
       .brssh-popup{position:fixed;right:20px;bottom:20px;z-index:80;width:min(360px,calc(100vw - 40px));pointer-events:auto;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:12px;padding:14px;background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-alias-shadow-layer-2,0 8px 24px rgba(0,0,0,.18))}
       .brssh-popup > strong{display:block;margin-bottom:8px;font:var(--dsw-font-xxs-strong-12)}
       .brssh-dot{flex:none;display:inline-block;width:6.5px;height:6.5px;border-radius:999px;background:var(--dsw-alias-label-tertiary,#8b949e)}
-      .brssh-dot[data-open=true]{background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.18),0 0 6px rgba(34,197,94,.42)}
-      .brssh-compact-head{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:28px;padding:2px 6px;margin-bottom:6px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:7px;background:var(--dsw-alias-bg-layer-1)}
-      .brssh-compact-target{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow:hidden}
+      .brssh-dot[data-open=true]{background:#22c55e;box-shadow:0 0 0 2px rgba(34,197,94,.20)}
+      .brssh-dot[data-warn=true]{background:#fbbf24;box-shadow:0 0 0 2px rgba(251,191,36,.22)}
+      .brssh-dot[data-error=true]{background:#f43f5e;box-shadow:0 0 0 2px rgba(244,63,94,.20)}
+      .brssh-compact-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;padding:3px 8px;margin-bottom:8px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+      .brssh-compact-target{display:inline-flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;overflow:hidden}
       .brssh-compact-host{flex:none;font:var(--dsw-font-xxs-strong-12);white-space:nowrap}
       .brssh-compact-sep{flex:none;color:var(--dsw-alias-label-secondary)}
-      .brssh-compact-root{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 5px;font-size:11px;color:var(--dsw-alias-label-secondary)}
-      .brssh-compact-actions{display:inline-flex;align-items:center;gap:2px;flex:none}
-      .brssh .brssh-access-pill{min-height:22px;padding:1px 6px;font-size:11.5px;gap:3px}
+      .brssh-compact-root{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;font-size:11px;color:var(--dsw-alias-label-secondary)}
+      .brssh-compact-actions{display:inline-flex;align-items:center;gap:4px;flex:none}
+      .brssh .brssh-access-pill{min-height:24px;padding:2px 8px;font-size:11.5px;gap:4px}
       .brssh-dirty-dot{display:inline-block;margin-right:4px;color:var(--dsw-alias-state-business-primary,#22c55e);font-weight:700;line-height:1}
     `;
     const pluginCssId = 'dsh-better-ssh';
@@ -616,10 +622,30 @@ window.__ModuleLoader__.load({
         try { localStorage?.setItem?.(workspaceChoicePrefix + workspaceKey, workspaceData); } catch { /* ignore */ }
       }
     }
-    function resolveConfigForm(configForms) {
-      return configForms?.get?.('local-dsh-better-ssh')
-        ?? configForms?.get?.('exp-better-ssh')
-        ?? [...(configForms?.values?.() ?? [])].find(f => f?.name === '@local/dsh-better-ssh');
+    function isDirectConfigForm(candidate) {
+      return Boolean(candidate) && typeof candidate === 'object' && typeof candidate.getSnapshot === 'function' && typeof candidate.get !== 'function';
+    }
+    function resolveConfigForm(configForms, preferredEntryId) {
+      if (isDirectConfigForm(configForms)) return configForms;
+      if (!configForms) return undefined;
+      const ordered = [];
+      const push = candidate => {
+        if (candidate && !ordered.includes(candidate)) ordered.push(candidate);
+      };
+      if (typeof preferredEntryId === 'string' && preferredEntryId) push(configForms.get?.(preferredEntryId));
+      push(configForms.get?.('local-dsh-better-ssh'));
+      push(configForms.get?.('exp-better-ssh'));
+      for (const candidate of configForms.values?.() ?? []) {
+        if (candidate?.name === '@local/dsh-better-ssh') push(candidate);
+      }
+      const writableHit = ordered.find(candidate => {
+        if (typeof candidate?.getSnapshot !== 'function') return false;
+        try {
+          const snap = candidate.getSnapshot();
+          return snap?.status === 'ready' && snap?.writable === true;
+        } catch { return false; }
+      });
+      return writableHit ?? ordered[0];
     }
     const btn = (label, click, disabled = false, extra) => h('button', { type: 'button', onClick: click, disabled, ...extra }, label);
     const status = (t, key, alert = false) => key ? h('p', { role: alert ? 'alert' : 'status', className: alert ? 'brssh-error' : 'brssh-muted' }, t(key)) : null;
@@ -1362,6 +1388,28 @@ window.__ModuleLoader__.load({
       if (!await form.mutate(ops, revision)) fail('conflict');
     }
 
+    async function toggleSessionHost(form, access, alias) {
+      if (!access?.valid || !validWorkspaceKey(access.workspaceKey) || !validSessionId(access.sessionId) || !validAlias(alias)) fail('invalid');
+      const { value, revision, status, writable } = form.getSnapshot();
+      if (status !== 'ready' || !writable || !Number.isSafeInteger(revision)) fail('unavailable');
+      const effectiveSet = new Set(access.effectiveHosts);
+      const enabling = !effectiveSet.has(alias);
+      const ops = [];
+      let nextWorkspace = [...new Set(access.workspaceHosts)];
+      if (enabling && !nextWorkspace.includes(alias)) {
+        nextWorkspace = [...nextWorkspace, alias].sort();
+        ops.push({ op: 'set', path: ['workspaceHosts', access.workspaceKey], value: nextWorkspace });
+      }
+      const currentActive = nextWorkspace.filter(item => effectiveSet.has(item));
+      const nextSession = enabling ? [...currentActive, alias] : currentActive.filter(item => item !== alias);
+      ops.push({ op: 'set', path: ['sessionHosts', access.sessionId], value: [...new Set(nextSession)].sort() });
+      const legacy = value?.sessionExcludedHosts;
+      if (legacy && Object.hasOwn(legacy, access.sessionId) && Array.isArray(legacy[access.sessionId]) && legacy[access.sessionId].length > 0) {
+        ops.push({ op: 'set', path: ['sessionExcludedHosts', access.sessionId], value: [] });
+      }
+      if (!await form.mutate(ops, revision)) fail('conflict');
+    }
+
     function HostAccessPanel({ form, access, t, onUpdated }) {
       const subscription = useMemo(() => ({
         subscribe: listener => form ? form.subscribe(listener) : () => {},
@@ -1400,9 +1448,7 @@ window.__ModuleLoader__.load({
       }
 
       function toggleSession(alias) {
-        const active = access.workspaceHosts.filter(item => effectiveSet.has(item));
-        const next = effectiveSet.has(alias) ? active.filter(item => item !== alias) : [...active, alias];
-        void applyChange(() => updateSessionHosts(form, access.sessionId, next));
+        void applyChange(() => toggleSessionHost(form, access, alias));
       }
 
       const hasOpen = access.valid && access.policyValid && access.effectiveHosts.length > 0;
@@ -1417,7 +1463,9 @@ window.__ModuleLoader__.load({
           onClick: () => setOpened(prev => !prev),
         },
         h('span', { className: 'brssh-access-title', 'data-open': hasOpen },
-          hasOpen ? h('span', { className: 'brssh-dot', 'data-open': true, 'aria-hidden': true }) : lockIcon(false, 14),
+          hasOpen
+            ? h('span', { className: 'brssh-dot', 'data-open': true, 'aria-hidden': true })
+            : h('span', { className: 'brssh-dot', 'data-warn': true, 'aria-hidden': true }),
           h('strong', null, t('hostAccessTitle')),
           access.valid && access.policyValid && access.allHosts.length > 0
             ? h('span', { className: 'brssh-badge', 'data-open': hasOpen }, `${access.effectiveHosts.length} / ${access.allHosts.length}`)
@@ -1434,6 +1482,20 @@ window.__ModuleLoader__.load({
         opened && access.valid ? h(React.Fragment, null,
           h('div', { className: 'brssh-access-sec' },
             h('div', { className: 'brssh-sec-head' },
+              h('span', { className: 'brssh-sec-title' }, h('strong', null, t('sessionAccessTitle'))),
+              access.effectiveHosts.length ? btn(t('lockAllSession'),
+                () => void applyChange(() => updateSessionHosts(form, access.sessionId, [])), disabled, { className: 'brssh-btn-sm' }) : null),
+            h('p', { className: 'brssh-sec-hint' }, t('sessionAccessHint')),
+            access.allHosts.length ? h('div', { className: 'brssh-checks', role: 'group', 'aria-label': t('sessionAccessTitle') },
+              access.allHosts.map(alias => {
+                const enabled = effectiveSet.has(alias);
+                return h('label', { key: alias, className: 'brssh-check', title: alias,
+                  'data-active': enabled, 'data-disabled': disabled },
+                  h('input', { type: 'checkbox', checked: enabled, disabled, onChange: () => toggleSession(alias) }),
+                  h('span', { className: 'brssh-host-name' }, alias));
+              })) : null),
+          h('div', { className: 'brssh-access-sec' },
+            h('div', { className: 'brssh-sec-head' },
               h('span', { className: 'brssh-sec-title' },
                 h('strong', null, t('workspaceAccessTitle')),
                 wsLabel ? h('code', { className: 'brssh-ws-tag', title: wsLabel }, wsLabel) : null),
@@ -1447,20 +1509,6 @@ window.__ModuleLoader__.load({
                   h('input', { type: 'checkbox', checked, disabled, onChange: () => toggleWorkspace(alias) }),
                   h('span', { className: 'brssh-host-name' }, alias));
               })) : null),
-          h('div', { className: 'brssh-access-sec' },
-            h('div', { className: 'brssh-sec-head' },
-              h('span', { className: 'brssh-sec-title' }, h('strong', null, t('sessionAccessTitle'))),
-              access.effectiveHosts.length ? btn(t('lockAllSession'),
-                () => void applyChange(() => updateSessionHosts(form, access.sessionId, [])), disabled, { className: 'brssh-btn-sm' }) : null),
-            h('p', { className: 'brssh-sec-hint' }, t('sessionAccessHint')),
-            access.workspaceHosts.length ? h('div', { className: 'brssh-checks', role: 'group', 'aria-label': t('sessionAccessTitle') },
-              access.workspaceHosts.map(alias => {
-                const enabled = effectiveSet.has(alias);
-                return h('label', { key: alias, className: 'brssh-check', title: alias,
-                  'data-active': enabled, 'data-disabled': disabled },
-                  h('input', { type: 'checkbox', checked: enabled, disabled, onChange: () => toggleSession(alias) }),
-                  h('span', { className: 'brssh-host-name' }, alias));
-              })) : h('p', { className: 'brssh-empty' }, t('workspaceNoOpenHosts'))),
           !writable || feedback ? h('div', { className: 'brssh-access-foot' },
             !writable ? status(t, formState.status === 'loading' ? 'loading' : 'rootSettingsUnavailable', formState.status !== 'loading') : null,
             status(t, feedback, feedback === 'saveAccessFailed')) : null) : null);
@@ -1875,9 +1923,10 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function createRemoteCard(runtime, service, t, selectSsh, rootsForm, preview) {
+    function createRemoteCard(runtime, service, t, selectSsh, configFormsOrForm, preview) {
       function Card({ tab, scope, visible }) {
         const { config, error, loading } = useSyncExternalStore(runtime.subscribe, () => runtime.sessionSnapshot ? runtime.sessionSnapshot(scope.sessionId) : runtime.snapshot());
+        const rootsForm = resolveConfigForm(configFormsOrForm, config?.entryId);
         const pending = useSyncExternalStore(runtime.subscribe, () => runtime.pendingLink ? runtime.pendingLink(scope.sessionId) : null);
         const previewState = useSyncExternalStore(preview.subscribe, preview.snapshot);
         const [choice, setChoice] = useState(() => readStoredChoice(scope.sessionId));
@@ -2004,6 +2053,7 @@ window.__ModuleLoader__.load({
         }, [pending, approved, config, visible, receipt, resolving]);
 
         const showManagement = !stableLocation || accessOpen;
+        const hasAnyConfiguredHosts = Boolean(config && (config.hosts.length > 0 || (config.access?.allHosts?.length ?? 0) > 0));
         return h('section', { className: 'brssh', 'aria-label': t('title') }, style(),
           stableLocation ? h('div', { className: 'brssh-compact-head' },
             h('span', { className: 'brssh-compact-target', title: `${host.alias}:${root}` },
@@ -2016,7 +2066,7 @@ window.__ModuleLoader__.load({
                 className: 'brssh-ghost-btn brssh-access-pill',
                 'aria-expanded': accessOpen,
                 onClick: () => setAccessOpen(prev => !prev),
-              }, h('span', null, `${t('accessManage')} ▾`)),
+              }, h('span', null, `${t('accessManage')} ${accessOpen ? '▴' : '▾'}`)),
               h('button', {
                 type: 'button',
                 className: 'brssh-icon-btn',
@@ -2050,9 +2100,14 @@ window.__ModuleLoader__.load({
           fallback ? h('section', { className: 'brssh-box', 'aria-label': t('download') },
             h('p', null, t('previewFallback')),
             h('div', { className: 'brssh-bar' }, download(runtime.api, t, { ...scoped(fallback), sessionId: scope.sessionId }))) : null,
-          status(t, error ?? (!config ? 'loading' : !config.available ? 'error_unavailable' : null), Boolean(error || (config && !config.available))),
-          config && !config.available && !config.hosts.some(host => host.roots.length) ? status(t, 'noRoots') : null,
-          error || (config && !config.available) ? btn(t('retry'), () => runtime.loadConfig?.(scope.sessionId)) : null,
+          error || (config && !config.available)
+            ? h('section', { className: 'brssh-box' },
+                h('div', { className: 'brssh-status-row' },
+                  h('span', { className: 'brssh-dot', 'data-error': true, 'aria-hidden': true }),
+                  status(t, error ?? 'error_unavailable', true)),
+                config && !config.available && !config.hosts.some(host => host.roots.length) ? status(t, 'noRoots') : null,
+                h('div', { className: 'brssh-bar' }, btn(t('retry'), () => runtime.loadConfig?.(scope.sessionId))))
+            : status(t, !config ? 'loading' : null),
           config?.available ? h(React.Fragment, null,
             showManagement && config.access ? h(HostAccessPanel, {
               key: (config.access.workspaceKey ?? 'none') + ':' + scope.sessionId,
@@ -2064,15 +2119,19 @@ window.__ModuleLoader__.load({
                 runtime.loadConfig?.(scope.sessionId);
               },
             }) : null,
-            showManagement && config.hosts.length ? h('div', { className: 'brssh-card' },
+            hasAnyConfiguredHosts ? h('div', { className: 'brssh-card' },
               h('label', { className: 'brssh-field' },
                 h('span', { className: 'brssh-field-label' }, t('linkHost')),
-                h('select', { value: host?.alias ?? '', onChange: event => {
-                  const alias = event.target.value;
-                  const roots = config.hosts.find(entry => entry.alias === alias)?.roots ?? [];
-                  const next = roots.length === 1 ? roots[0] : undefined;
-                  setChoice({ alias, root: next, path: next });
-                } }, h('option', { value: '', disabled: true }, t('chooseHost')),
+                h('select', {
+                  value: config.hosts.length ? (host?.alias ?? '') : '',
+                  disabled: !config.hosts.length,
+                  onChange: event => {
+                    const alias = event.target.value;
+                    const roots = config.hosts.find(entry => entry.alias === alias)?.roots ?? [];
+                    const next = roots[0];
+                    setChoice({ alias, root: next, path: next });
+                  },
+                }, h('option', { value: '', disabled: true }, config.hosts.length ? t('chooseHost') : t('hostsLockedOption')),
                   config.hosts.map(entry => h('option', { key: entry.alias, value: entry.alias }, entry.alias)))),
               h('label', { className: 'brssh-field' },
                 h('span', { className: 'brssh-field-label' }, t('root')),
@@ -2092,7 +2151,7 @@ window.__ModuleLoader__.load({
                   setChoice(current => {
                     if (current?.alias !== host.alias || current?.root !== removed) return current;
                     const remaining = host.roots.filter(item => item !== removed);
-                    const next = remaining.length === 1 ? remaining[0] : undefined;
+                    const next = remaining[0];
                     return { alias: host.alias, root: next, path: next };
                   });
                   runtime.invalidateSessions?.(scope.sessionId);
@@ -2109,7 +2168,7 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function createRemoteNativeLauncher(runtime, service, t, rootsForm, preview, sidebarRight) {
+    function createRemoteNativeLauncher(runtime, service, t, configFormsOrForm, preview, sidebarRight) {
       return function RemoteNativeLauncher({ sessionId, useTabInfo }) {
         const info = typeof useTabInfo === 'function' ? useTabInfo() : null;
         const tabId = info?.tab?.id;
@@ -2119,6 +2178,7 @@ window.__ModuleLoader__.load({
         const effectiveSessionId = parsed?.sessionId ?? sessionId ?? service.getSnapshot?.()?.sessionId;
         const remotePath = parsed?.path ?? '';
         const { config, error } = useSyncExternalStore(runtime.subscribe, () => runtime.sessionSnapshot ? runtime.sessionSnapshot(effectiveSessionId) : runtime.snapshot());
+        const rootsForm = resolveConfigForm(configFormsOrForm, config?.entryId);
         const [pickedAlias, setPickedAlias] = useState(null);
         const [resolving, setResolving] = useState(false);
         const [linkError, setLinkError] = useState(null);
@@ -2366,7 +2426,7 @@ window.__ModuleLoader__.load({
         const service = ctx.betterSidebar;
         const runtime = createRuntime(service);
         const preview = createPreviewClient(service, ctx.sidebarRight);
-        const rootsForm = ctx.configForms?.get('local-dsh-better-ssh') ?? ctx.configForms?.get('exp-better-ssh') ?? [...(ctx.configForms?.values?.() ?? [])].find(f => f?.name === '@local/dsh-better-ssh');
+        const configForms = ctx.configForms;
         let sessionById = {};
         const getSessionCwd = id => sessionById?.[id]?.cwd;
         ctx.effect(() => () => preview.dispose());
@@ -2408,7 +2468,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => service.registerTab({
           id: kind, title: () => t('title'), description: () => t('description'), icon, order: 45, single: true,
           urlTarget: url => runtime.parseLink(url.href) !== null,
-          component: createRemoteCard(runtime, service, t, () => ctx.layout.selectPanel('ssh'), rootsForm, preview),
+          component: createRemoteCard(runtime, service, t, () => ctx.layout.selectPanel('ssh'), configForms, preview),
         }));
         ctx.effect(() => service.registerTab({
           id: editorKind, hidden: true, single: true, title: () => t('editorTitle'), icon,
@@ -2418,7 +2478,7 @@ window.__ModuleLoader__.load({
           const tabsRegistry = nativeCtx.sidebarRightTabs ?? nativeCtx.get?.('sidebarRightTabs');
           const right = nativeCtx.sidebarRight ?? nativeCtx.get?.('sidebarRight');
           if (typeof tabsRegistry?.register !== 'function') return;
-          const Launcher = createRemoteNativeLauncher(runtime, service, t, rootsForm, preview, right);
+          const Launcher = createRemoteNativeLauncher(runtime, service, t, configForms, preview, right);
           nativeCtx.effect(() => {
             const disposers = [];
             try {

@@ -36,7 +36,7 @@ async function readJson(request, signal, limit = maxJson) {
   }
 }
 
-export function createRoutes({ config, getSsh, bridge, inbox, run, hasSession, resolveScope, cacheDirectory, isRichViewerActive }) {
+export function createRoutes({ config, getSsh, bridge, inbox, run, hasSession, resolveScope, cacheDirectory, isRichViewerActive, entryId }) {
   const controller = new AbortController();
   const transfers = createTransfers(run);
   const previews = createPreviewStore({ config, transfers, run, hasSession, resolveScope, cacheDirectory, isRichViewerActive });
@@ -88,8 +88,9 @@ export function createRoutes({ config, getSsh, bridge, inbox, run, hasSession, r
         if (sessionId !== undefined && !sessionKey(sessionId)) throw failure('invalid');
         const available = ssh?.apiVersion === 1;
         const allAliases = available ? [...new Set(ssh.hosts.list().map(entry => entry?.alias).filter(aliasName))].sort() : [];
+        const entryMeta = typeof entryId === 'string' && entryId ? { entryId } : {};
         if (sessionId === undefined) {
-          return json({ desktopLinkPort: config.port, bridgeAvailable: bridge.active, available, hosts: [], access: null });
+          return json({ ...entryMeta, desktopLinkPort: config.port, bridgeAvailable: bridge.active, available, hosts: [], access: null });
         }
         const scope = await lookupSessionScope(sessionId);
         const policyValid = config.accessPolicyValid !== false;
@@ -99,6 +100,7 @@ export function createRoutes({ config, getSsh, bridge, inbox, run, hasSession, r
         const effectiveList = allAliases.filter(alias => allowed.has(alias));
         const hosts = effectiveList.map(alias => ({ alias, roots: config.roots.get(alias) ?? [] }));
         return json({
+          ...entryMeta,
           desktopLinkPort: config.port,
           bridgeAvailable: bridge.active,
           available,
