@@ -24,7 +24,7 @@ const isSameHover = (a, b) => a?.block === b.block && a.x === b.x && a.y === b.y
 
 const annotationKindLabel = {
   paragraph: 'annotationParagraph', 'list-item': 'annotationListItem', heading: 'annotationHeading',
-  mermaid: 'annotationDiagram', code: 'codeBlock', table: 'table', cell: 'annotationCell', math: 'annotationMath',
+  mermaid: 'annotationDiagram', 'flow-diagram': 'annotationFlowDiagram', code: 'codeBlock', table: 'table', cell: 'annotationCell', math: 'annotationMath',
 };
 const phaseStatusKey = { failed: 'annotationSendFailed', sending: 'annotationSending', sent: 'annotationSent' };
 

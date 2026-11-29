@@ -1786,3 +1786,122 @@ test('preview preserves :first-child order, guards file-link drag selection, cle
     await act(async () => root.unmount());
   });
 });
+
+test('Better Plan supports flow-diagram guidance, lazy client.flow.js rendering, safe node file jumps, and block annotations', async () => {
+  const guidanceText = buildPlanGuidance();
+  assert.match(guidanceText, /```flow-diagram/);
+  assert.match(guidanceText, /```mermaid/);
+
+  const { hasFlowDiagramFence, isFlowDiagramLanguage } = await import('../src/mermaid-blocks.js');
+  assert.equal(isFlowDiagramLanguage('flow-diagram'), true);
+  assert.equal(isFlowDiagramLanguage('agy-flow'), true);
+  assert.equal(isFlowDiagramLanguage('mermaid'), false);
+  assert.equal(hasFlowDiagramFence('Plan:\n```flow-diagram\n{}\n```'), true);
+
+  const externals = {
+    react: React,
+    'react/jsx-runtime': JsxRuntime,
+    'react-dom': ReactDom,
+  };
+  const { mod: flowChunk } = await loadBundledModule('../lib/client.flow.js', { externals });
+  assert.equal(typeof flowChunk.FlowDiagramBlock, 'function');
+  assert.equal(typeof flowChunk.flowDiagramCss, 'string');
+
+  const { mod: clientMod, asyncRequests } = await loadBundledModule('../lib/client.js', {
+    externals,
+    onAsync: async (spec) => {
+      if (spec === './client.flow.js') return flowChunk;
+      throw new Error(`Unexpected chunk: ${spec}`);
+    },
+  });
+
+  const mounted = createMockMount({
+    lang: 'zh',
+    sessions: {
+      list: {
+        getSnapshot: () => ({ byId: { 'session-1': { cwd: 'D:/work/repo' } } }),
+        subscribe: () => () => {},
+      },
+    },
+  });
+  clientMod.apply({
+    inject(_deps, cb) {
+      cb(mounted.scope);
+    },
+  });
+
+  const planMd = [
+    '# 架构迁移计划',
+    '',
+    '```flow-diagram',
+    JSON.stringify({
+      title: '鉴权拓扑',
+      views: [
+        { id: 'all', label: '全景', badge: '2 列' },
+        { id: 'hot', label: '热路径' },
+      ],
+      columns: [
+        {
+          id: 'c1',
+          title: '入口',
+          nodes: [
+            { id: 'gate', title: '网关路由', file: 'src/router.ts#L10-L22', paths: ['hot'] },
+            { id: 'bad', title: '越界路径', file: 'D:/other/secret.ts' },
+          ],
+        },
+        {
+          id: 'c2',
+          title: '核心',
+          nodes: [{ id: 'core', title: '业务执行', paths: ['hot'] }],
+        },
+      ],
+      edges: [{ from: 'gate', to: 'core', tone: 'success', paths: ['hot'] }],
+    }),
+    '```',
+  ].join('\n');
+
+  const { Component, meta } = mounted.slots.get('sidebar.right.pane.tab');
+  const { FakeDoc } = createFakeDomHarness();
+  const doc = new FakeDoc();
+  await withFakeBrowserGlobals(doc, async () => {
+    const container = doc.body.appendChild(doc.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(React.createElement(Component, {
+          ...meta.inject('session-1'),
+          t: mounted.scope.locale.bind('betterPlan'),
+          useTabInfo: () => ({ tab: { title: 'Plan', visible: true, navigation: { address: 'dsh-resource://plan/session-1/call-1' } } }),
+          useResource: () => ({ status: 'live', value: { title: 'Plan', markdown: planMd } }),
+        }));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      assert.deepEqual(asyncRequests, ['./client.flow.js']);
+      const card = container.querySelector('.dbf-card');
+      assert.ok(card, 'Expected rendered .dbf-card after lazy chunk load');
+      assert.equal(card.getAttribute('data-dbp-annotation-kind'), 'flow-diagram');
+
+      // Only safe workspace-contained node file renders a jump button; outside path is blocked!
+      const fileButtons = container.querySelectorAll('button.dbf-node-file');
+      assert.equal(fileButtons.length, 1);
+      assert.match(fileButtons[0].textContent, /router\.ts#L10-L22/);
+      act(() => { fileButtons[0].click(); });
+      assert.equal(mounted.betterSidebar.openFileCalls.length, 1);
+      const call = mounted.betterSidebar.openFileCalls[0];
+      assert.equal(call.scope?.sessionId, 'session-1');
+      assert.equal(call.path, 'src/router.ts');
+      assert.equal(call.title, undefined);
+      assert.equal(call.opts?.line, 10);
+      assert.equal(call.opts?.lineEnd, 22);
+
+      // Whole-block annotation anchor resolves cleanly for flow-diagram
+      const anchor = wholeAnnotationAnchor(card, planMd);
+      assert.equal(anchor?.target?.kind, 'flow-diagram');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});

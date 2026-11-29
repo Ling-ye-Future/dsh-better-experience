@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-better-view",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
-  "description": "Antigravity-inspired Markdown, Artifact, Workflow, Skill, and Rule previews for DSH with Better Sidebar, including Mermaid, KaTeX, Carousels, annotations, and dual preview/edit mode.",
+  "description": "Antigravity-inspired Markdown, Artifact, Workflow, Skill, and Rule previews for DSH with Better Sidebar, including Flow Diagrams, Mermaid, KaTeX, Carousels, annotations, and dual preview/edit mode.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -16,6 +16,7 @@
     "./client": "./lib/client.js",
     "./client/math": "./lib/client.math.js",
     "./client/mermaid": "./lib/client.mermaid.js",
+    "./client/flow": "./lib/client.flow.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
@@ -27,7 +28,9 @@
     "lib/client.js",
     "lib/client.math.js",
     "lib/client.mermaid.js",
+    "lib/client.flow.js",
     "lib/THIRD-PARTY-NOTICES.txt",
+    "skills/**",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

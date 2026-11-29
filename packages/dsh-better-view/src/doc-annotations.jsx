@@ -20,6 +20,7 @@ const KIND_LABEL_KEY = {
   'list-item': 'annotationListItem',
   heading: 'annotationHeading',
   mermaid: 'annotationDiagram',
+  'flow-diagram': 'annotationFlowDiagram',
   code: 'codeBlock',
   table: 'table',
   cell: 'annotationCell',

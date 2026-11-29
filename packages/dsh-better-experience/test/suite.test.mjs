@@ -223,7 +223,7 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
   }
 
   const suitePkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
-  assert.equal(suitePkg.version, '0.2.14');
+  assert.equal(suitePkg.version, '0.2.15');
   assert.equal(
     suitePkg.dsh.client.inject.includes('dsh-better-sidebar'),
     false,
@@ -247,6 +247,10 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
     assert.match(stdout, /package\/package\.json/);
     assert.match(stdout, /package\/cordis\.patch\.yml/);
     if (prefix === 'dsh-better-experience') {
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-view\/skills\/flow-diagram\/SKILL\.md/);
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-view\/skills\/flow-diagram\/resources\/workflow_template\.html/);
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-view\/lib\/client\.flow\.js/);
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-plan\/lib\/client\.flow\.js/);
       for (const sub of [
         'dsh-better-grill',
         'dsh-better-view',

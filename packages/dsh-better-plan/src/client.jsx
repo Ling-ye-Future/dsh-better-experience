@@ -9,7 +9,7 @@ import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
 import { rehypePlanMathAnchors, remarkPlanAlerts, remarkPlanBadges, remarkPlanHeadingSlugs } from './markdown-plugins.js';
-import { extractLanguageFromClassName, isMermaidLanguage } from './mermaid-blocks.js';
+import { extractLanguageFromClassName, isFlowDiagramLanguage, isMermaidLanguage } from './mermaid-blocks.js';
 import { fileSession, parsePlanAddress, planLink, selectPlan } from './plan-data.js';
 import { annotationBlockProps, createAnnotationDrafts } from './plan-annotations.js';
 import { PlanAnnotationBinding } from './client-annotations.jsx';
@@ -36,7 +36,7 @@ const baseRehypePlugins = [
     languages: common,
     detect: false,
     ignoreMissing: true,
-    plainText: ['mermaid', 'mermaidjs', 'mmd', 'math'],
+    plainText: ['mermaid', 'mermaidjs', 'mmd', 'flow-diagram', 'agy-flow', 'math'],
   }],
 ];
 const bodySlot = 'sidebar.right.pane.tab';
@@ -80,6 +80,8 @@ const loadMermaidChunk = createChunkLoader('./client.mermaid.js', chunk => {
   if (valid) loadedMermaidModule = chunk;
   return valid;
 });
+const loadFlowChunk = createChunkLoader('./client.flow.js', chunk =>
+  typeof chunk?.FlowDiagramBlock === 'function' && typeof chunk.flowDiagramCss === 'string');
 
 function usePlanChunk(markdown, visible, load) {
   const [requestedMarkdown, setRequestedMarkdown] = useState();
@@ -277,6 +279,45 @@ function PlanMermaidBlock({ code, anchorProps }) {
   );
 }
 
+function PlanFlowDiagramBlock({ code, anchorProps }) {
+  const {
+    mermaidLabels: labels,
+    flowChunk,
+    requestFlow,
+    workspaceCwd,
+    openFile,
+    fileErrorLabel,
+  } = useContext(PlanRenderContext);
+  useEffect(requestFlow, [requestFlow]);
+
+  if (flowChunk) {
+    const LoadedFlowBlock = flowChunk.FlowDiagramBlock;
+    return (
+      <LoadedFlowBlock
+        code={code}
+        labels={labels}
+        anchorProps={anchorProps}
+        workspaceCwd={workspaceCwd}
+        openFile={openFile}
+        fileErrorLabel={fileErrorLabel}
+      />
+    );
+  }
+  const chunkError = flowChunk === false;
+
+  return (
+    <div className="dbp-mermaid-card" data-flow-pending={chunkError ? undefined : ''} data-flow-fallback={chunkError ? '' : undefined} {...anchorProps}>
+      <div className="dbp-code-header">
+        <span className="dbp-code-lang">{labels.flowDiagram}</span>
+      </div>
+      <div className={chunkError ? 'dbp-mermaid-error' : 'dbp-mermaid-loading'} role="status" aria-busy={!chunkError}>
+        {chunkError ? labels.flowDiagramError : labels.mermaidLoading}
+      </div>
+      <pre tabIndex={0} aria-label={labels.code}><code>{code}</code></pre>
+    </div>
+  );
+}
+
 function PlanParagraph({ node, ...props }) {
   return <p {...props} {...annotationBlockProps(node, 'paragraph')} />;
 }
@@ -352,9 +393,11 @@ function PlanPre({ node, children }) {
   const codeElement = firstCodeElement(children);
   const language = extractLanguageFromClassName(codeElement?.props?.className);
   const rawCode = extractTextContent(codeElement?.props?.children ?? children).replace(/\n$/, '');
+  const flow = isFlowDiagramLanguage(language);
   const mermaid = isMermaidLanguage(language);
   const math = codeElement?.props?.className?.split(/\s+/).includes('language-math');
   if (math) return <PlanCodeBlock language={language} rawCode={rawCode} labels={codeLabels}>{children}</PlanCodeBlock>;
+  if (flow) return <PlanFlowDiagramBlock code={rawCode} anchorProps={annotationBlockProps(node, 'flow-diagram')} />;
   const anchorProps = annotationBlockProps(node, mermaid ? 'mermaid' : 'code');
   if (mermaid) return <PlanMermaidBlock code={rawCode} anchorProps={anchorProps} />;
   return <PlanCodeBlock language={language} rawCode={rawCode} labels={codeLabels} anchorProps={anchorProps}>{children}</PlanCodeBlock>;
@@ -398,11 +441,12 @@ const PlanDocument = memo(function PlanDocument({
   const prefix = 'dbp-' + useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-';
   const [mathChunk, requestMath] = usePlanChunk(markdown, visible, loadMathChunk);
   const [mermaidChunk, requestMermaid] = usePlanChunk(markdown, visible, loadMermaidChunk);
+  const [flowChunk, requestFlow] = usePlanChunk(markdown, visible, loadFlowChunk);
   const renderContext = useMemo(() => ({
     openFile, scrollToFragment, workspaceCwd, prefix, codeLabels, mermaidLabels, tableLabel, fileErrorLabel,
-    requestMath, mermaidChunk, requestMermaid,
+    requestMath, mermaidChunk, requestMermaid, flowChunk, requestFlow,
   }), [openFile, scrollToFragment, workspaceCwd, prefix, codeLabels, mermaidLabels, tableLabel, fileErrorLabel,
-    requestMath, mermaidChunk, requestMermaid]);
+    requestMath, mermaidChunk, requestMermaid, flowChunk, requestFlow]);
   const remarkPlugins = useMemo(() => [
     remarkGfm,
     remarkMath,
@@ -421,6 +465,7 @@ const PlanDocument = memo(function PlanDocument({
   return <PlanRenderContext.Provider value={renderContext}>
     {mathChunk && <ManagedStyle styleId="dsh-better-plan-math" cssText={mathChunk.mathCss} />}
     {mermaidChunk && <ManagedStyle styleId="dsh-better-shared-mermaid" cssText={mermaidChunk.mermaidCss} />}
+    {flowChunk && <ManagedStyle styleId="dsh-better-shared-flow" cssText={flowChunk.flowDiagramCss} />}
     <article className="dbp-document" ref={articleRef}>
       <Markdown skipHtml urlTransform={planUrlTransform} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} remarkRehypeOptions={rehypeOptions} components={markdownComponents}>
         {markdown}
@@ -490,6 +535,8 @@ function buildMermaidLabels(t) {
     mermaidClose: t('mermaidClose'),
     mermaidZoomHint: t('mermaidZoomHint'),
     mermaidError: t('mermaidError'),
+    flowDiagram: t('flowDiagram'),
+    flowDiagramError: t('flowDiagramError'),
   };
 }
 

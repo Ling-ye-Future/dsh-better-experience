@@ -109,6 +109,7 @@ export async function buildRichDocPlugin({
   noticeTitle = 'Third-party notices for bundled client and host.',
   mermaidEntry = path.join(repoRoot, 'packages', 'dsh-better-shared', 'src', 'mermaid-ui.jsx'),
   mermaidIframeEntry = path.join(repoRoot, 'packages', 'dsh-better-shared', 'src', 'mermaid-iframe-entry.js'),
+  flowEntry = path.join(repoRoot, 'packages', 'dsh-better-shared', 'src', 'flow-diagram-ui.jsx'),
   mathEntry = path.join(repoRoot, 'packages', 'dsh-better-shared', 'src', 'math-entry.js'),
 } = {}) {
   const manifest = await readJson(path.join(pkgRoot, 'package.json'));
@@ -175,6 +176,12 @@ export async function buildRichDocPlugin({
     define: { __MERMAID_FRAME_HTML__: JSON.stringify(frameHtml) },
   });
 
+  const flowChunkResult = await buildClientChunk('client.flow.js', flowEntry, {
+    jsx: 'automatic',
+    external: ['react', 'react/jsx-runtime', 'react-dom'],
+    loader: { '.css': 'text' },
+  });
+
   const mathChunkResult = await buildClientChunk('client.math.js', mathEntry, {
     plugins: [createMathCssPlugin(katexCssPath, scopeSelector)],
     alias: clientAliases,
@@ -203,14 +210,21 @@ export async function buildRichDocPlugin({
 
   for (const output of Object.values(clientResult.metafile.outputs)) {
     for (const [file, { bytesInOutput }] of Object.entries(output.inputs)) {
-      if (bytesInOutput && /(?:^|\/)node_modules\/(?:katex|rehype-katex|mermaid)(?:\/|$)/.test(file.replaceAll('\\', '/'))) {
+      const normalized = file.replaceAll('\\', '/');
+      if (
+        bytesInOutput
+        && (
+          /(?:^|\/)node_modules\/(?:katex|rehype-katex|mermaid)(?:\/|$)/.test(normalized)
+          || /(?:^|\/)src\/flow-diagram-(?:ui|router)\.jsx?$/.test(normalized)
+        )
+      ) {
         throw new Error(`Optional renderer leaked into client.js: ${file}`);
       }
     }
   }
 
   const directories = new Set();
-  for (const result of [hostResult, frameResult, mermaidChunkResult, mathChunkResult, clientResult]) {
+  for (const result of [hostResult, frameResult, mermaidChunkResult, flowChunkResult, mathChunkResult, clientResult]) {
     for (const file of Object.keys(result.metafile.inputs)) {
       const asPosix = file.replaceAll('\\', '/');
       const resolvedPath = path.isAbsolute(asPosix) ? asPosix : path.resolve(pkgRoot, asPosix).replaceAll('\\', '/');

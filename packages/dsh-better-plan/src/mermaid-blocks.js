@@ -1,6 +1,12 @@
-import { extractLanguageFromClassName, hasMermaidFence as hasBaseMermaidFence, isMermaidLanguage as isBaseMermaid } from '@local/dsh-better-shared/markdown';
+import {
+  extractLanguageFromClassName,
+  hasFlowDiagramFence,
+  hasMermaidFence as hasBaseMermaidFence,
+  isFlowDiagramLanguage,
+  isMermaidLanguage as isBaseMermaid,
+} from '@local/dsh-better-shared/markdown';
 
-export { extractLanguageFromClassName };
+export { extractLanguageFromClassName, hasFlowDiagramFence, isFlowDiagramLanguage };
 
 export function isMermaidLanguage(language) {
   if (typeof language !== 'string') return false;

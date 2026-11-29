@@ -31,6 +31,8 @@
     "mermaidClose": "Close",
     "mermaidZoomHint": "Scroll to zoom · Drag to pan · Esc to close",
     "mermaidError": "Could not render Mermaid diagram; showing source.",
+    "flowDiagram": "Flow diagram",
+    "flowDiagramError": "Could not parse flow diagram; showing source.",
     "annotations": "Plan comments",
     "annotationAdd": "Add comment",
     "annotationSubmit": "Continue planning with comments",
@@ -66,6 +68,7 @@
     "annotationListItem": "List item",
     "annotationHeading": "Heading",
     "annotationDiagram": "Mermaid diagram",
+    "annotationFlowDiagram": "Flow diagram",
     "annotationCell": "Cell",
     "annotationMath": "Formula"
   }

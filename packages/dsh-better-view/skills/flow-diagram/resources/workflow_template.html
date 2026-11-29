@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Workflow Topology Diagram</title>
+  <style>
+    :where(:root) {
+      color-scheme: light;
+      --background: #ffffff;
+      --card: #f8fafc;
+      --secondary: #eef2f6;
+      --card-border: #d0d7de;
+      --border: #94a3b8;
+      --foreground: #1f2328;
+      --muted-foreground: #57606a;
+      --primary: #2563eb;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    :where(:root.dark) {
+      color-scheme: dark;
+      --background: #0d1117;
+      --card: #161b22;
+      --secondary: #21262d;
+      --card-border: #30363d;
+      --border: #6e7681;
+      --foreground: #e6edf3;
+      --muted-foreground: #8b949e;
+      --primary: #58a6ff;
+      --success: #3fb950;
+      --warning: #d29922;
+      --error: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+      color: var(--foreground);
+      background: transparent;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+    body.is-standalone {
+      padding: 16px;
+      background: var(--background);
+    }
+    #root-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 6px 0;
+    }
+    body.is-standalone #root-wrap {
+      padding: 16px;
+      border-radius: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      gap: 12px;
+    }
+    #top-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--card-border);
+      font-size: 12px;
+    }
+    #view-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+    }
+    .wf-tab-btn {
+      appearance: none;
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--card-border);
+      background: var(--card);
+      color: var(--muted-foreground);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+    }
+    .wf-tab-btn:hover {
+      color: var(--foreground);
+      border-color: var(--border);
+    }
+    .wf-tab-btn.is-active {
+      border-color: var(--primary);
+      background: var(--secondary);
+      color: var(--foreground);
+      font-weight: 600;
+    }
+    .wf-top-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+    }
+    #metric-badge {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 5px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      color: var(--foreground);
+    }
+    #zoom-controls {
+      display: none;
+      align-items: center;
+      gap: 4px;
+    }
+    #zoom-controls.is-visible {
+      display: flex;
+    }
+    .wf-ctrl-btn {
+      appearance: none;
+      padding: 2px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--card-border);
+      background: var(--card);
+      color: var(--foreground);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .wf-ctrl-btn:hover { border-color: var(--border); }
+    #zoom-label {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--muted-foreground);
+      width: 44px;
+      text-align: center;
+    }
+    #viewport {
+      position: relative;
+      width: 100%;
+      overflow: hidden;
+    }
+    #viewport.is-draggable { cursor: grab; }
+    #viewport.is-dragging { cursor: grabbing; }
+    #stage {
+      position: relative;
+      width: 100%;
+      padding-right: 22px;
+      padding-bottom: 18px;
+      transform-origin: top left;
+    }
+    #col-headers {
+      display: grid;
+      column-gap: 20px;
+      padding-bottom: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted-foreground);
+    }
+    .wf-col-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #nodes-grid {
+      display: grid;
+      column-gap: 20px;
+      row-gap: 9px;
+      align-items: center;
+    }
+    .wf-node {
+      min-width: 0;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      transition: opacity 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .wf-node.is-secondary { background: var(--secondary); }
+    .wf-node.is-dashed { border-style: dashed; border-color: var(--border); }
+    .wf-node.is-span {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .wf-node.is-dimmed { opacity: 0.2; }
+    .wf-node.is-active {
+      border-color: var(--primary) !important;
+      box-shadow: 0 0 0 1px var(--primary);
+    }
+    .wf-node-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 2px 4px;
+      font-size: 12px;
+    }
+    .wf-node-title {
+      font-weight: 600;
+      color: var(--foreground);
+      line-height: 1.35;
+      overflow-wrap: break-word;
+    }
+    .wf-node-metric {
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .wf-node-lines {
+      margin-top: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 12px;
+      line-height: 1.38;
+      color: var(--muted-foreground);
+      overflow-wrap: break-word;
+    }
+    #edges-svg {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 10;
+      overflow: visible;
+    }
+    .wf-edge {
+      transition: opacity 0.18s ease, stroke-width 0.18s ease;
+    }
+    .wf-edge.is-dimmed { opacity: 0.2; }
+    @keyframes wfDashFlow {
+      to { stroke-dashoffset: -16; }
+    }
+    .wf-edge.is-anim {
+      stroke-dasharray: 5 3;
+      animation: wfDashFlow 0.85s linear infinite;
+    }
+    #bottom-bar {
+      padding-top: 6px;
+      border-top: 1px solid var(--card-border);
+      font-size: 12px;
+      color: var(--muted-foreground);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    #caption-text { line-height: 1.4; }
+    #tag-text {
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      color: var(--foreground);
+    }
+  </style>
+</head>
+<body id="page-body">
+  <div id="root-wrap">
+    <div id="top-bar">
+      <div id="view-tabs"></div>
+      <div class="wf-top-right">
+        <div id="metric-badge"></div>
+        <div id="zoom-controls">
+          <button id="zoom-out" type="button" class="wf-ctrl-btn">−</button>
+          <span id="zoom-label">100%</span>
+          <button id="zoom-in" type="button" class="wf-ctrl-btn">+</button>
+          <button id="zoom-reset" type="button" class="wf-ctrl-btn">重置</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="viewport">
+      <div id="stage">
+        <div id="col-headers"></div>
+        <div id="nodes-grid"></div>
+        <svg id="edges-svg"></svg>
+      </div>
+    </div>
+
+    <div id="bottom-bar">
+      <span id="caption-text"></span>
+      <span id="tag-text"></span>
+    </div>
+  </div>
+
+  <script>
+    // ============================================================================
+    // REPLACE ONLY THIS DECLARATIVE `GRAPH` OBJECT WHEN GENERATING A NEW DIAGRAM
+    // ============================================================================
+    const GRAPH = {
+      mode: "inline", // "inline" (<=4 cols, compact) | "standalone" (>=5 cols or pan/zoom canvas)
+      views: [
+        { id: "all", label: "全景视图", badge: "离线模板 · 3 阶段", tag: "S1 -> S2 -> S3", desc: "悬停节点查看说明，点击上方视图按钮高亮对应执行链路。" },
+        { id: "fast", label: "① 直通路径", badge: "1 轮直达", tag: "S1 -> S3", desc: "无遮挡跨列连接或热缓存直调。" },
+        { id: "hydrate", label: "② 绕障水合", badge: "自动走廊绕行", tag: "Store -> S2 -> S3", desc: "自动检测中间卡片碰撞并改走底部正交走廊与外侧轨。" }
+      ],
+      columns: [
+        {
+          id: "c1",
+          title: "Stage 1 · 入口",
+          nodes: [
+            { id: "n-entry", row: 1, rowSpan: 2, title: "请求入口网关", metric: "Gate", metricTone: "primary", lines: ["解析上下文与路由规则", "分流快慢路径"], paths: ["fast", "hydrate"], tip: "入口网关节点，自动按出边数量在右侧边框均匀分配端口。" },
+            { id: "n-store", row: 3, title: "本地配置缓存", dashed: true, lines: ["schema/*.json"], paths: ["hydrate"], tip: "底部缓存节点，跨列连线遇阻时自动下探走底部走廊。" }
+          ]
+        },
+        {
+          id: "c2",
+          title: "Stage 2 · 处理",
+          nodes: [
+            { id: "n-proc", row: 2, title: "按需水合处理", lines: ["读取本地缓存定义", "组装执行参数"], paths: ["hydrate"], tip: "位于第 2 行，第 1 行留空供上方直通路径水平穿过。" },
+            { id: "n-guard", row: 3, title: "策略审计节点", metric: "Guard", metricTone: "warning", lines: ["校验沙箱与权限"], paths: ["hydrate"], tip: "位于第 3 行，底部走廊会自动从该卡片下方安全绕行。" }
+          ]
+        },
+        {
+          id: "c3",
+          title: "Stage 3 · 落盘",
+          nodes: [
+            { id: "n-exec", row: 1, title: "主执行器", metric: "OK", metricTone: "success", lines: ["并发执行目标动作"], paths: ["fast", "hydrate"], tip: "前往底部归档节点时自动走右侧外轨，绝不穿过中间卡片。" },
+            { id: "n-mid", row: 2, title: "异步旁路任务", lines: ["独立子会话隔离"], paths: ["hydrate"], tip: "夹在主执行器与归档节点之间，验证同列隔行绕障。" },
+            { id: "n-sink", row: 3, title: "状态归档闭环", surface: "secondary", lines: ["写入缓存与检查点"], paths: ["fast", "hydrate"], tip: "汇聚上方直连与外侧轨回流。" }
+          ]
+        }
+      ],
+      edges: [
+        { from: "n-entry", to: "n-exec", tone: "success", paths: ["fast"] },
+        { from: "n-entry", to: "n-proc", tone: "primary", paths: ["hydrate"] },
+        { from: "n-entry", to: "n-guard", tone: "warning", paths: ["hydrate"] },
+        { from: "n-entry", to: "n-store", tone: "muted", dashed: true, paths: ["hydrate"] },
+        { from: "n-store", to: "n-proc", tone: "muted", dashed: true, paths: ["hydrate"] },
+        { from: "n-proc", to: "n-exec", tone: "primary", paths: ["hydrate"] },
+        { from: "n-guard", to: "n-mid", tone: "primary", paths: ["hydrate"] },
+        { from: "n-mid", to: "n-sink", tone: "success", paths: ["hydrate"] },
+        { from: "n-exec", to: "n-sink", tone: "success", paths: ["fast", "hydrate"] }
+      ]
+    };
+
+    // ============================================================================
+    // OFFLINE RUNTIME LAYOUT, PORT SLOTTING & OBSTACLE-AVOIDING ROUTER
+    // ============================================================================
+    (() => {
+      const TONE_VAR = {
+        primary: "var(--primary)",
+        success: "var(--success)",
+        warning: "var(--warning)",
+        error: "var(--error)",
+        muted: "var(--muted-foreground)",
+        foreground: "var(--foreground)"
+      };
+
+      const bodyEl = document.getElementById("page-body");
+      const tabsEl = document.getElementById("view-tabs");
+      const badgeEl = document.getElementById("metric-badge");
+      const viewportEl = document.getElementById("viewport");
+      const stageEl = document.getElementById("stage");
+      const headersEl = document.getElementById("col-headers");
+      const gridEl = document.getElementById("nodes-grid");
+      const svgEl = document.getElementById("edges-svg");
+      const captionEl = document.getElementById("caption-text");
+      const tagEl = document.getElementById("tag-text");
+      const zoomWrapEl = document.getElementById("zoom-controls");
+
+      const views = Array.isArray(GRAPH.views) && GRAPH.views.length > 0
+        ? GRAPH.views
+        : [{ id: "all", label: "全景视图", badge: GRAPH.defaultBadge || "", tag: GRAPH.defaultTag || "", desc: GRAPH.defaultCaption || "" }];
+      let activeView = views[0].id;
+      let scale = 1, panX = 0, panY = 0;
+
+      const numCols = GRAPH.columns.length;
+      if (GRAPH.mode === "standalone") {
+        bodyEl.classList.add("is-standalone");
+        viewportEl.classList.add("is-draggable");
+        stageEl.style.minWidth = `${Math.max(720, numCols * 185)}px`;
+        zoomWrapEl.classList.add("is-visible");
+      }
+
+      headersEl.style.gridTemplateColumns = `repeat(${numCols}, minmax(0, 1fr))`;
+      gridEl.style.gridTemplateColumns = `repeat(${numCols}, minmax(0, 1fr))`;
+
+      if (views.length > 1) {
+        views.forEach((v) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "wf-tab-btn";
+          btn.dataset.view = v.id;
+          btn.textContent = v.label;
+          btn.addEventListener("click", () => applyView(v.id));
+          tabsEl.appendChild(btn);
+        });
+      } else {
+        const span = document.createElement("span");
+        span.className = "wf-node-title";
+        span.textContent = views[0].label;
+        tabsEl.appendChild(span);
+      }
+
+      const nodeMeta = new Map();
+      GRAPH.columns.forEach((col, colIdx) => {
+        const h = document.createElement("div");
+        h.className = "wf-col-title";
+        h.textContent = col.title;
+        headersEl.appendChild(h);
+
+        (col.nodes || []).forEach((node, idx) => {
+          const rowStart = node.row || (idx + 1);
+          const rowSpan = node.rowSpan || 1;
+
+          const card = document.createElement("div");
+          card.id = `node-${node.id}`;
+          card.dataset.nodeId = node.id;
+          card.style.gridColumn = `${colIdx + 1}`;
+          card.style.gridRow = rowSpan > 1 ? `${rowStart} / span ${rowSpan}` : `${rowStart}`;
+          card.className = [
+            "wf-node",
+            node.surface === "secondary" ? "is-secondary" : "",
+            node.dashed ? "is-dashed" : "",
+            rowSpan > 1 ? "is-span" : ""
+          ].filter(Boolean).join(" ");
+
+          const headerRow = document.createElement("div");
+          headerRow.className = "wf-node-head";
+
+          const titleSpan = document.createElement("span");
+          titleSpan.className = "wf-node-title";
+          titleSpan.textContent = node.title;
+          headerRow.appendChild(titleSpan);
+
+          if (node.metric) {
+            const mSpan = document.createElement("span");
+            mSpan.className = "wf-node-metric";
+            mSpan.style.color = TONE_VAR[node.metricTone || "muted"] || TONE_VAR.muted;
+            mSpan.textContent = node.metric;
+            headerRow.appendChild(mSpan);
+          }
+          card.appendChild(headerRow);
+
+          if (Array.isArray(node.lines) && node.lines.length > 0) {
+            const bodyDiv = document.createElement("div");
+            bodyDiv.className = "wf-node-lines";
+            node.lines.forEach((line) => {
+              const p = document.createElement("div");
+              p.textContent = line;
+              bodyDiv.appendChild(p);
+            });
+            card.appendChild(bodyDiv);
+          }
+
+          card.addEventListener("mouseenter", () => {
+            if (node.tip) captionEl.textContent = node.tip;
+          });
+          card.addEventListener("mouseleave", () => {
+            const cur = views.find(v => v.id === activeView) || views[0];
+            captionEl.textContent = cur.desc || "";
+          });
+
+          gridEl.appendChild(card);
+          nodeMeta.set(node.id, { ...node, col: colIdx, rowStart, rowSpan, el: card });
+        });
+      });
+
+      function cubicPoint(p0, p1, p2, p3, t) {
+        const mt = 1 - t;
+        return {
+          x: mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x,
+          y: mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y
+        };
+      }
+
+      function hitsAnyObstacle(pts, rects, skipA, skipB, pad = 5) {
+        for (const [id, r] of rects.entries()) {
+          if (id === skipA || id === skipB) continue;
+          for (const p of pts) {
+            if (p.x >= r.left - pad && p.x <= r.right + pad && p.y >= r.top - pad && p.y <= r.bottom + pad) {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+
+      function roundedOrthogonalPath(rawPts, radius = 6) {
+        const pts = [rawPts[0]];
+        for (let i = 1; i < rawPts.length; i++) {
+          if (Math.hypot(rawPts[i].x - pts[pts.length - 1].x, rawPts[i].y - pts[pts.length - 1].y) >= 1) {
+            pts.push(rawPts[i]);
+          }
+        }
+        if (pts.length < 2) return "";
+        if (pts.length === 2) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)} ${pts[1].y.toFixed(1)}`;
+
+        let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+        for (let i = 1; i < pts.length - 1; i++) {
+          const prev = pts[i - 1], curr = pts[i], next = pts[i + 1];
+          const v1x = curr.x - prev.x, v1y = curr.y - prev.y;
+          const v2x = next.x - curr.x, v2y = next.y - curr.y;
+          const len1 = Math.hypot(v1x, v1y), len2 = Math.hypot(v2x, v2y);
+          const cross = Math.abs((v1x / len1) * (v2y / len2) - (v1y / len1) * (v2x / len2));
+          if (cross < 0.02 || len1 < 2 || len2 < 2) {
+            d += ` L ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+            continue;
+          }
+          const cr = Math.min(radius, len1 * 0.42, len2 * 0.42);
+          const ex = curr.x - (v1x / len1) * cr, ey = curr.y - (v1y / len1) * cr;
+          const fx = curr.x + (v2x / len2) * cr, fy = curr.y + (v2y / len2) * cr;
+          d += ` L ${ex.toFixed(1)} ${ey.toFixed(1)} Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${fx.toFixed(1)} ${fy.toFixed(1)}`;
+        }
+        const last = pts[pts.length - 1];
+        d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+        return d;
+      }
+
+      function layoutAndRoute() {
+        const stageRect = stageEl.getBoundingClientRect();
+        if (stageRect.width < 10) return;
+
+        const invScale = 1 / (scale || 1);
+        const rects = new Map();
+        const colMinLeft = Array(numCols).fill(Infinity);
+        const colMaxRight = Array(numCols).fill(-Infinity);
+        let globalMinTop = Infinity;
+        let globalMaxBottom = -Infinity;
+
+        nodeMeta.forEach((meta, id) => {
+          const r = meta.el.getBoundingClientRect();
+          const box = {
+            left: (r.left - stageRect.left) * invScale,
+            right: (r.right - stageRect.left) * invScale,
+            top: (r.top - stageRect.top) * invScale,
+            bottom: (r.bottom - stageRect.top) * invScale,
+            col: meta.col
+          };
+          box.w = box.right - box.left;
+          box.h = box.bottom - box.top;
+          box.cx = box.left + box.w / 2;
+          box.cy = box.top + box.h / 2;
+          rects.set(id, box);
+
+          colMinLeft[meta.col] = Math.min(colMinLeft[meta.col], box.left);
+          colMaxRight[meta.col] = Math.max(colMaxRight[meta.col], box.right);
+          globalMinTop = Math.min(globalMinTop, box.top);
+          globalMaxBottom = Math.max(globalMaxBottom, box.bottom);
+        });
+
+        const plans = [];
+        (GRAPH.edges || []).forEach((edge, idx) => {
+          const src = rects.get(edge.from);
+          const dst = rects.get(edge.to);
+          if (!src || !dst) return;
+
+          let mode = edge.route && edge.route !== "auto" ? edge.route : null;
+          if (!mode) {
+            if (src.col === dst.col) {
+              const minY = Math.min(src.bottom, dst.bottom);
+              const maxY = Math.max(src.top, dst.top);
+              let blocked = false;
+              rects.forEach((other, oid) => {
+                if (oid !== edge.from && oid !== edge.to && other.col === src.col) {
+                  if (other.bottom > minY + 2 && other.top < maxY - 2) blocked = true;
+                }
+              });
+              mode = blocked ? "rail-right" : "vertical";
+            } else if (dst.col > src.col) {
+              const estSrcY = Math.max(src.top + src.h * 0.2, Math.min(src.bottom - src.h * 0.2, dst.cy));
+              const estDstY = Math.max(dst.top + dst.h * 0.2, Math.min(dst.bottom - dst.h * 0.2, src.cy));
+              const p0 = { x: src.right + 1, y: estSrcY };
+              const p3 = { x: dst.left - 1, y: estDstY };
+              const dx = Math.max(24, (p3.x - p0.x) * 0.45);
+              const samples = [];
+              for (let t = 0.08; t <= 0.92; t += 0.07) {
+                samples.push(cubicPoint(p0, { x: p0.x + dx, y: p0.y }, { x: p3.x - dx, y: p3.y }, p3, t));
+              }
+              mode = hitsAnyObstacle(samples, rects, edge.from, edge.to, 5) ? "corridor-bottom" : "bezier";
+            } else {
+              mode = "corridor-bottom";
+            }
+          }
+
+          let srcSide = "right", dstSide = "left";
+          if (mode === "vertical") {
+            srcSide = dst.cy >= src.cy ? "bottom" : "top";
+            dstSide = dst.cy >= src.cy ? "top" : "bottom";
+          } else if (mode === "rail-right") {
+            srcSide = "right";
+            dstSide = "right";
+          } else if (mode === "corridor-bottom") {
+            let hasBelowInCol = false;
+            rects.forEach((other, oid) => {
+              if (oid !== edge.from && other.col === src.col && other.top > src.bottom - 2) hasBelowInCol = true;
+            });
+            srcSide = hasBelowInCol ? "right" : "bottom";
+            dstSide = dst.col === 0 ? "bottom" : "left";
+          } else if (mode === "corridor-top") {
+            srcSide = "top";
+            dstSide = "left";
+          }
+
+          plans.push({ idx, edge, src, dst, mode, srcSide, dstSide });
+        });
+
+        const portBuckets = new Map();
+        const addPort = (nodeId, side, plan, isSource, sortKey) => {
+          const key = `${nodeId}:${side}`;
+          if (!portBuckets.has(key)) portBuckets.set(key, []);
+          portBuckets.get(key).push({ plan, isSource, sortKey });
+        };
+
+        plans.forEach((p) => {
+          const srcSort = p.mode === "corridor-bottom" ? 1e5 + p.dst.cy : p.dst.cy;
+          const dstSort = p.mode === "corridor-bottom" ? 1e5 + p.src.cx : p.src.cy;
+          addPort(p.edge.from, p.srcSide, p, true, srcSort);
+          addPort(p.edge.to, p.dstSide, p, false, dstSort);
+        });
+
+        portBuckets.forEach((items, key) => {
+          items.sort((a, b) => a.sortKey - b.sortKey);
+          const sep = key.lastIndexOf(":");
+          const nodeId = key.slice(0, sep);
+          const side = key.slice(sep + 1);
+          const box = rects.get(nodeId);
+          const n = items.length;
+          const span = n >= 3 ? 0.64 : 0.52;
+          items.forEach((item, i) => {
+            const ratio = n === 1 ? 0.5 : (0.5 - span / 2) + (span * i) / (n - 1);
+            let pt;
+            if (side === "right") pt = { x: box.right + 1, y: box.top + box.h * ratio };
+            else if (side === "left") pt = { x: box.left - 1, y: box.top + box.h * ratio };
+            else if (side === "bottom") pt = { x: box.left + box.w * ratio, y: box.bottom + 1 };
+            else pt = { x: box.left + box.w * ratio, y: box.top - 1 };
+
+            if (item.isSource) item.plan.pStart = pt;
+            else item.plan.pEnd = pt;
+          });
+        });
+
+        const railCountByCol = new Map();
+        let bottomLaneCount = 0;
+        let topLaneCount = 0;
+        let maxX = stageEl.offsetWidth;
+        let maxY = stageEl.offsetHeight;
+        let pathsHtml = "";
+
+        plans.forEach((p) => {
+          const { edge, src, dst, pStart, pEnd } = p;
+          let { mode } = p;
+          const tone = edge.tone || "primary";
+          const stroke = TONE_VAR[tone] || TONE_VAR.primary;
+
+          if (mode === "bezier") {
+            const dx = Math.max(20, Math.abs(pEnd.x - pStart.x) * 0.45);
+            const samples = [];
+            for (let t = 0.08; t <= 0.92; t += 0.07) {
+              samples.push(cubicPoint(pStart, { x: pStart.x + dx, y: pStart.y }, { x: pEnd.x - dx, y: pEnd.y }, pEnd, t));
+            }
+            if (hitsAnyObstacle(samples, rects, edge.from, edge.to, 3)) {
+              mode = "corridor-bottom";
+            }
+          }
+
+          let d = "";
+          if (mode === "vertical") {
+            d = roundedOrthogonalPath([
+              pStart,
+              { x: pStart.x, y: (pStart.y + pEnd.y) / 2 },
+              { x: pEnd.x, y: (pStart.y + pEnd.y) / 2 },
+              pEnd
+            ], 5);
+          } else if (mode === "rail-right") {
+            const idxInCol = railCountByCol.get(src.col) || 0;
+            railCountByCol.set(src.col, idxInCol + 1);
+            const xRail = colMaxRight[src.col] + 11 + idxInCol * 6;
+            maxX = Math.max(maxX, Math.ceil(xRail + 8));
+            d = roundedOrthogonalPath([
+              pStart,
+              { x: xRail, y: pStart.y },
+              { x: xRail, y: pEnd.y },
+              pEnd
+            ], 6);
+          } else if (mode === "corridor-bottom") {
+            const yLane = globalMaxBottom + 8 + bottomLaneCount * 6;
+            bottomLaneCount++;
+            maxY = Math.max(maxY, Math.ceil(yLane + 8));
+            const pts = [pStart];
+            if (p.srcSide === "right") {
+              const xSrcGap = src.col + 1 < numCols
+                ? (colMaxRight[src.col] + colMinLeft[src.col + 1]) / 2
+                : colMaxRight[src.col] + 10;
+              maxX = Math.max(maxX, Math.ceil(xSrcGap + 8));
+              pts.push({ x: xSrcGap, y: pStart.y }, { x: xSrcGap, y: yLane });
+            } else {
+              pts.push({ x: pStart.x, y: yLane });
+            }
+
+            if (p.dstSide === "bottom") {
+              pts.push({ x: pEnd.x, y: yLane }, pEnd);
+            } else {
+              const gapW = dst.col > 0 ? colMinLeft[dst.col] - colMaxRight[dst.col - 1] : 0;
+              const xDstGap = dst.col > 0
+                ? (gapW >= 14 ? colMinLeft[dst.col] - 7 : (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2)
+                : Math.max(2, colMinLeft[0] - 10);
+              pts.push({ x: xDstGap, y: yLane }, { x: xDstGap, y: pEnd.y }, pEnd);
+            }
+            d = roundedOrthogonalPath(pts, 6);
+          } else if (mode === "corridor-top") {
+            const yLane = Math.max(2, globalMinTop - 10 - topLaneCount * 6);
+            topLaneCount++;
+            const xDstGap = dst.col > 0 ? (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2 : 4;
+            d = roundedOrthogonalPath([
+              pStart,
+              { x: pStart.x, y: yLane },
+              { x: xDstGap, y: yLane },
+              { x: xDstGap, y: pEnd.y },
+              pEnd
+            ], 6);
+          } else {
+            const dx = Math.max(18, Math.abs(pEnd.x - pStart.x) * 0.44);
+            d = `M ${pStart.x.toFixed(1)} ${pStart.y.toFixed(1)} C ${(pStart.x + dx).toFixed(1)} ${pStart.y.toFixed(1)}, ${(pEnd.x - dx).toFixed(1)} ${pEnd.y.toFixed(1)}, ${pEnd.x.toFixed(1)} ${pEnd.y.toFixed(1)}`;
+          }
+
+          const pathList = Array.isArray(edge.paths) ? edge.paths.join(",") : "";
+          const dashAttr = edge.dashed ? 'stroke-dasharray="4 3"' : "";
+          pathsHtml += `<path class="wf-edge" data-from="${edge.from}" data-to="${edge.to}" data-mode="${mode}" data-paths="${pathList}" d="${d}" fill="none" stroke="${stroke}" stroke-width="1.65" ${dashAttr} marker-end="url(#arrow-${tone})" />`;
+        });
+
+        svgEl.setAttribute("width", maxX);
+        svgEl.setAttribute("height", maxY);
+        svgEl.setAttribute("viewBox", `0 0 ${maxX} ${maxY}`);
+
+        let defsHtml = "<defs>";
+        Object.entries(TONE_VAR).forEach(([tone, cssVar]) => {
+          defsHtml += `
+            <marker id="arrow-${tone}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+              <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="${cssVar}" />
+            </marker>`;
+        });
+        defsHtml += "</defs>";
+
+        svgEl.innerHTML = defsHtml + pathsHtml;
+        syncHighlightState();
+      }
+
+      function syncHighlightState() {
+        const isAll = activeView === "all";
+        document.querySelectorAll("#view-tabs button").forEach((btn) => {
+          btn.classList.toggle("is-active", btn.dataset.view === activeView);
+        });
+
+        nodeMeta.forEach((meta) => {
+          const hit = isAll || !Array.isArray(meta.paths) || meta.paths.length === 0 || meta.paths.includes(activeView);
+          meta.el.classList.toggle("is-dimmed", !hit);
+          meta.el.classList.toggle("is-active", !isAll && hit);
+        });
+
+        svgEl.querySelectorAll(".wf-edge").forEach((pathEl) => {
+          const raw = pathEl.dataset.paths ? pathEl.dataset.paths.split(",") : [];
+          const hit = isAll || raw.length === 0 || raw.includes(activeView);
+          pathEl.classList.toggle("is-dimmed", !hit);
+          pathEl.classList.toggle("is-anim", !isAll && hit);
+        });
+
+        const cur = views.find(v => v.id === activeView) || views[0];
+        badgeEl.textContent = cur.badge || "";
+        badgeEl.style.display = cur.badge ? "block" : "none";
+        captionEl.textContent = cur.desc || "";
+        tagEl.textContent = cur.tag || "";
+      }
+
+      function applyView(viewId) {
+        activeView = viewId;
+        syncHighlightState();
+      }
+
+      if (GRAPH.mode === "standalone") {
+        const zoomLabel = document.getElementById("zoom-label");
+        const applyTransform = () => {
+          stageEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+          zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+        };
+        document.getElementById("zoom-in").addEventListener("click", () => { scale = Math.min(2.2, +(scale + 0.15).toFixed(2)); applyTransform(); });
+        document.getElementById("zoom-out").addEventListener("click", () => { scale = Math.max(0.5, +(scale - 0.15).toFixed(2)); applyTransform(); });
+        document.getElementById("zoom-reset").addEventListener("click", () => { scale = 1; panX = 0; panY = 0; applyTransform(); });
+
+        let dragging = false, sx = 0, sy = 0;
+        viewportEl.addEventListener("mousedown", (e) => {
+          if (e.target.closest("button")) return;
+          dragging = true;
+          sx = e.clientX - panX;
+          sy = e.clientY - panY;
+          viewportEl.classList.add("is-dragging");
+        });
+        window.addEventListener("mousemove", (e) => {
+          if (!dragging) return;
+          panX = e.clientX - sx;
+          panY = e.clientY - sy;
+          applyTransform();
+        });
+        window.addEventListener("mouseup", () => {
+          dragging = false;
+          viewportEl.classList.remove("is-dragging");
+        });
+      }
+
+      applyView(activeView);
+      requestAnimationFrame(layoutAndRoute);
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => requestAnimationFrame(layoutAndRoute)).catch(() => {});
+      }
+      if (typeof ResizeObserver === "function") {
+        new ResizeObserver(() => requestAnimationFrame(layoutAndRoute)).observe(stageEl);
+      }
+      window.addEventListener("themechange", () => requestAnimationFrame(layoutAndRoute));
+    })();
+  </script>
+</body>
+</html>

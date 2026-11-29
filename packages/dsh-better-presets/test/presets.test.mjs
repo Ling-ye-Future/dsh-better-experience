@@ -10,7 +10,7 @@ const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 test('dsh-better-presets cordis.patch.yml parses cleanly and defines collaboration-prompt preset', async () => {
   const pkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@local/dsh-better-presets');
-  assert.equal(pkg.version, '1.0.1');
+  assert.equal(pkg.version, '1.0.2');
 
   const raw = await readFile(path.join(pkgRoot, 'cordis.patch.yml'), 'utf8');
   const doc = YAML.parseDocument(raw);
@@ -26,4 +26,14 @@ test('dsh-better-presets cordis.patch.yml parses cleanly and defines collaborati
   assert.equal(typeof personaPrefix, 'string');
   assert.match(personaPrefix, /未挂载 `dispatch_ledger`/);
   assert.match(personaPrefix, /不得因未挂载账本工具而拒绝委派/);
+
+  const skillPlugin = plugins.find(p => p?.get?.('id') === 'skill-filesystem');
+  assert.ok(skillPlugin, 'Expected skill-filesystem plugin entry');
+  const skillDirsNode = skillPlugin.getIn(['config', 'customSkillDirs'], true);
+  assert.equal(
+    skillDirsNode?.tag === '!!js' || skillDirsNode?.tag === 'tag:yaml.org,2002:js',
+    true,
+    'customSkillDirs should be a dynamic !!js expression',
+  );
+  assert.match(skillDirsNode.value, /@local\/dsh-better-view\/package\.json/);
 });

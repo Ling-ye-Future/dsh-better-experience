@@ -2,13 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { disposeMermaidFrame, renderMermaidDiagram } from './mermaid-frame.js';
 import { sanitizeSvg } from './mermaid-sanitize.js';
+import {
+  useCopyFeedback,
+  useHostDarkTheme,
+  useModalFocusRestore,
+  useModalInteractions,
+} from './stage-modal.js';
 import mermaidCss from './mermaid.css';
 
 export { disposeMermaidFrame, mermaidCss };
-
-function isDarkTheme() {
-  return typeof document !== 'undefined' && document.body?.hasAttribute('data-ds-dark-theme') === true;
-}
 
 function summarizeError(error) {
   const text = error instanceof Error ? error.message : String(error);
@@ -75,120 +77,6 @@ function computeViewportFitScale(viewport, node) {
   return Math.min(8, Math.max(0.2, scale));
 }
 
-function trapModalTabFocus(event, modal) {
-  const buttons = modal ? [...modal.querySelectorAll('button:not(:disabled)')] : [];
-  if (buttons.length === 0) return;
-  const first = buttons[0];
-  const last = buttons[buttons.length - 1];
-  const active = document.activeElement;
-  const outside = !modal.contains(active);
-  if (event.shiftKey && (active === first || outside)) {
-    event.preventDefault();
-    last.focus({ preventScroll: true });
-  } else if (!event.shiftKey && (active === last || outside)) {
-    event.preventDefault();
-    first.focus({ preventScroll: true });
-  }
-}
-
-function handleZoomModalKeyDown(event, { modalRef, onClose, zoom, reset }) {
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    event.stopPropagation();
-    onClose();
-    return;
-  }
-  if (event.key === 'Tab') {
-    trapModalTabFocus(event, modalRef.current);
-    return;
-  }
-  if (event.ctrlKey || event.metaKey || event.altKey) return;
-  if (event.key === '+' || event.key === '=') zoom(1.2);
-  else if (event.key === '-') zoom(1 / 1.2);
-  else if (event.key === '0') reset();
-}
-
-function bindStageDragEvents(viewport, handlers) {
-  const usePointer = typeof window !== 'undefined' && 'PointerEvent' in window;
-  if (usePointer) {
-    viewport.addEventListener('pointerdown', handlers.onPointerDown);
-    window.addEventListener('pointermove', handlers.onPointerMove);
-    window.addEventListener('pointerup', handlers.onPointerUp);
-    window.addEventListener('pointercancel', handlers.onPointerUp);
-    return () => {
-      viewport.removeEventListener('pointerdown', handlers.onPointerDown);
-      window.removeEventListener('pointermove', handlers.onPointerMove);
-      window.removeEventListener('pointerup', handlers.onPointerUp);
-      window.removeEventListener('pointercancel', handlers.onPointerUp);
-    };
-  }
-  viewport.addEventListener('mousedown', handlers.onMouseDown);
-  window.addEventListener('mousemove', handlers.onMouseMove);
-  window.addEventListener('mouseup', handlers.endDrag);
-  return () => {
-    viewport.removeEventListener('mousedown', handlers.onMouseDown);
-    window.removeEventListener('mousemove', handlers.onMouseMove);
-    window.removeEventListener('mouseup', handlers.endDrag);
-  };
-}
-
-function createStageDragHandlers(viewport, dragRef, zoomRef, applyTransform) {
-  const startDrag = (clientX, clientY, pointerId = null) => {
-    dragRef.current = {
-      active: true, pointerId, moved: false,
-      originX: clientX, originY: clientY,
-      startX: clientX - zoomRef.current.tx, startY: clientY - zoomRef.current.ty,
-    };
-  };
-  const moveDrag = (clientX, clientY) => {
-    if (!dragRef.current.active) return;
-    if (Math.abs(clientX - dragRef.current.originX) > 3 || Math.abs(clientY - dragRef.current.originY) > 3) {
-      dragRef.current.moved = true;
-    }
-    zoomRef.current.tx = clientX - dragRef.current.startX;
-    zoomRef.current.ty = clientY - dragRef.current.startY;
-    applyTransform();
-  };
-  const endDrag = () => {
-    dragRef.current.active = false;
-    dragRef.current.pointerId = null;
-  };
-  const isTrackedPointer = pointerId => dragRef.current.pointerId === null || pointerId === dragRef.current.pointerId;
-  return {
-    endDrag,
-    onPointerDown(event) {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      event.preventDefault();
-      viewport.setPointerCapture?.(event.pointerId);
-      startDrag(event.clientX, event.clientY, event.pointerId);
-    },
-    onPointerMove(event) {
-      if (dragRef.current.active && isTrackedPointer(event.pointerId)) moveDrag(event.clientX, event.clientY);
-    },
-    onPointerUp(event) {
-      if (isTrackedPointer(event.pointerId)) endDrag();
-    },
-    onMouseDown(event) {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      startDrag(event.clientX, event.clientY);
-    },
-    onMouseMove(event) { moveDrag(event.clientX, event.clientY); },
-  };
-}
-
-function useModalFocusRestore(closeButtonRef) {
-  useEffect(() => {
-    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeButtonRef.current?.focus({ preventScroll: true });
-    return () => {
-      if (prevFocused && typeof prevFocused.focus === 'function') {
-        prevFocused.focus({ preventScroll: true });
-      }
-    };
-  }, [closeButtonRef]);
-}
-
 function useModalSvgStage(viewportRef, svgRef, svgMarkup, applyFit) {
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -210,28 +98,6 @@ function useModalSvgStage(viewportRef, svgRef, svgMarkup, applyFit) {
       svgRef.current = null;
     };
   }, [viewportRef, svgRef, svgMarkup, applyFit]);
-}
-
-function useModalInteractions({ viewportRef, modalRef, dragRef, zoomRef, zoom, reset, onClose, applyTransform }) {
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const onWheel = event => {
-      event.preventDefault();
-      const rect = viewport.getBoundingClientRect();
-      zoom(event.deltaY < 0 ? 1.1 : 1 / 1.1, event.clientX - rect.left, event.clientY - rect.top);
-    };
-    const onKey = event => handleZoomModalKeyDown(event, { modalRef, onClose, zoom, reset });
-    const dragHandlers = createStageDragHandlers(viewport, dragRef, zoomRef, applyTransform);
-    viewport.addEventListener('wheel', onWheel, { passive: false });
-    const releaseDrag = bindStageDragEvents(viewport, dragHandlers);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      viewport.removeEventListener('wheel', onWheel);
-      releaseDrag();
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [viewportRef, modalRef, dragRef, zoomRef, zoom, reset, onClose, applyTransform]);
 }
 
 function MermaidZoomModal({ svgMarkup, labels, onClose }) {
@@ -305,37 +171,6 @@ function MermaidZoomModal({ svgMarkup, labels, onClose }) {
     </div>,
     document.body,
   );
-}
-
-function useDarkTheme() {
-  const [dark, setDark] = useState(isDarkTheme);
-  useEffect(() => {
-    if (typeof MutationObserver === 'undefined' || !document.body) return;
-    const observer = new MutationObserver(() => setDark(isDarkTheme()));
-    observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
-    return () => observer.disconnect();
-  }, []);
-  return dark;
-}
-
-function useCopyFeedback(code) {
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef(0);
-
-  useEffect(() => () => {
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-  }, []);
-
-  const onCopy = () => {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(code).then(() => {
-      setCopied(true);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1200);
-    }).catch(() => {});
-  };
-
-  return [copied, onCopy];
 }
 
 function startSanitizedMermaidRender(code, dark, signal, fallbackError, callbacks) {
@@ -465,7 +300,7 @@ function MermaidInteractiveCanvas({ canvasRef, hidden, label, onOpenZoom }) {
 }
 
 export function MermaidBlock({ code, labels, anchorProps }) {
-  const dark = useDarkTheme();
+  const dark = useHostDarkTheme();
   const [mode, setMode] = useState('diagram');
   const { svg, error } = useMermaidRender(code, dark, labels.mermaidError);
   const [copied, onCopy] = useCopyFeedback(code);

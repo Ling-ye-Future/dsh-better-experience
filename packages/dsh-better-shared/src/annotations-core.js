@@ -2,7 +2,7 @@ import { ANNOTATABLE_KINDS, HOVERABLE_KINDS, NON_SELECTABLE_KINDS } from './mark
 
 export const BLOCK_MARKER = '[data-dbp-plan-lines]';
 export const TARGET_SELECTOR = '[data-dbp-annotation-kind]';
-export const EXCLUDED_SELECTION_SELECTOR = 'iframe,svg,.katex,.katex-display,.katex-error,.math-inline,.math-display,.language-math,.dbp-code-header,.dbp-callout-label,.dbp-visually-hidden,.dbp-file-error:not(:empty),.dbv-carousel-nav';
+export const EXCLUDED_SELECTION_SELECTOR = 'iframe,svg,.katex,.katex-display,.katex-error,.math-inline,.math-display,.language-math,.dbp-code-header,.dbp-callout-label,.dbp-visually-hidden,.dbp-file-error:not(:empty),.dbv-carousel-nav,.dbf-toolbar,.dbf-view-tabs,.dbf-node-file';
 
 const elementOf = node => (node?.nodeType === 1 ? node : node?.parentElement);
 const validLines = (start, end) => Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end >= start;
@@ -67,6 +67,8 @@ export function findLocatedAnnotationBlock(article, { lineStart, lineEnd, target
 
 export function resolveHoverAnnotationBlock(target, article) {
   if (!target || typeof target.closest !== 'function' || !article) return null;
+  const flowDiagram = target.closest('[data-dbp-annotation-kind="flow-diagram"]');
+  if (flowDiagram && article.contains(flowDiagram)) return flowDiagram;
   const carousel = target.closest('[data-dbp-annotation-kind="carousel"]');
   if (carousel && article.contains(carousel)) return carousel;
   const table = target.closest('[data-dbp-annotation-kind="table"]');

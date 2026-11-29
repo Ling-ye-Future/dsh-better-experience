@@ -1,7 +1,9 @@
-import { readdir, realpath } from 'node:fs/promises';
+import { readFile, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import {
+  buildLlmUserMessage,
   checkAdmission,
   readJsonBody,
   readService,
@@ -11,6 +13,9 @@ import {
 } from '@local/dsh-better-shared/host';
 
 const COMPANION_DIRS = ['scripts', 'references', 'examples', 'resources', 'assets', 'docs'];
+const SKILL_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'flow-diagram');
+const FRONTMATTER_STRIP_RE = /^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+const HTML_INTENT_RE = /\bhtml?\b|独立页|独立文件|网页|画布文件/i;
 
 export const Config = z.object({
   enableAgentDocCards: z.boolean().default(true).volatile()
@@ -21,7 +26,50 @@ export const Config = z.object({
     .description('Enable selection quote-to-chat and block review annotations in document previews.'),
   defaultShowToc: z.boolean().default(false).volatile()
     .description('Expand the floating table-of-contents outline by default when a document has headings.'),
+  enableFlowDiagramCommand: z.boolean().default(true).volatile()
+    .description('Register the /flow-diagram slash command for generating interactive obstacle-avoiding workflow diagrams.'),
 });
+
+let cachedSkillAssetsPromise = null;
+
+function loadBundledFlowSkillAssets() {
+  if (!cachedSkillAssetsPromise) {
+    cachedSkillAssetsPromise = Promise.all([
+      readFile(path.join(SKILL_ROOT_DIR, 'SKILL.md'), 'utf8'),
+      readFile(path.join(SKILL_ROOT_DIR, 'resources', 'workflow_template.html'), 'utf8'),
+    ]).then(([rawSkill, rawTemplate]) => ({
+      skillBody: rawSkill.replace(FRONTMATTER_STRIP_RE, '').trim(),
+      htmlTemplate: rawTemplate.trim(),
+    })).catch((err) => {
+      cachedSkillAssetsPromise = null;
+      throw err;
+    });
+  }
+  return cachedSkillAssetsPromise;
+}
+
+export async function buildFlowDiagramPrompt(userRequest) {
+  const cleanReq = String(userRequest ?? '').trim();
+  const { skillBody, htmlTemplate } = await loadBundledFlowSkillAssets();
+  const includeHtmlTemplate = HTML_INTENT_RE.test(cleanReq);
+  const parts = [
+    'Follow the DSH Interactive Flow & Topology Diagram specification below to fulfill the user request:',
+    '',
+    skillBody,
+  ];
+  if (includeHtmlTemplate) {
+    parts.push(
+      '',
+      '<reference_template name="workflow_template.html">',
+      htmlTemplate,
+      '</reference_template>',
+    );
+  }
+  if (cleanReq) {
+    parts.push('', '## User Request', cleanReq);
+  }
+  return parts.join('\n');
+}
 
 function isInsideRoot(rootReal, targetReal) {
   const rel = path.relative(rootReal, targetReal);
@@ -75,9 +123,46 @@ export function apply(ctx, rawConfig) {
     enableCarousel: readVolatile(rawConfig?.enableCarousel, true) !== false,
     enableAnnotations: readVolatile(rawConfig?.enableAnnotations, true) !== false,
     defaultShowToc: readVolatile(rawConfig?.defaultShowToc, false) === true,
+    enableFlowDiagramCommand: readVolatile(rawConfig?.enableFlowDiagramCommand, true) !== false,
   });
 
   if (typeof ctx?.inject !== 'function') return;
+
+  ctx.inject(['commands'], (cmdScope) => {
+    if (typeof cmdScope?.commands?.register !== 'function') return;
+    const unregister = cmdScope.commands.register({
+      name: 'flow-diagram',
+      description: 'Generate an interactive obstacle-avoiding workflow or architecture flow diagram',
+      input: {
+        hint: '<workflow or architecture description>',
+        attachments: true,
+      },
+      handler: async ({ agent, rawInput, attachments = [] }) => {
+        if (!readHostConfig().enableFlowDiagramCommand) {
+          return { kind: 'error', text: '/flow-diagram command is disabled in Better View settings.' };
+        }
+        const promptText = String(rawInput ?? '').trim();
+        if (!promptText && attachments.length === 0) {
+          return {
+            kind: 'error',
+            text: 'Usage: /flow-diagram <describe the workflow, stages, or architecture to visualize>',
+          };
+        }
+        if (typeof agent?.steer !== 'function') {
+          return { kind: 'error', text: 'Active agent session does not support command steering.' };
+        }
+        const steeredText = await buildFlowDiagramPrompt(promptText);
+        agent.steer(await buildLlmUserMessage(steeredText, attachments));
+        return {
+          kind: 'success',
+          text: 'Flow-diagram generation guide injected for the current request.',
+        };
+      },
+    });
+    if (typeof cmdScope.effect === 'function' && typeof unregister === 'function') {
+      cmdScope.effect(() => unregister, 'dsh-better-view: /flow-diagram command');
+    }
+  });
 
   ctx.inject(['webServer', 'connection'], (webScope) => {
     const dispose = webScope.webServer.register({

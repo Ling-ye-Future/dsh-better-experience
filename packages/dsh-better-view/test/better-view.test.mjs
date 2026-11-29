@@ -772,6 +772,7 @@ test('host doc-meta endpoint wires all 4 volatile Config flags and BetterDocView
   assert.equal(defaults.enableCarousel.get(), true);
   assert.equal(defaults.enableAnnotations.get(), true);
   assert.equal(defaults.defaultShowToc.get(), false);
+  assert.equal(defaults.enableFlowDiagramCommand.get(), true);
 
   let registeredRoute;
   const liveFlags = {
@@ -779,9 +780,11 @@ test('host doc-meta endpoint wires all 4 volatile Config flags and BetterDocView
     enableCarousel: false,
     enableAnnotations: false,
     defaultShowToc: true,
+    enableFlowDiagramCommand: true,
   };
   applyHost({
     inject(deps, cb) {
+      if (deps.includes('commands')) return;
       assert.deepEqual(deps, ['webServer', 'connection']);
       cb({
         connection: { admit: () => ({ peer: {} }) },
@@ -1099,4 +1102,206 @@ test('CSS scope isolation prevents plan.css and better-view.css from colliding a
   assert.match(planCss, /\.dbp-preview\s+\.dbp-document\b/);
   assert.doesNotMatch(planCss, /(?:^|\})\s*\.dbp-document\s*\{/);
   assert.doesNotMatch(planCss, /(?:^|\})\s*\.dbp-annotation-at-selection\s*\{/);
+});
+
+test('flow-diagram router computes obstacle-avoiding bezier, rail-right, and non-overlapping corridor-bottom routes', async () => {
+  const { computeFlowLayoutRoutes, parseFlowDiagramSpec } = await import('@local/dsh-better-shared/flow-diagram-router');
+
+  assert.equal(parseFlowDiagramSpec('').ok, false);
+  assert.equal(parseFlowDiagramSpec('{bad json').ok, false);
+  assert.equal(parseFlowDiagramSpec(JSON.stringify({
+    columns: [{ id: 'c1', title: 'C1', nodes: [{ id: 'dup', title: 'A' }, { id: 'dup', title: 'B' }] }],
+  })).ok, false);
+
+  const spec = parseFlowDiagramSpec(JSON.stringify({
+    title: 'Pipeline',
+    views: [
+      { id: 'all', label: 'All', badge: '3 cols' },
+      { id: 'fast', label: 'Fast' },
+    ],
+    columns: [
+      { id: 'c1', title: 'Entry', nodes: [{ id: 'n1', row: 1, title: 'Gate', file: 'src/gate.js#L5-L12' }, { id: 'n2', row: 2, title: 'Store' }] },
+      { id: 'c2', title: 'Mid', nodes: [{ id: 'm2', row: 2, title: 'Blocker' }] },
+      { id: 'c3', title: 'Sink', nodes: [{ id: 's1', row: 1, title: 'Exec' }, { id: 's2', row: 2, title: 'MidExec' }, { id: 's3', row: 3, title: 'Archive' }] },
+    ],
+    edges: [
+      { from: 'n1', to: 's1', tone: 'success', paths: ['fast'] }, // Row 1 clear across col 2 -> bezier
+      { from: 'n2', to: 's2', tone: 'primary' }, // Row 2 blocked by m2 in col 2 -> corridor-bottom
+      { from: 's1', to: 's3', tone: 'success' }, // Same col skip-row blocked by s2 -> rail-right
+      { from: 's3', to: 'n2', tone: 'warning' }, // Backward hop -> second corridor-bottom lane
+    ],
+  }));
+  assert.equal(spec.ok, true);
+  assert.equal(spec.graph.columns[0].nodes[0].file, 'src/gate.js#L5-L12');
+
+  const box = (col, left, top, w = 120, h = 48) => ({
+    col, left, top, right: left + w, bottom: top + h, w, h, cx: left + w / 2, cy: top + h / 2,
+  });
+  const rects = new Map([
+    ['n1', box(0, 0, 20)],
+    ['n2', box(0, 0, 90)],
+    ['m2', box(1, 150, 90)],
+    ['s1', box(2, 300, 20)],
+    ['s2', box(2, 300, 90)],
+    ['s3', box(2, 300, 160)],
+  ]);
+
+  const routed = computeFlowLayoutRoutes({ rects, numCols: 3, edges: spec.graph.edges });
+  assert.equal(routed.paths.length, 4);
+  assert.equal(routed.paths[0].mode, 'bezier');
+  assert.equal(routed.paths[1].mode, 'corridor-bottom');
+  assert.equal(routed.paths[2].mode, 'rail-right');
+  assert.equal(routed.paths[3].mode, 'corridor-bottom');
+  // Verify the two bottom corridors occupy distinct Y lanes (216 vs 222)
+  assert.notEqual(routed.paths[1].d, routed.paths[3].d);
+  assert.ok(routed.requiredHeight > 208);
+  assert.ok(routed.requiredWidth > 420);
+});
+
+test('bundled flow-diagram skill, offline HTML template, and /flow-diagram command contain zero external CDN dependencies', async () => {
+  const { buildFlowDiagramPrompt } = await import('../src/host.js');
+  const htmlRaw = await readFile(path.join(pkgRoot, 'skills', 'flow-diagram', 'resources', 'workflow_template.html'), 'utf8');
+  const skillRaw = await readFile(path.join(pkgRoot, 'skills', 'flow-diagram', 'SKILL.md'), 'utf8');
+
+  assert.doesNotMatch(htmlRaw, /https?:\/\//i, 'Offline HTML template must have zero external http/https URLs');
+  assert.doesNotMatch(htmlRaw, /gstatic|tailwindcss/i);
+  assert.match(htmlRaw, /window\.addEventListener\("themechange"/);
+  assert.doesNotMatch(skillRaw, /[A-Za-z]:\\|\/Users\//);
+
+  const mdPrompt = await buildFlowDiagramPrompt('Draw the auth pipeline');
+  assert.match(mdPrompt, /Track 1: Declarative `flow-diagram` JSON block/);
+  assert.doesNotMatch(mdPrompt, /<reference_template/);
+
+  const htmlPrompt = await buildFlowDiagramPrompt('Generate a standalone HTML workflow file');
+  assert.match(htmlPrompt, /<reference_template name="workflow_template\.html">/);
+
+  let registeredCommand;
+  const steered = [];
+  applyHost({
+    inject(deps, cb) {
+      if (deps.includes('commands')) {
+        cb({
+          commands: {
+            register(def) {
+              registeredCommand = def;
+              return () => {};
+            },
+          },
+          effect: fn => fn(),
+        });
+      }
+    },
+  }, {});
+
+  assert.equal(registeredCommand?.name, 'flow-diagram');
+  const emptyRes = await registeredCommand.handler({ agent: { steer: m => steered.push(m) }, rawInput: '   ' });
+  assert.equal(emptyRes.kind, 'error');
+  assert.equal(steered.length, 0);
+
+  const okRes = await registeredCommand.handler({ agent: { steer: m => steered.push(m) }, rawInput: 'Visualize deployment stages' });
+  assert.equal(okRes.kind, 'success');
+  assert.equal(steered.length, 1);
+});
+
+test('Better View lazily loads client.flow.js, renders flow-diagram blocks, and enforces workspace containment on node file jumps', async () => {
+  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  const flowCode = await readFile(path.join(pkgRoot, 'lib', 'client.flow.js'), 'utf8');
+
+  const loadUmd = (code, asyncLoader) => {
+    let entry;
+    const win = { __ModuleLoader__: { load(e) { entry = e; } } };
+    const req = (id) => {
+      if (id === 'react') return React;
+      if (id === 'react/jsx-runtime') return JsxRuntime;
+      if (id === 'react-dom') return ReactDOM;
+      throw new Error('Unexpected import: ' + id);
+    };
+    req.async = asyncLoader;
+    vm.runInNewContext(code, { window: win, globalThis, URL, setTimeout, clearTimeout, console });
+    return entry.factory(req);
+  };
+
+  const flowChunkMod = loadUmd(flowCode);
+  assert.equal(typeof flowChunkMod.FlowDiagramBlock, 'function');
+  assert.equal(typeof flowChunkMod.flowDiagramCss, 'string');
+
+  let requestedChunks = [];
+  const clientMod = loadUmd(clientCode, async (spec) => {
+    requestedChunks.push(spec);
+    if (spec === './client.flow.js') return flowChunkMod;
+    throw new Error('Unexpected chunk: ' + spec);
+  });
+
+  let markdownViewer;
+  clientMod.apply({
+    inject(_deps, cb) {
+      cb({
+        betterSidebar: {
+          version: '0.33.0',
+          fileIcon: () => null,
+          openFile() {},
+          registerFileViewer(def) {
+            if (def.id === 'better-view:markdown') markdownViewer = def;
+            return () => {};
+          },
+        },
+        locale: {
+          register: () => () => {},
+          bind: () => k => k,
+        },
+        effect: fn => fn(),
+      });
+    },
+  });
+  assert.ok(markdownViewer);
+
+  const mdWithFlow = [
+    '# Flow Doc',
+    '',
+    '```flow-diagram',
+    JSON.stringify({
+      title: 'Auth Flow',
+      columns: [{
+        id: 'c1',
+        title: 'Stage 1',
+        nodes: [
+          { id: 'safe', title: 'Safe Node', file: 'src/safe.js#L8-L16' },
+          { id: 'unsafe', title: 'Escape Node', file: '../../etc/passwd' },
+        ],
+      }],
+      edges: [],
+    }),
+    '```',
+  ].join('\n');
+
+  const html = renderToStaticMarkup(React.createElement(markdownViewer.component, {
+    scope: { sessionId: 's1', cwd: 'D:/repo' },
+    path: 'D:/repo/docs/arch.md',
+    content: mdWithFlow,
+    toolbar: 'host',
+  }));
+  assert.match(html, /data-dbp-annotation-kind="flow-diagram"/);
+
+  // Also test FlowDiagramBlock directly for safe vs escaped node file links
+  const opened = [];
+  const blockHtml = renderToStaticMarkup(React.createElement(flowChunkMod.FlowDiagramBlock, {
+    code: JSON.stringify({
+      title: 'Direct Block',
+      columns: [{
+        id: 'c1',
+        title: 'Stage 1',
+        nodes: [
+          { id: 'safe', title: 'Safe Node', file: 'src/safe.js#L8-L16' },
+          { id: 'unsafe', title: 'Escape Node', file: '../../etc/passwd' },
+        ],
+      }],
+      edges: [],
+    }),
+    workspaceCwd: 'D:/repo',
+    filePath: 'D:/repo/docs/arch.md',
+    openFile: link => opened.push(link),
+  }));
+  assert.match(blockHtml, /safe\.js#L8-L16/);
+  assert.doesNotMatch(blockHtml, /passwd/);
+  assert.equal(requestedChunks.length, 0); // Static render doesn't run effects; chunk verified directly above
 });

@@ -1,4 +1,4 @@
-# @local/dsh-better-experience aggregate bundle patch (v0.2.14)
+# @local/dsh-better-experience aggregate bundle patch (v0.2.15)
 # Mounts all 12 included experience modules plus the suite status overview & composer hub,
 # with automatic double-mount guards when any module (current or legacy ID) is already active standalone.
 
@@ -150,8 +150,7 @@
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
             config:
-              customSkillDirs:
-                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
+              customSkillDirs: !!js "(() => { const p = process.getBuiltinModule('node:path'); const fs = process.getBuiltinModule('node:fs'); const req = process.getBuiltinModule('node:module').createRequire(baseUrl); const dirs = [p.join(p.dirname(req.resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')]; try { const viewSkills = p.join(p.dirname(req.resolve('@local/dsh-better-view/package.json')), 'skills'); if (fs.existsSync(viewSkills)) dirs.push(viewSkills); } catch {} return dirs; })()"
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
           - id: command-goal

@@ -5,16 +5,17 @@ const ACTION_RE = /^\[(NEW|MODIFY|DELETE|RENAME|MOVE)\](?=\s|$)/i;
 const TURBO_ALL_RE = /^\/\/\s*turbo-all\s*$/i;
 const TURBO_STEP_RE = /^\/\/\s*turbo(?:\s+|$)/i;
 const MERMAID_FENCE_RE = /(?:^|\n)[ \t]*`{3,}[ \t]*mermaid\b/i;
+const FLOW_DIAGRAM_FENCE_RE = /(?:^|\n)[ \t]*`{3,}[ \t]*(?:flow-diagram|agy-flow)\b/i;
 
 export const ANNOTATABLE_KINDS = new Set([
-  'paragraph', 'list-item', 'heading', 'mermaid', 'code', 'table', 'cell', 'math', 'carousel',
+  'paragraph', 'list-item', 'heading', 'mermaid', 'flow-diagram', 'code', 'table', 'cell', 'math', 'carousel',
 ]);
 
 export const HOVERABLE_KINDS = new Set([
-  'paragraph', 'list-item', 'heading', 'code', 'table', 'mermaid', 'math', 'carousel',
+  'paragraph', 'list-item', 'heading', 'code', 'table', 'mermaid', 'flow-diagram', 'math', 'carousel',
 ]);
 
-export const NON_SELECTABLE_KINDS = new Set(['mermaid', 'math', 'table', 'carousel']);
+export const NON_SELECTABLE_KINDS = new Set(['mermaid', 'flow-diagram', 'math', 'table', 'carousel']);
 
 function validLines(start, end) {
   return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end >= start;
@@ -38,8 +39,17 @@ export function isCarouselLanguage(lang) {
   return String(lang ?? '').trim().toLowerCase() === 'carousel';
 }
 
+export function isFlowDiagramLanguage(lang) {
+  const word = String(lang ?? '').trim().toLowerCase();
+  return word === 'flow-diagram' || word === 'agy-flow';
+}
+
 export function hasMermaidFence(markdown) {
   return typeof markdown === 'string' && MERMAID_FENCE_RE.test(markdown);
+}
+
+export function hasFlowDiagramFence(markdown) {
+  return typeof markdown === 'string' && FLOW_DIAGRAM_FENCE_RE.test(markdown);
 }
 
 export function annotationNodeProps(node, kind, { lineOffset = 0, charOffset = 0 } = {}) {

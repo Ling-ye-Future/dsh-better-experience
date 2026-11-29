@@ -15,6 +15,7 @@ import {
   extractLanguageFromClassName,
   extractTocItems,
   isCarouselLanguage,
+  isFlowDiagramLanguage,
   isMermaidLanguage,
   rehypeDocMathAnchors,
   remarkDocAlerts,
@@ -91,6 +92,8 @@ const loadMermaidChunk = createChunkLoader('./client.mermaid.js', (chunk) => {
   if (valid) loadedMermaidModule = chunk;
   return valid;
 });
+const loadFlowChunk = createChunkLoader('./client.flow.js', chunk =>
+  typeof chunk?.FlowDiagramBlock === 'function' && typeof chunk.flowDiagramCss === 'string');
 
 function useLazyChunk(contentKey, visible, load) {
   const [requestedKey, setRequestedKey] = useState();
@@ -215,6 +218,47 @@ function DocMermaidBlock({ code, anchorProps }) {
       </div>
       <div className={chunkError ? 'dbp-mermaid-error' : 'dbp-mermaid-loading'} role="status">
         {chunkError ? mermaidLabels.mermaidError : mermaidLabels.mermaidLoading}
+      </div>
+      <pre tabIndex={0} aria-label={codeLabels.code}><code>{code}</code></pre>
+    </div>
+  );
+}
+
+function DocFlowDiagramBlock({ code, anchorProps }) {
+  const {
+    flowLabels,
+    flowChunk,
+    requestFlow,
+    codeLabels,
+    workspaceCwd,
+    filePath,
+    openFile,
+    fileErrorLabel,
+  } = useContext(DocRenderContext);
+  useEffect(requestFlow, [requestFlow]);
+
+  if (flowChunk) {
+    const LoadedFlow = flowChunk.FlowDiagramBlock;
+    return (
+      <LoadedFlow
+        code={code}
+        labels={flowLabels}
+        anchorProps={anchorProps}
+        workspaceCwd={workspaceCwd}
+        filePath={filePath}
+        openFile={openFile}
+        fileErrorLabel={fileErrorLabel}
+      />
+    );
+  }
+  const chunkError = flowChunk === false;
+  return (
+    <div className="dbp-mermaid-card" {...anchorProps}>
+      <div className="dbp-code-header">
+        <span className="dbp-code-lang">{flowLabels.flowDiagram}</span>
+      </div>
+      <div className={chunkError ? 'dbp-mermaid-error' : 'dbp-mermaid-loading'} role="status">
+        {chunkError ? flowLabels.flowDiagramError : flowLabels.mermaidLoading}
       </div>
       <pre tabIndex={0} aria-label={codeLabels.code}><code>{code}</code></pre>
     </div>
@@ -418,6 +462,9 @@ function DocPre({ node, children }) {
   }
   if (isCarouselLanguage(language)) {
     return <DocCarouselBlock rawSource={rawCode} anchorProps={docAnnotationProps(node, 'carousel', anchorOffsets)} />;
+  }
+  if (isFlowDiagramLanguage(language)) {
+    return <DocFlowDiagramBlock code={rawCode} anchorProps={docAnnotationProps(node, 'flow-diagram', anchorOffsets)} />;
   }
   if (isMermaidLanguage(language)) {
     return <DocMermaidBlock code={rawCode} anchorProps={docAnnotationProps(node, 'mermaid', anchorOffsets)} />;
@@ -1070,6 +1117,7 @@ const RenderedDocument = memo(function RenderedDocument({
 }) {
   const [mathChunk, requestMath] = useLazyChunk(docInfo.body, visible, loadMathChunk);
   const [mermaidChunk, requestMermaid] = useLazyChunk(docInfo.body, visible, loadMermaidChunk);
+  const [flowChunk, requestFlow] = useLazyChunk(docInfo.body, visible, loadFlowChunk);
 
   const codeLabels = useMemo(() => ({
     code: t('code'),
@@ -1096,6 +1144,12 @@ const RenderedDocument = memo(function RenderedDocument({
     mermaidZoomHint: t('mermaidZoomHint'),
     mermaidError: t('mermaidError'),
   }), [t]);
+
+  const flowLabels = useMemo(() => ({
+    ...mermaidLabels,
+    flowDiagram: t('flowDiagram'),
+    flowDiagramError: t('flowDiagramError'),
+  }), [mermaidLabels, t]);
 
   const anchorOffsets = useMemo(() => ({
     lineOffset: docInfo.bodyLineOffset,
@@ -1129,7 +1183,7 @@ const RenderedDocument = memo(function RenderedDocument({
       languages: common,
       detect: false,
       ignoreMissing: true,
-      plainText: ['mermaid', 'mermaidjs', 'mmd', 'math', 'carousel'],
+      plainText: ['mermaid', 'mermaidjs', 'mmd', 'flow-diagram', 'agy-flow', 'math', 'carousel'],
     }],
   ], [anchorOffsets]);
 
@@ -1147,6 +1201,7 @@ const RenderedDocument = memo(function RenderedDocument({
     prefix,
     codeLabels,
     mermaidLabels,
+    flowLabels,
     tableLabel: t('table'),
     fileErrorLabel: t('fileUnavailable'),
     anchorOffsets,
@@ -1154,13 +1209,15 @@ const RenderedDocument = memo(function RenderedDocument({
     requestMath,
     mermaidChunk,
     requestMermaid,
+    flowChunk,
+    requestFlow,
     slideRemarkPlugins,
     rehypePlugins,
     t,
   }), [
     openFile, scrollToFragment, scope, filePath, betterSidebar, prefix,
-    codeLabels, mermaidLabels, t, anchorOffsets, enableCarousel,
-    requestMath, mermaidChunk, requestMermaid, slideRemarkPlugins, rehypePlugins,
+    codeLabels, mermaidLabels, flowLabels, t, anchorOffsets, enableCarousel,
+    requestMath, mermaidChunk, requestMermaid, flowChunk, requestFlow, slideRemarkPlugins, rehypePlugins,
   ]);
 
   const rehypeOptions = useMemo(() => ({
@@ -1173,6 +1230,7 @@ const RenderedDocument = memo(function RenderedDocument({
     <DocRenderContext.Provider value={renderContext}>
       {mathChunk && <ManagedStyle styleId="dsh-better-view-math" cssText={mathChunk.mathCss} />}
       {mermaidChunk && <ManagedStyle styleId="dsh-better-shared-mermaid" cssText={mermaidChunk.mermaidCss} />}
+      {flowChunk && <ManagedStyle styleId="dsh-better-shared-flow" cssText={flowChunk.flowDiagramCss} />}
       <article className="dbv-document" ref={articleRef}>
         <Markdown
           skipHtml

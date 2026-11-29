@@ -1,0 +1,596 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { computeFlowLayoutRoutes, parseFlowDiagramSpec } from './flow-diagram-router.js';
+import {
+  useCopyFeedback,
+  useHostDarkTheme,
+  useModalFocusRestore,
+  useModalInteractions,
+} from './stage-modal.js';
+import { resolveWorkspaceLink } from './workspace-path.js';
+import flowDiagramCss from './flow-diagram.css';
+
+export { computeFlowLayoutRoutes, flowDiagramCss, parseFlowDiagramSpec };
+
+const TONE_VARS = {
+  primary: 'var(--dbf-primary)',
+  success: 'var(--dbf-success)',
+  warning: 'var(--dbf-warning)',
+  error: 'var(--dbf-error)',
+  muted: 'var(--dbf-muted)',
+  foreground: 'var(--dbf-fg)',
+};
+
+function formatFileBadgeLabel(resolved) {
+  const base = resolved.path.split('/').pop() || resolved.path;
+  if (resolved.line === undefined) return base;
+  if (resolved.lineEnd === undefined) return `${base}#L${resolved.line}`;
+  return `${base}#L${resolved.line}-L${resolved.lineEnd}`;
+}
+
+function formatFileLinkTitle(resolved) {
+  if (resolved.line === undefined) return resolved.path;
+  if (resolved.lineEnd === undefined) return `${resolved.path}#L${resolved.line}`;
+  return `${resolved.path}#L${resolved.line}-L${resolved.lineEnd}`;
+}
+
+function resolveNodeFileLink(rawFile, workspaceCwd, filePath) {
+  if (!rawFile || !workspaceCwd) return undefined;
+  const trimmed = rawFile.trim();
+  const explicitRel = trimmed.startsWith('./') || trimmed.startsWith('../');
+  const resolved = resolveWorkspaceLink(trimmed, {
+    cwd: workspaceCwd,
+    ...(explicitRel && filePath ? { filePath } : {}),
+  });
+  return resolved?.kind === 'file' ? resolved : undefined;
+}
+
+function FlowNodeFileButton({ resolvedLink, openFile, errorLabel, onStatusMessage }) {
+  const handleClick = (event) => {
+    event.stopPropagation();
+    try {
+      openFile(resolvedLink);
+      onStatusMessage?.('');
+    } catch {
+      onStatusMessage?.(errorLabel || 'Unable to open file');
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="dbf-node-file"
+      data-no-stage-drag=""
+      title={formatFileLinkTitle(resolvedLink)}
+      onClick={handleClick}
+    >
+      <span>↗</span>
+      <span>{formatFileBadgeLabel(resolvedLink)}</span>
+    </button>
+  );
+}
+
+function FlowDiagramSurface({
+  graph,
+  activeView,
+  setActiveView,
+  scale = 1,
+  minColPx = 132,
+  workspaceCwd,
+  filePath,
+  openFile,
+  fileErrorLabel,
+  dark,
+}) {
+  const rawId = useId();
+  const markerPrefix = useMemo(() => `dbf-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId]);
+  const stageRef = useRef(null);
+  const nodeRefs = useRef(new Map());
+  const [routeState, setRouteState] = useState({ paths: [], stageW: 0, stageH: 0, padRight: 22, padBottom: 18 });
+  const [hoverTip, setHoverTip] = useState('');
+  const [fileError, setFileError] = useState('');
+
+  const numCols = graph.columns.length;
+  const views = graph.views;
+  const currentView = views.find(v => v.id === activeView) || views[0];
+  const isAllView = activeView === 'all';
+
+  const nodeColLookup = useMemo(() => {
+    const map = new Map();
+    graph.columns.forEach((col, colIdx) => {
+      col.nodes.forEach((node) => {
+        map.set(node.id, colIdx);
+      });
+    });
+    return map;
+  }, [graph.columns]);
+
+  const measureAndRoute = useCallback(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const stageRect = stageEl.getBoundingClientRect();
+    if (stageRect.width < 10) return;
+
+    const liveScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : (scale || 1);
+    const invScale = liveScale > 0 ? 1 / liveScale : 1;
+    const rects = new Map();
+    for (const [nodeId, el] of nodeRefs.current.entries()) {
+      const col = nodeColLookup.get(nodeId);
+      if (!el || col === undefined) continue;
+      const r = el.getBoundingClientRect();
+      const left = (r.left - stageRect.left) * invScale;
+      const right = (r.right - stageRect.left) * invScale;
+      const top = (r.top - stageRect.top) * invScale;
+      const bottom = (r.bottom - stageRect.top) * invScale;
+      const w = right - left;
+      const h = bottom - top;
+      if (w <= 0 || h <= 0) continue;
+      rects.set(nodeId, {
+        left,
+        right,
+        top,
+        bottom,
+        w,
+        h,
+        cx: left + w / 2,
+        cy: top + h / 2,
+        col,
+      });
+    }
+
+    if (rects.size === 0) return;
+    const computed = computeFlowLayoutRoutes({ rects, numCols, edges: graph.edges });
+    const rawW = Math.max(stageEl.offsetWidth, computed.requiredWidth);
+    const rawH = Math.max(stageEl.offsetHeight, computed.requiredHeight);
+    const nextPadRight = Math.max(22, Math.ceil(computed.requiredWidth - (stageEl.offsetWidth - 22)));
+    const nextPadBottom = Math.max(18, Math.ceil(computed.requiredHeight - (stageEl.offsetHeight - 18)));
+
+    setRouteState((prev) => {
+      const samePaths = prev.paths.length === computed.paths.length
+        && prev.paths.every((item, i) => item.d === computed.paths[i]?.d && item.mode === computed.paths[i]?.mode);
+      if (
+        samePaths
+        && Math.abs(prev.stageW - rawW) <= 1
+        && Math.abs(prev.stageH - rawH) <= 1
+      ) {
+        return prev;
+      }
+      return {
+        paths: computed.paths,
+        stageW: rawW,
+        stageH: rawH,
+        padRight: Math.min(68, nextPadRight),
+        padBottom: Math.min(68, nextPadBottom),
+      };
+    });
+  }, [graph.edges, nodeColLookup, numCols, scale]);
+
+  useEffect(() => {
+    setHoverTip('');
+    setFileError('');
+  }, [graph]);
+
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    const win = typeof window !== 'undefined' ? window : undefined;
+    if (!stageEl || !win) return undefined;
+    const hasRaf = typeof win.requestAnimationFrame === 'function' && typeof win.cancelAnimationFrame === 'function';
+    const scheduleFrame = hasRaf
+      ? cb => win.requestAnimationFrame(cb)
+      : cb => setTimeout(cb, 0);
+    const cancelFrame = hasRaf
+      ? id => win.cancelAnimationFrame(id)
+      : id => clearTimeout(id);
+
+    let active = true;
+    const safeMeasure = () => {
+      if (active) measureAndRoute();
+    };
+
+    let rafId = scheduleFrame(safeMeasure);
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (active) rafId = scheduleFrame(safeMeasure);
+      }).catch(() => {});
+    }
+    const ro = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => {
+        if (!active) return;
+        cancelFrame(rafId);
+        rafId = scheduleFrame(safeMeasure);
+      })
+      : null;
+    ro?.observe(stageEl);
+    return () => {
+      active = false;
+      cancelFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [measureAndRoute, dark]);
+
+  const showViewBar = views.length > 1 || Boolean(currentView?.badge);
+  const captionText = fileError || hoverTip || currentView?.desc || '';
+  const showBottomBar = Boolean(captionText || currentView?.tag);
+  const minStageWidth = numCols >= 4 ? `${numCols * minColPx + (numCols - 1) * 20 + 24}px` : undefined;
+  const gridTemplate = `repeat(${numCols}, minmax(0, 1fr))`;
+
+  return (
+    <div className="dbf-body">
+      {showViewBar && (
+        <div className="dbf-view-bar" data-no-stage-drag="">
+          <div className="dbf-view-tabs" role={views.length > 1 ? 'tablist' : undefined}>
+            {views.length > 1 ? views.map(v => (
+              <button
+                key={v.id}
+                type="button"
+                role="tab"
+                aria-selected={v.id === activeView}
+                className={v.id === activeView ? 'dbf-view-btn is-active' : 'dbf-view-btn'}
+                onClick={() => setActiveView(v.id)}
+              >
+                {v.label}
+              </button>
+            )) : (
+              <span className="dbf-node-title">{views[0]?.label}</span>
+            )}
+          </div>
+          {currentView?.badge && (
+            <div className="dbf-metric-badge">{currentView.badge}</div>
+          )}
+        </div>
+      )}
+
+      <div className="dbf-viewport">
+        <div
+          ref={stageRef}
+          className="dbf-stage"
+          style={{
+            minInlineSize: minStageWidth,
+            paddingInlineEnd: `${routeState.padRight}px`,
+            paddingBlockEnd: `${routeState.padBottom}px`,
+          }}
+        >
+          <div className="dbf-col-headers" style={{ gridTemplateColumns: gridTemplate }}>
+            {graph.columns.map(col => (
+              <div key={col.id} className="dbf-col-title" title={col.title}>{col.title}</div>
+            ))}
+          </div>
+
+          <div className="dbf-nodes-grid" style={{ gridTemplateColumns: gridTemplate }}>
+            {graph.columns.map((col, colIdx) => col.nodes.map((node) => {
+              const hit = isAllView || node.paths.length === 0 || node.paths.includes(activeView);
+              const cls = [
+                'dbf-node',
+                !hit ? 'is-dimmed' : '',
+                !isAllView && hit ? 'is-active' : '',
+              ].filter(Boolean).join(' ');
+              const resolvedLink = openFile ? resolveNodeFileLink(node.file, workspaceCwd, filePath) : undefined;
+
+              return (
+                <div
+                  key={node.id}
+                  ref={(el) => {
+                    if (el) nodeRefs.current.set(node.id, el);
+                    else nodeRefs.current.delete(node.id);
+                  }}
+                  className={cls}
+                  data-node-id={node.id}
+                  data-surface={node.surface}
+                  data-dashed={node.dashed ? 'true' : undefined}
+                  data-span={node.rowSpan > 1 ? 'true' : undefined}
+                  style={{
+                    gridColumn: `${colIdx + 1}`,
+                    gridRow: node.rowSpan > 1 ? `${node.row} / span ${node.rowSpan}` : `${node.row}`,
+                  }}
+                  onMouseEnter={() => { if (node.tip) setHoverTip(node.tip); }}
+                  onMouseLeave={() => { if (node.tip) setHoverTip(''); }}
+                >
+                  <div className="dbf-node-head">
+                    <span className="dbf-node-title">{node.title}</span>
+                    {node.metric && (
+                      <span className="dbf-node-metric" data-tone={node.metricTone}>{node.metric}</span>
+                    )}
+                  </div>
+                  {node.lines.length > 0 && (
+                    <div className="dbf-node-lines">
+                      {node.lines.map((line, i) => <div key={i}>{line}</div>)}
+                    </div>
+                  )}
+                  {resolvedLink && openFile && (
+                    <div className="dbf-node-foot">
+                      <FlowNodeFileButton
+                        resolvedLink={resolvedLink}
+                        openFile={openFile}
+                        errorLabel={fileErrorLabel}
+                        onStatusMessage={setFileError}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            }))}
+          </div>
+
+          {routeState.stageW > 0 && routeState.stageH > 0 && (
+            <svg
+              className="dbf-edges-svg"
+              width={routeState.stageW}
+              height={routeState.stageH}
+              viewBox={`0 0 ${routeState.stageW} ${routeState.stageH}`}
+              aria-hidden="true"
+            >
+              <defs>
+                {Object.entries(TONE_VARS).map(([tone, cssVar]) => (
+                  <marker
+                    key={tone}
+                    id={`${markerPrefix}-arrow-${tone}`}
+                    viewBox="0 0 10 10"
+                    refX="8.5"
+                    refY="5"
+                    markerWidth="5.5"
+                    markerHeight="5.5"
+                    orient="auto"
+                  >
+                    <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill={cssVar} />
+                  </marker>
+                ))}
+              </defs>
+              {routeState.paths.map((edgePath) => {
+                const hit = isAllView || edgePath.paths.length === 0 || edgePath.paths.includes(activeView);
+                const edgeCls = [
+                  'dbf-edge',
+                  !hit ? 'is-dimmed' : '',
+                  !isAllView && hit ? 'is-anim' : '',
+                ].filter(Boolean).join(' ');
+                const stroke = TONE_VARS[edgePath.tone] || TONE_VARS.primary;
+                return (
+                  <path
+                    key={edgePath.idx}
+                    className={edgeCls}
+                    data-from={edgePath.from}
+                    data-to={edgePath.to}
+                    data-mode={edgePath.mode}
+                    d={edgePath.d}
+                    fill="none"
+                    stroke={stroke}
+                    strokeWidth="1.65"
+                    strokeDasharray={!(!isAllView && hit) && edgePath.dashed ? '4 3' : undefined}
+                    markerEnd={`url(#${markerPrefix}-arrow-${edgePath.tone})`}
+                  />
+                );
+              })}
+            </svg>
+          )}
+        </div>
+      </div>
+
+      {showBottomBar && (
+        <div className="dbf-bottom-bar">
+          <span className="dbf-caption">{captionText}</span>
+          {currentView?.tag && <span className="dbf-tag">{currentView.tag}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FlowZoomModal({
+  graph,
+  activeView,
+  setActiveView,
+  labels,
+  onClose,
+  workspaceCwd,
+  filePath,
+  openFile,
+  fileErrorLabel,
+  dark,
+}) {
+  const modalRef = useRef(null);
+  const viewportRef = useRef(null);
+  const canvasRef = useRef(null);
+  const closeButtonRef = useRef(null);
+  const dragRef = useRef({ active: false, pointerId: null, moved: false, originX: 0, originY: 0, startX: 0, startY: 0 });
+  const zoomRef = useRef({ scale: 1, tx: 0, ty: 0 });
+  const [scaleReadout, setScaleReadout] = useState(100);
+
+  const applyTransform = useCallback(() => {
+    const node = canvasRef.current;
+    if (!node) return;
+    const { scale, tx, ty } = zoomRef.current;
+    node.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    setScaleReadout(Math.round(scale * 100));
+  }, []);
+
+  const zoom = useCallback((factor, cx, cy) => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    const px = cx ?? rect.width / 2;
+    const py = cy ?? rect.height / 2;
+    const cur = zoomRef.current;
+    const next = Math.min(3, Math.max(0.45, +(cur.scale * factor).toFixed(3)));
+    const sx = rect.width / 2;
+    const ratio = next / cur.scale;
+    cur.tx = px - sx - (px - sx - cur.tx) * ratio;
+    cur.ty = py - (py - cur.ty) * ratio;
+    cur.scale = next;
+    applyTransform();
+  }, [applyTransform]);
+
+  const reset = useCallback(() => {
+    zoomRef.current = { scale: 1, tx: 0, ty: 0 };
+    applyTransform();
+  }, [applyTransform]);
+
+  useModalFocusRestore(closeButtonRef);
+  useModalInteractions({ viewportRef, modalRef, dragRef, zoomRef, zoom, reset, onClose, applyTransform });
+
+  const onBackdropClick = (event) => {
+    if (dragRef.current.moved) {
+      dragRef.current.moved = false;
+      return;
+    }
+    if (event.target === event.currentTarget) onClose();
+  };
+
+  if (typeof document === 'undefined' || !document.body) return null;
+  const modalTitle = graph.title || labels.flowDiagram || 'Flow Diagram';
+
+  return createPortal(
+    <div
+      ref={modalRef}
+      className="dbf-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={modalTitle}
+      onClick={onBackdropClick}
+    >
+      <div className="dbf-modal-card">
+        <div className="dbf-modal-header">
+          <span className="dbf-node-title">{modalTitle}</span>
+          <div className="dbf-modal-actions">
+            <button type="button" className="dbf-modal-btn" onClick={() => zoom(1 / 1.18)} aria-label={labels.mermaidZoomOut} title={labels.mermaidZoomOut}>−</button>
+            <span className="dbf-modal-zoom-readout">{scaleReadout}%</span>
+            <button type="button" className="dbf-modal-btn" onClick={() => zoom(1.18)} aria-label={labels.mermaidZoomIn} title={labels.mermaidZoomIn}>+</button>
+            <button type="button" className="dbf-modal-btn" onClick={reset} aria-label={labels.mermaidZoomReset} title={labels.mermaidZoomReset}>⟲</button>
+            <button type="button" ref={closeButtonRef} className="dbf-modal-btn" onClick={onClose} aria-label={labels.mermaidClose} title={labels.mermaidClose}>✕</button>
+          </div>
+        </div>
+        <div ref={viewportRef} className="dbf-modal-viewport" onClick={onBackdropClick}>
+          <div ref={canvasRef} className="dbf-modal-canvas">
+            <FlowDiagramSurface
+              graph={graph}
+              activeView={activeView}
+              setActiveView={setActiveView}
+              scale={scaleReadout / 100}
+              minColPx={156}
+              workspaceCwd={workspaceCwd}
+              filePath={filePath}
+              openFile={openFile}
+              fileErrorLabel={fileErrorLabel}
+              dark={dark}
+            />
+          </div>
+        </div>
+        <div className="dbf-modal-footer">
+          <span>{labels.mermaidZoomHint}</span>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function FlowDiagramBlock({
+  code,
+  labels = {},
+  anchorProps,
+  workspaceCwd,
+  filePath,
+  openFile,
+  fileErrorLabel,
+}) {
+  const dark = useHostDarkTheme();
+  const [mode, setMode] = useState('diagram');
+  const [zoomOpen, setZoomOpen] = useState(false);
+  const [copied, onCopy] = useCopyFeedback(code);
+
+  const parsed = useMemo(() => parseFlowDiagramSpec(code), [code]);
+  const initialViewId = parsed.ok ? parsed.graph.views[0]?.id ?? 'all' : 'all';
+  const [activeView, setActiveView] = useState(initialViewId);
+
+  useEffect(() => {
+    if (parsed.ok) {
+      const validIds = new Set(parsed.graph.views.map(v => v.id));
+      if (!validIds.has(activeView)) {
+        setActiveView(parsed.graph.views[0]?.id ?? 'all');
+      }
+    }
+  }, [parsed, activeView]);
+
+  const headerTitle = (parsed.ok && parsed.graph.title) || labels.flowDiagram || 'Flow Diagram';
+  const showDiagram = mode === 'diagram' && parsed.ok;
+
+  return (
+    <div className="dbf-card" data-flow-diagram-block="" {...anchorProps}>
+      <div className="dbp-code-header dbf-toolbar" data-no-stage-drag="">
+        <span className="dbp-code-lang">{headerTitle}</span>
+        <div className="dbp-code-actions">
+          <div className="dbp-seg" role="tablist" aria-label={headerTitle}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'diagram'}
+              className={mode === 'diagram' ? 'is-active' : ''}
+              onClick={() => setMode('diagram')}
+            >
+              {labels.mermaidDiagram || 'Diagram'}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'source'}
+              className={mode === 'source' ? 'is-active' : ''}
+              onClick={() => setMode('source')}
+            >
+              {labels.mermaidSource || 'Source'}
+            </button>
+          </div>
+          {showDiagram && (
+            <button type="button" className="dbp-code-btn" onClick={() => setZoomOpen(true)}>
+              {labels.mermaidZoom || 'Zoom'}
+            </button>
+          )}
+          <button type="button" className="dbp-code-btn" onClick={onCopy}>
+            {copied ? (labels.copied || 'Copied') : (labels.copy || 'Copy')}
+          </button>
+        </div>
+      </div>
+
+      {mode === 'source' && (
+        <div className="dbp-mermaid-source">
+          <pre tabIndex={0} aria-label={labels.code || 'Code'}><code>{code}</code></pre>
+        </div>
+      )}
+
+      {mode === 'diagram' && !parsed.ok && (
+        <div className="dbp-mermaid-fallback">
+          <div className="dbp-mermaid-error" role="status">
+            <strong>{labels.flowDiagramError || labels.mermaidError || 'Flow diagram render error'}</strong>
+            <span>{parsed.error}</span>
+          </div>
+          <pre tabIndex={0} aria-label={labels.code || 'Code'}><code>{code}</code></pre>
+        </div>
+      )}
+
+      {showDiagram && (
+        <FlowDiagramSurface
+          graph={parsed.graph}
+          activeView={activeView}
+          setActiveView={setActiveView}
+          scale={1}
+          workspaceCwd={workspaceCwd}
+          filePath={filePath}
+          openFile={openFile}
+          fileErrorLabel={fileErrorLabel}
+          dark={dark}
+        />
+      )}
+
+      {zoomOpen && parsed.ok && (
+        <FlowZoomModal
+          graph={parsed.graph}
+          activeView={activeView}
+          setActiveView={setActiveView}
+          labels={labels}
+          onClose={() => setZoomOpen(false)}
+          workspaceCwd={workspaceCwd}
+          filePath={filePath}
+          openFile={openFile}
+          fileErrorLabel={fileErrorLabel}
+          dark={dark}
+        />
+      )}
+    </div>
+  );
+}

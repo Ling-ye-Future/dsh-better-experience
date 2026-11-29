@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-shared",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -11,6 +11,10 @@
     "./minimalist.css": "./src/minimalist.css",
     "./workspace-path": "./src/workspace-path.js",
     "./markdown": "./src/markdown.js",
+    "./stage-modal": "./src/stage-modal.js",
+    "./flow-diagram-router": "./src/flow-diagram-router.js",
+    "./flow-diagram-ui": "./src/flow-diagram-ui.jsx",
+    "./flow-diagram.css": "./src/flow-diagram.css",
     "./mermaid-sanitize": "./src/mermaid-sanitize.js",
     "./mermaid-frame": "./src/mermaid-frame.js",
     "./mermaid-iframe-entry": "./src/mermaid-iframe-entry.js",
