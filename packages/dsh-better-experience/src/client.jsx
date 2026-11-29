@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   buildRemoteCommandExecutor,
+  effectiveProjectionActive,
   ensureStyles,
+  postHostJson as postJson,
   readClientService,
+  resolveComposerSessionId,
   resolveHostApiUrl,
   setComposerHubActive,
+  togglePlanGrillModes,
 } from '@local/dsh-better-shared/client';
 import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
@@ -123,10 +127,7 @@ export async function refreshSuiteStatus(ctx = null) {
   return suiteInflight;
 }
 
-export function effectiveProjectionActive(projection) {
-  if (!projection || typeof projection !== 'object') return false;
-  return Boolean(projection.pending ? !projection.active : projection.active);
-}
+export { effectiveProjectionActive };
 
 function BoltIcon() {
   return (
@@ -186,20 +187,6 @@ function ChevronIcon({ open }) {
   );
 }
 
-async function postJson(ctx, subPath, payload) {
-  const res = await fetch(resolveHostApiUrl(ctx, subPath), {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data?.ok === false) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
-  }
-  return data;
-}
-
 export function SuiteComposerHub(props) {
   const {
     ctx = null,
@@ -214,7 +201,7 @@ export function SuiteComposerHub(props) {
     initialSuperviseState,
     initialDebateState,
   } = props;
-  const sessionId = injectedSessionId ?? props.session?.id;
+  const sessionId = resolveComposerSessionId(ctx, injectedSessionId ?? props.session?.id);
   const t = createTranslator(rawT);
 
   const suiteState = useSyncExternalStore(subscribeSuiteStore, getSuiteSnapshot, getSuiteSnapshot);
@@ -460,35 +447,37 @@ export function SuiteComposerHub(props) {
 
   const togglePlanGrill = async (target) => {
     if (busy || locked) return;
-    const desired = target === 'both' ? !bothOn : target === 'plan' ? !planOn : !grillOn;
     setBusy(true);
     setError('');
     try {
-      if (typeof executeCommand === 'function') {
-        if ((target === 'both' || target === 'plan') && planOn !== desired) {
-          const err = await executeCommand(desired ? '/plan' : '/plan off');
-          if (err) throw new Error(err);
-        }
-        const grillAfterPlan = (target === 'both' && !desired && planOn && autoExitWithPlan && !planView?.pending)
-          ? false
-          : grillOn;
-        if ((target === 'both' || target === 'grill') && grillAfterPlan !== desired) {
-          const err = await executeCommand(desired ? '/grill-me' : '/grill-me off');
-          if (err) throw new Error(err);
-        }
+      const out = await togglePlanGrillModes({
+        ctx,
+        sessionId,
+        target,
+        planView,
+        grillView,
+        autoExitWithPlan,
+        executeCommand,
+      });
+      if (out.usedRpc) {
         if (!hasPlanGrillProjections) await refreshLiveRpc();
-      } else if (typeof fetch === 'function') {
-        const d = await postJson(ctx, 'grill-me/api/toggle', { sessionId, target, active: desired });
-        if (mountedRef.current) {
-          setFallbackModes(prev => ({
-            ...prev,
-            plan: d.plan ?? prev.plan,
-            grill: d.grill ?? prev.grill,
-          }));
-        }
+      } else if (mountedRef.current && (out.plan || out.grill)) {
+        setFallbackModes(prev => ({
+          ...prev,
+          plan: out.plan ?? prev.plan,
+          grill: out.grill ?? prev.grill,
+        }));
+      }
+      if (out.planUnsupported && mountedRef.current) {
+        setError(t('hubPlanUnsupportedFallback'));
       }
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        const msg = err?.code === 'plan-unsupported'
+          ? t('hubPlanUnsupported')
+          : (err instanceof Error ? err.message : String(err));
+        setError(msg);
+      }
     } finally {
       if (mountedRef.current) setBusy(false);
     }
@@ -884,7 +873,7 @@ export function SuiteComposerHub(props) {
 
       {error && (
         <span className="dbe-hub-error" role="status" title={error}>
-          {t('hubToggleError')}
+          {(error === t('hubPlanUnsupported') || error === t('hubPlanUnsupportedFallback')) ? error : t('hubToggleError')}
         </span>
       )}
     </span>
@@ -1142,7 +1131,8 @@ export function apply(ctx) {
     id: `${PLUGIN_ID}:composer-hub`,
     order: 950,
     locale: LOCALE_NS,
-    inject: (sessionId) => {
+    inject: (rawSessionId) => {
+      const sessionId = resolveComposerSessionId(ctx, rawSessionId);
       const executeCommand = buildRemoteCommandExecutor(ctx, sessionId);
       const openDebateWorkbench = buildWorkbenchOpener(ctx, sessionId, sidebarRef, t);
       return {

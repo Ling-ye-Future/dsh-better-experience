@@ -3,6 +3,7 @@ import {
   buildRemoteCommandExecutor,
   ensureStyles,
   getComposerHubActive,
+  resolveComposerSessionId,
   resolveHostApiUrl,
   subscribeComposerHubActive,
 } from '@local/dsh-better-shared/client';
@@ -1498,7 +1499,8 @@ export function apply(ctx) {
     id: `${PLUGIN_ID}:supervise-capsule`,
     order: 958,
     locale: LOCALE_NS,
-    inject: (sessionId) => {
+    inject: (rawSessionId) => {
+      const sessionId = resolveComposerSessionId(ctx, rawSessionId);
       const executeCommand = buildRemoteCommandExecutor(ctx, sessionId);
       const openWorkbench = (sid) => {
         const sb = resolveSidebar();

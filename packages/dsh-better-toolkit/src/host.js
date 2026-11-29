@@ -2,6 +2,7 @@ import z from '@deepseek-ai/schemastery';
 import {
   buildLlmUserMessage,
   checkAdmission,
+  executeSessionCommand,
   readJsonBody,
   readService,
   readVolatile,
@@ -325,10 +326,8 @@ export function apply(ctx, rawConfig) {
             const agent = await resolveSessionAgent(webScope, sessionId);
             const cur = effectiveBoostActive(readBoostSnapshot(webScope, agent.session?.header?.id ?? sessionId));
             const desired = typeof body.active === 'boolean' ? body.active : !cur;
-            const commands = readService(agent?.ctx, 'commands') ?? readService(webScope, 'commands');
-            if (!commands?.execute) throw new Error('Commands runtime unavailable');
             if (cur !== desired) {
-              await commands.execute(agent, desired ? '/boost' : '/boost off', [], AbortSignal.timeout(10_000));
+              await executeSessionCommand(webScope, agent, desired ? '/boost' : '/boost off');
             }
             return sendJson(res, 200, { ok: true, boost: readBoostSnapshot(webScope, sessionId) });
           }
@@ -339,9 +338,7 @@ export function apply(ctx, rawConfig) {
               return sendJson(res, 400, { ok: false, error: 'unsupported-command' });
             }
             const agent = await resolveSessionAgent(webScope, sessionId);
-            const commands = readService(agent?.ctx, 'commands') ?? readService(webScope, 'commands');
-            if (!commands?.execute) throw new Error('Commands runtime unavailable');
-            const outcome = await commands.execute(agent, commandLine, [], AbortSignal.timeout(15_000));
+            const outcome = await executeSessionCommand(webScope, agent, commandLine, 15_000);
             return sendJson(res, 200, { ok: true, outcome });
           }
 

@@ -66,6 +66,8 @@
     "hubOpenDebateBtn": "打开更好的自动化",
     "hubPendingSuffix": "（待生效）",
     "hubToggleError": "切换失败",
+    "hubPlanUnsupported": "当前预设不支持 /plan",
+    "hubPlanUnsupportedFallback": "当前预设不含 /plan，已单开 Grill",
     "errWorkbenchTabDisabled": "侧边栏“更好的自动化”标签页已在设置中停用",
     "errSidebarMissing": "未检测到可用的侧边栏服务 (dsh-better-sidebar)"
   }

@@ -66,6 +66,8 @@
     "hubOpenDebateBtn": "Open Better Automation",
     "hubPendingSuffix": " (pending)",
     "hubToggleError": "Switch failed",
+    "hubPlanUnsupported": "Current preset lacks /plan",
+    "hubPlanUnsupportedFallback": "Preset lacks /plan; enabled Grill",
     "errWorkbenchTabDisabled": "The \"Better Automation\" sidebar tab is disabled in settings",
     "errSidebarMissing": "Better Sidebar service (dsh-better-sidebar) is not available"
   }

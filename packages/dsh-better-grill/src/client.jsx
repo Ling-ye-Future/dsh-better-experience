@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   buildRemoteCommandExecutor,
+  effectiveProjectionActive as effectiveActive,
   ensureStyles,
   getComposerHubActive,
-  resolveHostApiUrl,
+  postHostJson,
+  resolveComposerSessionId,
   subscribeComposerHubActive,
+  togglePlanGrillModes,
 } from '@local/dsh-better-shared/client';
 import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
@@ -17,11 +20,7 @@ const SLOT_NAME = 'conversation.input.right';
 const COMBINED_CSS = `${minimalistCss}\n${css}`;
 
 export const inject = ['slots', 'locale'];
-
-export function effectiveActive(projection) {
-  if (!projection || typeof projection !== 'object') return false;
-  return Boolean(projection.pending ? !projection.active : projection.active);
-}
+export { effectiveActive };
 
 function BoltIcon() {
   return (
@@ -53,7 +52,7 @@ export function GrillCapsuleControl(props) {
     t: rawT,
     locked = false,
   } = props;
-  const sessionId = injectedSessionId ?? props.session?.id;
+  const sessionId = resolveComposerSessionId(ctx, injectedSessionId ?? props.session?.id);
   const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
   const hubActive = useSyncExternalStore(
     subscribeComposerHubActive,
@@ -99,14 +98,7 @@ export function GrillCapsuleControl(props) {
   const refreshFallback = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
     try {
-      const response = await fetch(resolveHostApiUrl(ctx, 'grill-me/api/state'), {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId }),
-      });
-      if (!response.ok) return;
-      const payload = await response.json();
+      const payload = await postHostJson(ctx, 'grill-me/api/state', { sessionId });
       if (mountedRef.current && payload?.ok) {
         if (typeof payload.config?.showComposerCapsule === 'boolean') {
           setShowCapsuleInConfig(payload.config.showComposerCapsule);
@@ -169,42 +161,35 @@ export function GrillCapsuleControl(props) {
 
   const toggleMode = async (target) => {
     if (busy || locked) return;
-    const desired = target === 'both' ? !bothOn : target === 'plan' ? !planOn : !grillOn;
     setBusy(true);
     setError('');
     try {
-      if (typeof executeCommand === 'function') {
-        if ((target === 'both' || target === 'plan') && planOn !== desired) {
-          const err = await executeCommand(desired ? '/plan' : '/plan off');
-          if (err) throw new Error(err);
-        }
-        const grillAfterPlan = (target === 'both' && !desired && planOn && autoExitWithPlan && !planView?.pending)
-          ? false
-          : grillOn;
-        if ((target === 'both' || target === 'grill') && grillAfterPlan !== desired) {
-          const err = await executeCommand(desired ? '/grill-me' : '/grill-me off');
-          if (err) throw new Error(err);
-        }
+      const out = await togglePlanGrillModes({
+        ctx,
+        sessionId,
+        target,
+        planView,
+        grillView,
+        autoExitWithPlan,
+        executeCommand,
+      });
+      if (out.usedRpc) {
         if (!hasLiveProjections) await refreshFallback();
-      } else if (typeof fetch === 'function') {
-        const res = await fetch(resolveHostApiUrl(ctx, 'grill-me/api/toggle'), {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId, target, active: desired }),
+      } else if (mountedRef.current && (out.plan || out.grill)) {
+        setFallbackState({
+          plan: out.plan ?? { active: false, pending: false },
+          grill: out.grill ?? { active: false, pending: false },
         });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-        if (mountedRef.current) {
-          setFallbackState({
-            plan: data.plan ?? { active: false, pending: false },
-            grill: data.grill ?? { active: false, pending: false },
-          });
-        }
+      }
+      if (out.planUnsupported && mountedRef.current) {
+        setError(t('planUnsupportedFallback'));
       }
     } catch (err) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err?.code === 'plan-unsupported'
+          ? t('planUnsupported')
+          : (err instanceof Error ? err.message : String(err));
+        setError(msg);
       }
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -354,7 +339,7 @@ export function GrillCapsuleControl(props) {
 
       {error && (
         <span className="dgm-error" role="status" title={error}>
-          {t('toggleFailed')}
+          {(error === t('planUnsupported') || error === t('planUnsupportedFallback')) ? error : t('toggleFailed')}
         </span>
       )}
     </span>
@@ -370,7 +355,8 @@ export function apply(ctx) {
     id: PLUGIN_ID,
     order: 950,
     locale: LOCALE_NS,
-    inject: (sessionId) => {
+    inject: (rawSessionId) => {
+      const sessionId = resolveComposerSessionId(ctx, rawSessionId);
       const executeCommand = buildRemoteCommandExecutor(ctx, sessionId);
       return {
         ctx,

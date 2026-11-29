@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   buildRemoteCommandExecutor,
+  effectiveProjectionActive as effectiveActive,
   ensureStyles,
   getComposerHubActive,
+  resolveComposerSessionId,
   resolveHostApiUrl,
   subscribeComposerHubActive,
 } from '@local/dsh-better-shared/client';
@@ -54,10 +56,7 @@ async function callToolkitRpc(payload, rpcUrl) {
   return data;
 }
 
-export function effectiveActive(projection) {
-  if (!projection || typeof projection !== 'object') return false;
-  return Boolean(projection.pending ? !projection.active : projection.active);
-}
+export { effectiveActive };
 
 function RocketIcon() {
   return (
@@ -698,7 +697,8 @@ export function apply(ctx) {
     id: `${PLUGIN_ID}:boost`,
     order: 955,
     locale: LOCALE_NS,
-    inject: (sessionId) => {
+    inject: (rawSessionId) => {
+      const sessionId = resolveComposerSessionId(ctx, rawSessionId);
       const executeCommand = buildRemoteCommandExecutor(ctx, sessionId);
       return {
         sessionId,

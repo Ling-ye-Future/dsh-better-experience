@@ -46,14 +46,59 @@ export function resolveHostApiUrl(ctx, routePath) {
   return `/${clean}`;
 }
 
+export function effectiveProjectionActive(projection) {
+  if (!projection || typeof projection !== 'object') return false;
+  return Boolean(projection.pending ? !projection.active : projection.active);
+}
+
+export function resolveComposerSessionId(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return '';
+  const sessions = readClientService(ctx, 'sessions');
+  try {
+    if (typeof sessions?.subagentAddress === 'function' && sessions.subagentAddress(sessionId) !== undefined) {
+      return '';
+    }
+    if (sessions?.list?.getSnapshot?.()?.byId?.[sessionId]?.origin === 'subagent') {
+      return '';
+    }
+    const snap = sessions?.binding?.(sessionId)?.session?.getSnapshot?.();
+    if (snap && snap.subagent !== null && snap.subagent !== undefined) {
+      return '';
+    }
+  } catch {
+    // Ignore optional store read errors in lightweight test mocks.
+  }
+  return sessionId;
+}
+
+export async function postHostJson(ctx, routePath, payload) {
+  const res = await fetch(resolveHostApiUrl(ctx, routePath), {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.ok === false) {
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    if (data?.code) err.code = data.code;
+    throw err;
+  }
+  return data;
+}
+
 export function buildRemoteCommandExecutor(ctx, sessionId) {
-  const remoteCommands = readClientService(ctx, 'remote.commands');
-  if (typeof remoteCommands?.execute !== 'function' || !sessionId) return null;
+  const activeSessionId = resolveComposerSessionId(ctx, sessionId);
+  const remoteCommands = readClientService(ctx, 'remote.commands')
+    ?? readClientService(ctx, 'remote')?.commands;
+  if (typeof remoteCommands?.execute !== 'function' || !activeSessionId) return null;
   return async (commandText) => {
-    const result = await remoteCommands.execute(
-      { sessionId, text: commandText, attachments: [] },
-      { signal: AbortSignal.timeout(10_000) },
-    );
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(10_000)
+      : undefined;
+    const result = signal
+      ? await remoteCommands.execute(activeSessionId, commandText, [], signal)
+      : await remoteCommands.execute(activeSessionId, commandText, []);
     if (result?.ok === false) {
       const code = result.error?.code ? ` (${result.error.code})` : '';
       return `${result.error?.message || 'Command failed'}${code}`;
@@ -61,11 +106,63 @@ export function buildRemoteCommandExecutor(ctx, sessionId) {
     if (result?.value === undefined) {
       return `Unknown command: ${commandText}`;
     }
-    if (result?.value?.kind === 'error') {
-      return result.value.text || 'Command rejected';
+    const outcome = result.value?.result ?? result.value;
+    if (outcome?.kind === 'error') {
+      return outcome.text || 'Command rejected';
     }
     return null;
   };
+}
+
+export async function togglePlanGrillModes({
+  ctx,
+  sessionId,
+  target,
+  planView,
+  grillView,
+  autoExitWithPlan = true,
+  executeCommand,
+}) {
+  const planOn = effectiveProjectionActive(planView);
+  const grillOn = effectiveProjectionActive(grillView);
+  const desired = target === 'both' ? !(planOn && grillOn) : target === 'plan' ? !planOn : !grillOn;
+
+  if (typeof executeCommand === 'function') {
+    let planUnsupported = false;
+    if ((target === 'both' || target === 'plan') && planOn !== desired) {
+      const err = await executeCommand(desired ? '/plan' : '/plan off');
+      if (err) {
+        const isMissingPlan = /^Unknown command:\s*\/plan\b/i.test(err);
+        if (target === 'both' && desired && isMissingPlan) {
+          planUnsupported = true;
+        } else {
+          const error = new Error(err);
+          if (isMissingPlan) error.code = 'plan-unsupported';
+          throw error;
+        }
+      }
+    }
+    const grillAfterPlan = (target === 'both' && !desired && !planUnsupported && planOn && autoExitWithPlan && !planView?.pending)
+      ? false
+      : grillOn;
+    if ((target === 'both' || target === 'grill') && grillAfterPlan !== desired) {
+      const err = await executeCommand(desired ? '/grill-me' : '/grill-me off');
+      if (err) throw new Error(err);
+    }
+    return { usedRpc: true, planUnsupported };
+  }
+
+  if (typeof fetch === 'function') {
+    const data = await postHostJson(ctx, 'grill-me/api/toggle', { sessionId, target, active: desired });
+    return {
+      usedRpc: false,
+      planUnsupported: Boolean(data.planUnsupported),
+      plan: data.plan,
+      grill: data.grill,
+    };
+  }
+
+  return { usedRpc: false, planUnsupported: false };
 }
 
 export function getComposerHubActive() {

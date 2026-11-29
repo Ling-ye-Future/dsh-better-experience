@@ -116,13 +116,32 @@ export async function resolveSessionCwd(ctx, sessionId, { real = false } = {}) {
 }
 
 export async function resolveSessionAgent(ctx, sessionId) {
-  const typert = readService(ctx, 'typert');
-  if (typeof typert?.lookups?.resolve === 'function') {
-    return typert.lookups.resolve('agent', sessionId);
-  }
   const direct = readService(ctx, 'agents')?.get?.(sessionId);
   if (direct) return direct;
+  const typert = readService(ctx, 'typert');
+  const agentLookup = typert?.lookups?.get?.('agent');
+  if (typeof agentLookup?.resolve === 'function') {
+    const resolved = await agentLookup.resolve(sessionId);
+    if (resolved) return resolved;
+  }
+  if (typeof typert?.lookups?.resolve === 'function') {
+    const legacyResolved = await typert.lookups.resolve('agent', sessionId);
+    if (legacyResolved) return legacyResolved;
+  }
   throw new Error(`Unable to resolve live agent for session "${sessionId}"`);
+}
+
+export async function executeSessionCommand(ctx, agent, commandLine, timeoutMs = 10_000) {
+  const commands = readService(agent?.ctx, 'commands') ?? readService(ctx, 'commands');
+  if (!commands || typeof commands.execute !== 'function') {
+    throw new Error('Commands runtime is unavailable');
+  }
+  const outcome = await commands.execute(agent, commandLine, [], AbortSignal.timeout(timeoutMs));
+  const result = outcome?.result ?? outcome;
+  if (result?.kind === 'error') {
+    throw new Error(result.text || `Command rejected: ${commandLine}`);
+  }
+  return outcome;
 }
 
 export async function buildLlmUserMessage(rawText, attachments = []) {

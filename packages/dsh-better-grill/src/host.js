@@ -4,6 +4,7 @@ import {
   checkAdmission,
   createCommandToggleProjection,
   effectiveProjectionActive,
+  executeSessionCommand,
   readEffectiveProjection,
   readJsonBody,
   readService,
@@ -209,20 +210,34 @@ export function apply(ctx, rawConfig) {
             ? active
             : (target === 'both' ? !(curPlan && curGrill) : target === 'plan' ? !curPlan : !curGrill);
 
-          const commands = readService(agent?.ctx, 'commands') ?? readService(webScope, 'commands');
-          if (!commands || typeof commands.execute !== 'function') {
-            throw new Error('Commands runtime is unavailable');
-          }
-          const signal = AbortSignal.timeout(10_000);
+          let planUnsupported = false;
           if ((target === 'both' || target === 'plan') && curPlan !== desired) {
-            await commands.execute(agent, desired ? '/plan' : '/plan off', [], signal);
+            const planOutcome = await executeSessionCommand(webScope, agent, desired ? '/plan' : '/plan off');
+            if (planOutcome === undefined) {
+              if (target === 'both' && desired) {
+                planUnsupported = true;
+              } else {
+                return sendJson(res, 422, {
+                  ok: false,
+                  code: 'plan-unsupported',
+                  error: 'Current agent preset does not support /plan',
+                });
+              }
+            }
           }
           const afterPlan = readModeSnapshot(webScope, sessionId);
           const grillNow = effectiveProjectionActive(afterPlan.grill);
           if ((target === 'both' || target === 'grill') && grillNow !== desired) {
-            await commands.execute(agent, desired ? '/grill-me' : '/grill-me off', [], signal);
+            const grillOutcome = await executeSessionCommand(webScope, agent, desired ? '/grill-me' : '/grill-me off');
+            if (grillOutcome === undefined) {
+              throw new Error('Unknown command: /grill-me');
+            }
           }
-          return sendJson(res, 200, { ok: true, ...readModeSnapshot(webScope, sessionId) });
+          return sendJson(res, 200, {
+            ok: true,
+            ...(planUnsupported ? { planUnsupported: true } : {}),
+            ...readModeSnapshot(webScope, sessionId),
+          });
         } catch (error) {
           return sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
         }

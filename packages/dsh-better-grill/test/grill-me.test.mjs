@@ -268,7 +268,10 @@ test('host plugin registers /grill-me command, steers message, and handles HTTP 
     },
     async execute(_agent, line) {
       executedCommands.push(line);
-      if (line === '/plan') planActive = true;
+      if (line === '/plan') {
+        if (mockSession.noPlanPreset) return undefined;
+        planActive = true;
+      }
       if (line === '/plan off') {
         planActive = false;
         grillState = registeredProj.apply(grillState, { type: 'plan/mode', data: { active: false } });
@@ -387,6 +390,18 @@ test('host plugin registers /grill-me command, steers message, and handles HTTP 
   const toggledOff = await invokeRoute('/grill-me/api/toggle', { sessionId: 's-1', target: 'both' });
   assert.equal(toggledOff.json.plan.active, false);
   assert.equal(toggledOff.json.grill.active, false);
+
+  // Preset lacking /plan degrades gracefully on target="both" and returns 422 on target="plan"
+  mockSession.noPlanPreset = true;
+  const planOnlyMissing = await invokeRoute('/grill-me/api/toggle', { sessionId: 's-1', target: 'plan', active: true });
+  assert.equal(planOnlyMissing.status, 422);
+  assert.equal(planOnlyMissing.json.code, 'plan-unsupported');
+
+  const bothDegraded = await invokeRoute('/grill-me/api/toggle', { sessionId: 's-1', target: 'both', active: true });
+  assert.equal(bothDegraded.status, 200);
+  assert.equal(bothDegraded.json.planUnsupported, true);
+  assert.equal(bothDegraded.json.plan.active, false);
+  assert.equal(bothDegraded.json.grill.active, true);
 });
 
 test('built client bundle loads via __ModuleLoader__, uses .dsh-sdot & ARIA semantics, and yields without CSS injection when hubActive', async () => {
@@ -459,4 +474,14 @@ test('built client bundle loads via __ModuleLoader__, uses .dsh-sdot & ARIA sema
   } finally {
     delete sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__;
   }
+
+  // Yields cleanly on subagent sessions
+  const subagentYielded = renderToStaticMarkup(
+    React.createElement(exportsObj.GrillCapsuleControl, {
+      ctx: { sessions: { subagentAddress: id => (id === 'sub-9' ? { rootId: 'r-1' } : undefined) } },
+      sessionId: 'sub-9',
+      useProjection: () => ({ active: true, pending: false }),
+    }),
+  );
+  assert.equal(subagentYielded, '');
 });

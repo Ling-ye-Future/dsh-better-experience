@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import {
+  buildRemoteCommandExecutor,
+  resolveComposerSessionId,
+  togglePlanGrillModes,
+} from '../src/client.js';
+import {
   createCommandToggleProjection,
   detectGateToolInEvent,
   effectiveProjectionActive,
+  executeSessionCommand,
   readVolatile,
+  resolveSessionAgent,
 } from '../src/host.js';
 import { extractTocItems, remarkHeadingSlugs } from '../src/markdown.js';
 import { resolveWorkspaceLink } from '../src/workspace-path.js';
@@ -110,4 +117,96 @@ test('createCommandToggleProjection aligns step/start, command/run, command/done
   autoExit = true;
   s = proj.apply(s, { type: 'plan/mode', data: { active: false } });
   assert.equal(s.active, false);
+});
+
+test('buildRemoteCommandExecutor, resolveComposerSessionId, togglePlanGrillModes, and resolveSessionAgent match DSH 0.2.2-rc.5 contracts', async () => {
+  const calls = [];
+  const tokenController = new AbortController();
+  const mockCtx = {
+    sessions: {
+      subagentAddress: id => (id === 'sub-1' ? { rootId: 's-root', childId: 'sub-1' } : undefined),
+    },
+    remote: {
+      commands: {
+        async execute(...args) {
+          if (args.length !== 3 && args.length !== 4) {
+            throw new Error(`client api: commands/execute expected 3 business argument(s) plus an optional AbortSignal, got ${args.length}`);
+          }
+          const [agentId, line, attachments, callerSignal] = args;
+          if (args.length === 4 && callerSignal !== undefined) {
+            // Exact runtime check performed by @deepseek-ai/dsh-api-gateway prepareInvocation:
+            AbortSignal.any([tokenController.signal, callerSignal]);
+          }
+          calls.push({ agentId, line, attachments, isAbortSignal: callerSignal instanceof AbortSignal });
+          if (line === '/plan' && agentId === 's-no-plan') {
+            return { ok: true, value: undefined };
+          }
+          if (line === '/grill-me bad') {
+            return { ok: true, value: { commandId: 'c-err', result: { kind: 'error', text: 'Bad syntax' } } };
+          }
+          return { ok: true, value: { commandId: 'c-ok', result: { kind: 'success', text: 'ok' } } };
+        },
+      },
+    },
+  };
+
+  assert.equal(resolveComposerSessionId(mockCtx, 's-root'), 's-root');
+  assert.equal(resolveComposerSessionId(mockCtx, 'sub-1'), '');
+  assert.equal(buildRemoteCommandExecutor(mockCtx, 'sub-1'), null);
+
+  const execRoot = buildRemoteCommandExecutor(mockCtx, 's-root');
+  assert.equal(await execRoot('/plan'), null);
+  assert.deepEqual(calls[0], { agentId: 's-root', line: '/plan', attachments: [], isAbortSignal: true });
+  assert.equal(await execRoot('/grill-me bad'), 'Bad syntax');
+
+  // Graceful degradation when custom preset lacks /plan
+  const execNoPlan = buildRemoteCommandExecutor(mockCtx, 's-no-plan');
+  const degraded = await togglePlanGrillModes({
+    ctx: mockCtx,
+    sessionId: 's-no-plan',
+    target: 'both',
+    planView: { active: false, pending: false },
+    grillView: { active: false, pending: false },
+    executeCommand: execNoPlan,
+  });
+  assert.deepEqual(degraded, { usedRpc: true, planUnsupported: true });
+  assert.equal(calls.at(-1)?.line, '/grill-me');
+
+  await assert.rejects(
+    () => togglePlanGrillModes({
+      ctx: mockCtx,
+      sessionId: 's-no-plan',
+      target: 'plan',
+      planView: { active: false, pending: false },
+      grillView: { active: false, pending: false },
+      executeCommand: execNoPlan,
+    }),
+    err => err?.code === 'plan-unsupported',
+  );
+
+  // Host dormant session wakeup via typert.lookups.get('agent').resolve(sessionId)
+  const dormantAgent = {
+    session: { header: { id: 's-dormant' } },
+    ctx: {
+      commands: {
+        async execute(_a, cmd) {
+          if (cmd === '/reject') return { commandId: 'x', result: { kind: 'error', text: 'Denied' } };
+          return { commandId: 'x', result: { kind: 'success', text: 'Applied' } };
+        },
+      },
+    },
+  };
+  const hostCtx = {
+    agents: { get: () => undefined },
+    typert: {
+      lookups: {
+        get: key => (key === 'agent' ? { resolve: async id => (id === 's-dormant' ? dormantAgent : undefined) } : undefined),
+      },
+    },
+  };
+  const woken = await resolveSessionAgent(hostCtx, 's-dormant');
+  assert.equal(woken, dormantAgent);
+  const cmdOut = await executeSessionCommand(hostCtx, woken, '/grill-me');
+  assert.equal(cmdOut.result.kind, 'success');
+  await assert.rejects(() => executeSessionCommand(hostCtx, woken, '/reject'), /Denied/);
 });

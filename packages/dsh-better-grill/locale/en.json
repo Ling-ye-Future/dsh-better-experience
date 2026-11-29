@@ -12,6 +12,8 @@
     "moreTitle": "Open individual Plan / Grill switches",
     "menuHeading": "Collaboration Modes",
     "pendingSuffix": " (pending)",
-    "toggleFailed": "Failed to switch mode"
+    "toggleFailed": "Failed to switch mode",
+    "planUnsupported": "Current preset lacks /plan",
+    "planUnsupportedFallback": "Preset lacks /plan; enabled Grill"
   }
 }

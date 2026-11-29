@@ -224,7 +224,7 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
   }
 
   const suitePkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
-  assert.equal(suitePkg.version, '0.2.13');
+  assert.equal(suitePkg.version, '0.2.14');
   assert.equal(
     suitePkg.dsh.client.inject.includes('dsh-better-sidebar'),
     false,
@@ -328,6 +328,8 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
         this.detail = init?.detail;
       }
     },
+    AbortController,
+    AbortSignal,
     console,
   };
   vm.runInNewContext(clientCode, sandbox);
@@ -386,7 +388,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.match(zhHtml, />自动化与工具</);
   assert.match(zhHtml, />文档与工作区</);
   assert.match(zhHtml, />上下文与通知</);
-  assert.match(zhHtml, /@local\/dsh-better-grill@0\.2\.1/);
+  assert.match(zhHtml, /@local\/dsh-better-grill@0\.2\.2/);
   assert.match(zhHtml, /dbe-row-desc/);
   assert.match(zhHtml, /需 Better Sidebar/);
   assert.doesNotMatch(zhHtml, /class="dbe-row"[^>]*title=/);
@@ -441,6 +443,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.doesNotMatch(idleHubHtml, /dbe-hub-supervise/);
 
   const openedTabs = [];
+  const rpcExecCalls = [];
   let registeredHubSlot = null;
   let delayedInjectCb = null;
   exportsObj.apply({
@@ -448,6 +451,23 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
     locale: {
       register() { return () => {}; },
       bind: () => (k => k),
+    },
+    sessions: {
+      subagentAddress: id => (id === 'sub-child-1' ? { rootId: 'sess-hub-open' } : undefined),
+    },
+    remote: {
+      commands: {
+        async execute(...args) {
+          if (args.length !== 3 && args.length !== 4) {
+            throw new Error(`Expected 3 or 4 args, got ${args.length}`);
+          }
+          if (args.length === 4 && args[3] !== undefined) {
+            AbortSignal.any([new AbortController().signal, args[3]]);
+          }
+          rpcExecCalls.push(args.slice(0, 3));
+          return { ok: true, value: { commandId: 'c1', result: { kind: 'success' } } };
+        },
+      },
     },
     slots: {
       inject(_name, cb) { cb(); },
@@ -462,8 +482,17 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.ok(registeredHubSlot);
   assert.equal(sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__, true);
 
+  // Verify positional DSH 0.2.2-rc.5 remote.commands.execute & subagent filtering in SuiteComposerHub slot inject
+  const subProps = registeredHubSlot.meta.inject('sub-child-1');
+  assert.equal(subProps.sessionId, '');
+  assert.equal(subProps.executeCommand, undefined);
+  assert.equal(renderToStaticMarkup(React.createElement(exportsObj.SuiteComposerHub, subProps)), '');
+
   // Simulate betterSidebar mounting AFTER SuiteComposerHub's slot inject already ran
   const injectedProps = registeredHubSlot.meta.inject('sess-hub-open');
+  assert.equal(typeof injectedProps.executeCommand, 'function');
+  assert.equal(await injectedProps.executeCommand('/grill-me'), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(rpcExecCalls)), [['sess-hub-open', '/grill-me', []]]);
   assert.equal(typeof injectedProps.openDebateWorkbench, 'function');
   assert.ok(delayedInjectCb);
   delayedInjectCb({

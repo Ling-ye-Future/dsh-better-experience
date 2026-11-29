@@ -12,6 +12,8 @@
     "moreTitle": "展开细分模式开关（单开 Plan 或 Grill）",
     "menuHeading": "细分协作开关",
     "pendingSuffix": "（待生效）",
-    "toggleFailed": "模式切换失败"
+    "toggleFailed": "模式切换失败",
+    "planUnsupported": "当前预设不支持 /plan",
+    "planUnsupportedFallback": "当前预设不含 /plan，已单开 Grill"
   }
 }
