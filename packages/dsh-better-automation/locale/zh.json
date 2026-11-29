@@ -80,7 +80,6 @@
     "autoDispatchedGroup": "已派发群聊",
     "autoYieldedTag": "自动避让",
     "autoAnomalyTag": "异常提醒",
-    "autoRoundDone": "已完成核查",
     "agentLabel": "成员 {num}",
     "agentTaskPlaceholder": "填写成员 {num} 负责的具体工作（如：排查超时原因并核对日志）…",
     "agentModelBtn": "模型",

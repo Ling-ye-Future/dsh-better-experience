@@ -9,7 +9,7 @@
 已取得本地 `.tgz` 时，可在 PowerShell 中执行：
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-automation-0.2.9.tgz" -ErrorAction Stop).Path
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-automation-0.2.10.tgz" -ErrorAction Stop).Path
 dsh plugin --profile desktop add "$archive"
 ```
 

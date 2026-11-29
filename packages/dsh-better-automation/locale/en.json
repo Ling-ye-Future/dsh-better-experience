@@ -80,7 +80,6 @@
     "autoDispatchedGroup": "Sent to Group",
     "autoYieldedTag": "Yielded",
     "autoAnomalyTag": "Anomaly",
-    "autoRoundDone": "Check completed",
     "agentLabel": "Member {num}",
     "agentTaskPlaceholder": "What should Member {num} inspect or solve?...",
     "agentModelBtn": "Model",

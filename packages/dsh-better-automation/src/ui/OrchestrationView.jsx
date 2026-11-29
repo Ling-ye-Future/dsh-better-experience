@@ -373,6 +373,8 @@ function WorkflowCanvas({
   t,
   nowMs,
   busy,
+  customNodePos = {},
+  setCustomNodePos,
   activeCollabId,
   activeAutoId,
   triggerItems,
@@ -395,9 +397,9 @@ function WorkflowCanvas({
   onAuditNow,
 }) {
   const [shellWidth, setShellWidth] = useState(368);
-  const [customPos, setCustomPos] = useState({});
   const [viewport, setViewport] = useState({ x: 0, y: 0, scale: 1 });
   const [isPanning, setIsPanning] = useState(false);
+  const [draggingNodeId, setDraggingNodeId] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState('');
 
   const shellRef = useRef(null);
@@ -407,6 +409,17 @@ function WorkflowCanvas({
   viewportRef.current = viewport;
 
   const vertical = shellWidth < 600;
+  const orientPrefix = vertical ? 'v:' : 'h:';
+
+  const hasCustomInOrient = useMemo(
+    () => Object.keys(customNodePos).some(k => k.startsWith(orientPrefix)),
+    [customNodePos, orientPrefix],
+  );
+  const hasCustomRef = useRef(hasCustomInOrient);
+  hasCustomRef.current = hasCustomInOrient;
+
+  const customPosRef = useRef(customNodePos);
+  customPosRef.current = customNodePos;
 
   const graph = useMemo(() => buildWorkflowGraph({
     t,
@@ -444,22 +457,26 @@ function WorkflowCanvas({
     contractSourceId,
   ]);
 
+  const nodesRef = useRef(graph.nodes);
+  nodesRef.current = graph.nodes;
+
   const resolvedRects = useMemo(() => {
     const map = new Map();
     let maxX = 360;
     let maxY = 260;
     for (const n of graph.nodes) {
-      const override = customPos[n.id];
+      const override = customNodePos[`${orientPrefix}${n.id}`];
       const x = override ? override.x : n.x;
       const y = override ? override.y : n.y;
       map.set(n.id, { x, y, w: n.w, h: n.h });
       if (x + n.w > maxX) maxX = x + n.w;
       if (y + n.h > maxY) maxY = y + n.h;
     }
-    return { map, maxX: maxX + 28, maxY: maxY + 32 };
-  }, [graph.nodes, customPos]);
+    return { map, maxX: maxX + 36, maxY: maxY + 36 };
+  }, [graph.nodes, customNodePos, orientPrefix]);
 
-  const fitView = useCallback((overrideMap = null) => {
+  // Decoupled from customNodePos and timer ticks so dragging a node NEVER triggers auto-reset
+  const fitView = useCallback((overridePos = null) => {
     const el = shellRef.current;
     if (!el) return;
     const cw = el.clientWidth || 368;
@@ -468,9 +485,9 @@ function WorkflowCanvas({
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    const lookup = overrideMap !== null ? overrideMap : customPos;
-    for (const n of graph.nodes) {
-      const p = lookup[n.id] || n;
+    const lookup = overridePos !== null ? overridePos : (customPosRef.current || {});
+    for (const n of nodesRef.current) {
+      const p = lookup[`${orientPrefix}${n.id}`] || n;
       if (p.x < minX) minX = p.x;
       if (p.y < minY) minY = p.y;
       if (p.x + n.w > maxX) maxX = p.x + n.w;
@@ -484,7 +501,7 @@ function WorkflowCanvas({
     const x = Math.round((cw - gw * scale) / 2 - minX * scale);
     const y = Math.max(8, Math.round((ch - gh * scale) / 2 - minY * scale));
     setViewport({ x, y, scale: Number(scale.toFixed(3)) });
-  }, [graph.nodes, customPos]);
+  }, [orientPrefix]);
 
   useEffect(() => {
     const el = shellRef.current;
@@ -494,16 +511,17 @@ function WorkflowCanvas({
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect?.width || el.clientWidth;
       if (w > 120) setShellWidth(Math.round(w));
-      if (!userAdjustedRef.current) fitView();
+      if (!userAdjustedRef.current && !hasCustomRef.current) fitView();
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, [fitView]);
 
-  const nodeSignature = `${vertical ? 'v' : 'h'}:${graph.nodes.map(n => n.id).join('|')}`;
+  const nodeSignature = `${orientPrefix}${graph.nodes.map(n => n.id).join('|')}`;
   useEffect(() => {
-    setCustomPos({});
-    if (!userAdjustedRef.current) fitView({});
+    if (!userAdjustedRef.current && !hasCustomRef.current) {
+      fitView();
+    }
   }, [nodeSignature, fitView]);
 
   useEffect(() => {
@@ -547,9 +565,11 @@ function WorkflowCanvas({
 
   const startNodeInteraction = (ev, node, rect) => {
     if (ev.button !== undefined && ev.button !== 0) return;
+    ev.preventDefault();
     ev.stopPropagation();
     dragRef.current = {
       mode: 'node',
+      posKey: `${orientPrefix}${node.id}`,
       nodeId: node.id,
       nodeKind: node.kind,
       startX: ev.clientX,
@@ -558,6 +578,7 @@ function WorkflowCanvas({
       origY: rect.y,
       moved: false,
     };
+    setDraggingNodeId(node.id);
     shellRef.current?.setPointerCapture?.(ev.pointerId);
   };
 
@@ -571,26 +592,36 @@ function WorkflowCanvas({
         d.moved = true;
         userAdjustedRef.current = true;
       }
-      setViewport(prev => ({ ...prev, x: Math.round(d.origX + dx), y: Math.round(d.origY + dy) }));
-    } else if (d.mode === 'node') {
-      if (!d.moved && Math.hypot(dx, dy) >= 4) d.moved = true;
       if (d.moved) {
+        setViewport(prev => ({ ...prev, x: Math.round(d.origX + dx), y: Math.round(d.origY + dy) }));
+      }
+    } else if (d.mode === 'node') {
+      if (!d.moved && Math.hypot(dx, dy) >= 3) {
+        d.moved = true;
+        userAdjustedRef.current = true;
+      }
+      if (d.moved && typeof setCustomNodePos === 'function') {
         const sc = viewportRef.current.scale || 1;
-        setCustomPos(prev => ({
+        const nextX = Math.round(d.origX + dx / sc);
+        const nextY = Math.round(d.origY + dy / sc);
+        setCustomNodePos(prev => ({
           ...prev,
-          [d.nodeId]: {
-            x: Math.round(d.origX + dx / sc),
-            y: Math.round(d.origY + dy / sc),
-          },
+          [d.posKey]: { x: nextX, y: nextY },
         }));
       }
     }
   };
 
-  const finishDrag = () => {
+  const finishDrag = (ev) => {
     const d = dragRef.current;
     dragRef.current = null;
     setIsPanning(false);
+    setDraggingNodeId('');
+    try {
+      if (ev?.pointerId !== undefined) shellRef.current?.releasePointerCapture?.(ev.pointerId);
+    } catch {
+      // Ignore if pointer was not captured.
+    }
     if (!d) return;
     if (d.mode === 'pan' && !d.moved) {
       setSelectedNodeId('');
@@ -601,6 +632,20 @@ function WorkflowCanvas({
         setSelectedNodeId(prev => (prev === d.nodeId ? '' : d.nodeId));
       }
     }
+  };
+
+  const handleResetLayout = () => {
+    userAdjustedRef.current = false;
+    if (typeof setCustomNodePos === 'function') {
+      setCustomNodePos((prev) => {
+        const next = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (!k.startsWith(orientPrefix)) next[k] = v;
+        }
+        return next;
+      });
+    }
+    fitView({});
   };
 
   const zoomBy = (factor) => {
@@ -654,12 +699,20 @@ function WorkflowCanvas({
           className="dad-btn-ghost dad-btn-xs"
           onClick={() => {
             userAdjustedRef.current = false;
-            setCustomPos({});
-            fitView({});
+            fitView();
           }}
         >
           {t('orchFitView')}
         </button>
+        {hasCustomInOrient && (
+          <button
+            type="button"
+            className="dad-btn-ghost dad-btn-xs"
+            onClick={handleResetLayout}
+          >
+            {t('orchResetLayout')}
+          </button>
+        )}
       </div>
 
       <div
@@ -694,6 +747,7 @@ function WorkflowCanvas({
               data-placeholder={node.placeholder ? 'true' : undefined}
               data-current={String(Boolean(node.current))}
               data-selected={String(selectedNodeId === node.id)}
+              data-dragging={String(draggingNodeId === node.id)}
               style={{ left: rect.x, top: rect.y, width: node.w, height: node.h }}
               onPointerDown={ev => startNodeInteraction(ev, node, rect)}
               onDoubleClick={() => openNodeTarget(node)}
@@ -791,6 +845,8 @@ export function OrchestrationView({
   nowMs,
   busy,
   defaultOrchMode = 'graph',
+  customNodePos = {},
+  setCustomNodePos,
   activeCollabId,
   activeAutoId,
   recentDebates,
@@ -949,6 +1005,8 @@ export function OrchestrationView({
           t={t}
           nowMs={nowMs}
           busy={busy}
+          customNodePos={customNodePos}
+          setCustomNodePos={setCustomNodePos}
           activeCollabId={activeCollabId}
           activeAutoId={activeAutoId}
           triggerItems={triggerItems}

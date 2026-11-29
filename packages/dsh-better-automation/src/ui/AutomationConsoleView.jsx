@@ -1,83 +1,13 @@
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlarmClockMiniIcon,
+  MessageThreadFeed,
   MoreHorizontalIcon,
+  ThreadComposer,
   formatCountdown,
-  formatShortTime,
   parsePositiveInt,
   useDismissiblePopover,
 } from './shared.jsx';
-
-function buildAutoRoundBlocks(messages = [], t) {
-  const blocks = [];
-  let current = null;
-
-  for (const m of messages) {
-    if (!m) continue;
-    if (m.roleId === 'user') {
-      blocks.push({
-        id: m.id,
-        isUser: true,
-        round: m.patrolRound || 0,
-        text: m.text || '',
-        createdAt: m.createdAt || '',
-      });
-      continue;
-    }
-    if (m.roleId === 'system') {
-      const txt = String(m.text ?? '').trim();
-      if (!txt) continue;
-      if (/自动避让/.test(txt)) {
-        blocks.push({
-          id: m.id,
-          round: m.patrolRound || (blocks.filter(b => !b.isUser).length + 1),
-          statusLabel: t('autoYieldedTag'),
-          tone: 'warn',
-          text: txt,
-          systemNote: '',
-          linkedDebateId: m.linkedDebateId || '',
-          citations: [],
-          createdAt: m.createdAt || '',
-        });
-        current = null;
-      } else if (current) {
-        current.systemNote = current.systemNote ? `${current.systemNote} · ${txt}` : txt;
-        if (m.linkedDebateId) current.linkedDebateId = m.linkedDebateId;
-        if (/派发协作任务/.test(txt) || m.linkedDebateId) current.statusLabel = t('autoDispatchedGroup');
-        else if (/派发下一步|提醒主对话/.test(txt)) current.statusLabel = t('autoDispatchedMain');
-      } else {
-        blocks.push({
-          id: m.id,
-          round: m.patrolRound || 0,
-          statusLabel: m.linkedDebateId ? t('autoDispatchedGroup') : '',
-          tone: 'idle',
-          text: txt,
-          systemNote: '',
-          linkedDebateId: m.linkedDebateId || '',
-          citations: [],
-          createdAt: m.createdAt || '',
-        });
-      }
-      continue;
-    }
-
-    const rNum = m.patrolRound || (blocks.filter(b => !b.isUser && b.round > 0).length + 1);
-    current = {
-      id: m.id,
-      round: rNum,
-      statusLabel: t('autoRoundDone'),
-      tone: 'pass',
-      text: m.text || '',
-      systemNote: '',
-      linkedDebateId: m.linkedDebateId || '',
-      citations: m.verifiedCitations || [],
-      createdAt: m.createdAt || '',
-    };
-    blocks.push(current);
-  }
-
-  return blocks.reverse();
-}
 
 export function AutomationConsoleView({
   t,
@@ -118,6 +48,8 @@ export function AutomationConsoleView({
   onInterject,
   streamingEntries,
   activityEntries,
+  foldedMsgIds,
+  onToggleMsgFold,
   openWorkspaceFile,
   onOpenCollab,
   hasFileOpener,
@@ -125,7 +57,6 @@ export function AutomationConsoleView({
   const [taskMenuOpen, setTaskMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
-  const [expandedIds, setExpandedIds] = useState({});
 
   const subbarRef = useRef(null);
   useDismissiblePopover(taskMenuOpen, setTaskMenuOpen, subbarRef);
@@ -136,15 +67,6 @@ export function AutomationConsoleView({
   const patrolIntervalMin = parsePositiveInt(patrolIntervalInput, 60, 1);
   const patrolMaxRuns = parsePositiveInt(patrolMaxRunsInput, 15, 1);
   const botMaxRuns = parsePositiveInt(botMaxRunsInput, 10, 1);
-
-  const roundBlocks = useMemo(
-    () => buildAutoRoundBlocks(activeAuto?.messages || [], t),
-    [activeAuto?.messages, t],
-  );
-  const latestRoundId = useMemo(
-    () => roundBlocks.find(b => !b.isUser)?.id || '',
-    [roundBlocks],
-  );
 
   if (showSetup) {
     return (
@@ -380,7 +302,6 @@ export function AutomationConsoleView({
 
   return (
     <div className="dad-chat-shell">
-      {/* Minimal Single-Line Header */}
       <div ref={subbarRef} className="dad-subbar">
         <button
           type="button"
@@ -508,11 +429,11 @@ export function AutomationConsoleView({
         )}
       </div>
 
-      {/* Flat Status Strip + 2px Thin Progress Line */}
+      {/* Flat Status Header + 2px Thin Progress Line */}
       <div className="dad-flat-header">
         <div className="dad-space-between">
           <span className="dad-label dad-truncate" title={goalTitle}>{goalTitle}</span>
-          <span className="dad-subtle dad-code">
+          <span className="dad-subtle dad-code" style={{ flex: 'none' }}>
             {(isBot ? t('botProgress') : t('patrolProgress'))
               .replace('{current}', String(runCount))
               .replace('{max}', String(maxRuns))}
@@ -581,121 +502,31 @@ export function AutomationConsoleView({
         </div>
       </div>
 
-      {/* Flush Hairline-Divided Round Log */}
-      <div className="dad-flat-list">
-        {streamingEntries.map(stream => (
-          <div key={stream.tempMessageId || stream.roleId} className="dad-flat-row">
-            <div className="dad-space-between dad-subtle">
-              <strong className="dad-label">{stream.roleName} · {t('speakingSuffix')}</strong>
-            </div>
-            <div className="dad-msg-text">{stream.text}</div>
-          </div>
-        ))}
+      {/* Reused Shared Editorial Message Thread */}
+      <MessageThreadFeed
+        t={t}
+        introText={t(isBot ? 'sysBotCreated' : 'sysPatrolCreated').replace('{goal}', goalTitle)}
+        messages={activeAuto.messages || []}
+        participants={activeAuto.participants || []}
+        isAutoThread
+        isTimerPatrol={!isBot}
+        streamingEntries={streamingEntries}
+        activityEntries={activityEntries}
+        foldedMsgIds={foldedMsgIds}
+        onToggleMsgFold={onToggleMsgFold}
+        onOpenLinkedDebate={onOpenCollab}
+        openWorkspaceFile={openWorkspaceFile}
+      />
 
-        {activityEntries.map(act => (
-          <div key={act.roleId} className="dad-flat-row">
-            <div className="dad-subtle">{act.roleName} {act.detail}</div>
-          </div>
-        ))}
-
-        {roundBlocks.length === 0 && streamingEntries.length === 0 ? (
-          <div className="dad-empty">{isBot ? t('modeBotHint') : t('modePatrolHint')}</div>
-        ) : (
-          roundBlocks.map((blk) => {
-            if (blk.isUser) {
-              return (
-                <div key={blk.id} className="dad-flat-row">
-                  <div className="dad-space-between dad-subtle">
-                    <span className="dad-label">我</span>
-                    {blk.createdAt && <span className="dad-code">{formatShortTime(blk.createdAt)}</span>}
-                  </div>
-                  <div className="dad-meta">{blk.text}</div>
-                </div>
-              );
-            }
-
-            const defaultOpen = blk.id === latestRoundId;
-            const open = expandedIds[blk.id] !== undefined ? expandedIds[blk.id] : defaultOpen;
-
-            return (
-              <div
-                key={blk.id}
-                className={`dad-flat-row dad-flat-row-interactive ${blk.tone === 'warn' ? 'dad-left-warn' : ''}`}
-                onClick={() => setExpandedIds(prev => ({ ...prev, [blk.id]: !open }))}
-              >
-                <div className="dad-space-between">
-                  <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-                    {blk.round > 0 && <span className="dad-label dad-code">#{blk.round}</span>}
-                    {blk.statusLabel && <span className="dad-meta">{blk.statusLabel}</span>}
-                    {!open && <span className="dad-subtle dad-truncate">{blk.text}</span>}
-                  </div>
-                  <span className="dad-subtle dad-code">
-                    {blk.createdAt ? formatShortTime(blk.createdAt) : ''} {open ? '▴' : '▾'}
-                  </span>
-                </div>
-
-                {open && (
-                  <div onClick={e => e.stopPropagation()} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    <div className="dad-msg-text">{blk.text}</div>
-                    {blk.systemNote && <div className="dad-subtle">{blk.systemNote}</div>}
-                    {(blk.citations?.length > 0 || blk.linkedDebateId) && (
-                      <div className="dad-row">
-                        {(blk.citations || []).map((vc, idx) => (
-                          <button
-                            key={`${vc.ref}-${idx}`}
-                            type="button"
-                            className="dad-cite-link"
-                            onClick={() => openWorkspaceFile(vc.path)}
-                          >
-                            ↳ {vc.ref}
-                          </button>
-                        ))}
-                        {blk.linkedDebateId && (
-                          <button
-                            type="button"
-                            className="dad-btn-link"
-                            onClick={() => onOpenCollab(blk.linkedDebateId)}
-                          >
-                            {t('viewGroupChatBtn')}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {/* Minimal Bottom Instruction Input */}
-      <div className="dad-chat-composer">
-        <div className="dad-composer-row">
-          <input
-            type="text"
-            className="dad-input"
-            style={{ flex: 1 }}
-            placeholder={isBot ? t('botInterjectPlaceholder') : t('patrolInterjectPlaceholder')}
-            value={interjectInput}
-            onChange={e => setInterjectInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void onInterject(activeAuto.id);
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="dad-btn dad-btn-primary"
-            disabled={busy || !interjectInput.trim()}
-            onClick={() => void onInterject(activeAuto.id)}
-          >
-            {t('autoFollowupBtn')}
-          </button>
-        </div>
-      </div>
+      {/* Reused Shared Bottom Composer */}
+      <ThreadComposer
+        placeholder={isBot ? t('botInterjectPlaceholder') : t('patrolInterjectPlaceholder')}
+        value={interjectInput}
+        onChange={setInterjectInput}
+        onSubmit={() => void onInterject(activeAuto.id)}
+        submitLabel={t('autoFollowupBtn')}
+        disabled={busy}
+      />
     </div>
   );
 }

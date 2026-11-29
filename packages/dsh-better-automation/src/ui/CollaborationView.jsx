@@ -1,5 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { MoreHorizontalIcon, formatShortTime, useDismissiblePopover } from './shared.jsx';
+import { useRef, useState } from 'react';
+import {
+  MessageThreadFeed,
+  MoreHorizontalIcon,
+  ThreadComposer,
+  useDismissiblePopover,
+} from './shared.jsx';
 
 export function CollaborationView({
   t,
@@ -59,22 +64,11 @@ export function CollaborationView({
   const [allFolded, setAllFolded] = useState(false);
 
   const subbarRef = useRef(null);
-  const feedRef = useRef(null);
-  const inputRef = useRef(null);
-
   useDismissiblePopover(sessionMenuOpen, setSessionMenuOpen, subbarRef);
   useDismissiblePopover(moreMenuOpen, setMoreMenuOpen, subbarRef);
 
   const showSetup = !activeGroup || setupOpen;
   const effectiveSetupMode = setupMode === 'template' ? 'template' : 'tasks';
-
-  const participantById = useMemo(() => {
-    const map = new Map();
-    for (const p of activeGroup?.participants || []) {
-      map.set(p.id, p);
-    }
-    return map;
-  }, [activeGroup?.participants]);
 
   const isRunning = Boolean(
     activeGroup && ['blind_round', 'free_debate', 'synthesizing', 'paused'].includes(activeGroup.phase),
@@ -95,23 +89,6 @@ export function CollaborationView({
                 ? t('phaseAborted')
                 : t('phaseError')
     : '';
-
-  const messageCount = activeGroup?.messages?.length || 0;
-  const streamingCount = streamingEntries.length;
-  useEffect(() => {
-    const el = feedRef.current;
-    if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (dist < 140) el.scrollTop = el.scrollHeight;
-  }, [messageCount, streamingCount, activeGroup?.synthesis]);
-
-  const appendMention = (roleId) => {
-    setInterjectInput((prev) => {
-      const prefix = prev && !prev.endsWith(' ') ? `${prev} ` : prev;
-      return `${prefix}@${roleId} `;
-    });
-    inputRef.current?.focus?.();
-  };
 
   if (showSetup) {
     return (
@@ -319,7 +296,6 @@ export function CollaborationView({
 
   return (
     <div className="dad-chat-shell">
-      {/* Single 36px Minimalist Session & Playback Bar */}
       <div ref={subbarRef} className="dad-subbar">
         <button
           type="button"
@@ -397,7 +373,6 @@ export function CollaborationView({
           </button>
         </div>
 
-        {/* Session Switcher Popover (Only Multi-Agent Group Sessions) */}
         {sessionMenuOpen && (
           <div className="dad-popover dad-popover-left" role="menu">
             {groupItems.length === 0 ? (
@@ -429,7 +404,6 @@ export function CollaborationView({
           </div>
         )}
 
-        {/* Overflow Menu */}
         {moreMenuOpen && (
           <div className="dad-popover dad-popover-right" role="menu">
             <div className="dad-space-between" style={{ padding: '4px 8px' }}>
@@ -530,7 +504,6 @@ export function CollaborationView({
         )}
       </div>
 
-      {/* Left-Accent Collapsible Pinned Summary Strip */}
       {activeGroup.synthesis && (
         <div className="dad-pinned-summary">
           <div className="dad-space-between">
@@ -569,185 +542,29 @@ export function CollaborationView({
         </div>
       )}
 
-      {/* Minimalist Editorial Message Thread */}
-      <div ref={feedRef} className="dad-thread-feed">
-        <div className="dad-sys-line">
-          <span>{t('sysGroupCreated').replace('{count}', String(activeGroup.participants?.length || 0))}</span>
-        </div>
+      <MessageThreadFeed
+        t={t}
+        introText={t('sysGroupCreated').replace('{count}', String(activeGroup.participants?.length || 0))}
+        messages={activeGroup.messages || []}
+        participants={activeGroup.participants || []}
+        streamingEntries={streamingEntries}
+        activityEntries={activityEntries}
+        foldedMsgIds={foldedMsgIds}
+        onToggleMsgFold={onToggleMsgFold}
+        onOpenLinkedDebate={onSelectGroup}
+        openWorkspaceFile={openWorkspaceFile}
+      />
 
-        {(activeGroup.messages || []).map((msg) => {
-          if (msg.roleId === 'system') {
-            return (
-              <div key={msg.id} className="dad-sys-line">
-                <span>{msg.text}</span>
-                {msg.linkedDebateId && (
-                  <button
-                    type="button"
-                    className="dad-btn-link"
-                    onClick={() => onSelectGroup(msg.linkedDebateId)}
-                  >
-                    {t('viewGroupChatBtn')}
-                  </button>
-                )}
-              </div>
-            );
-          }
-
-          if (msg.roleId === 'user') {
-            return (
-              <div key={msg.id} className="dad-thread-self">
-                <div className="dad-space-between dad-subtle">
-                  <strong className="dad-label">{msg.roleName || '我'}</strong>
-                  {msg.createdAt && <span className="dad-code">{formatShortTime(msg.createdAt)}</span>}
-                </div>
-                <div className="dad-msg-text">{msg.text}</div>
-              </div>
-            );
-          }
-
-          const participant = participantById.get(msg.roleId);
-          const avatarText = msg.roleAvatar
-            || participant?.avatar
-            || String(msg.roleName || msg.roleId || 'A').slice(0, 1);
-          const isSkeptic = Boolean(participant?.isSkeptic || msg.roleId === 'skeptic');
-          const roleNote = msg.isBlindOpening
-            ? t('blindBadge')
-            : msg.mentionHop > 0
-              ? `${t('hopBadge')} ${msg.mentionHop}/2`
-              : isSkeptic
-                ? t('skepticTag')
-                : '';
-          const isFolded = Boolean(foldedMsgIds[msg.id]);
-
-          return (
-            <div key={msg.id} className="dad-thread-item">
-              <div className="dad-thread-head">
-                <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-                  <span className="dad-mini-avatar" data-skeptic={String(isSkeptic)}>{avatarText}</span>
-                  <strong className="dad-label">{msg.roleName || msg.roleId}</strong>
-                  {roleNote && <span>· {roleNote}</span>}
-                </div>
-
-                <div className="dad-row-nowrap">
-                  {msg.createdAt && <span className="dad-code">{formatShortTime(msg.createdAt)}</span>}
-                  <button
-                    type="button"
-                    className="dad-btn-ghost dad-btn-xs"
-                    onClick={() => onToggleMsgFold(msg.id)}
-                  >
-                    {isFolded ? t('unfoldMsgBtn') : t('foldMsgBtn')}
-                  </button>
-                </div>
-              </div>
-
-              <div className="dad-thread-body">
-                {msg.moderatorNote && !isFolded && (
-                  <div className="dad-subtle">{t('moderatorPrefix')}{msg.moderatorNote}</div>
-                )}
-
-                {isFolded ? (
-                  <div className="dad-msg-folded">{msg.text}</div>
-                ) : (
-                  <div className="dad-msg-text">{msg.text}</div>
-                )}
-
-                {!isFolded && ((msg.verifiedCitations?.length > 0) || (msg.unverifiedClaims?.length > 0)) && (
-                  <div className="dad-row">
-                    {(msg.verifiedCitations || []).map((vc, i) => (
-                      <button
-                        key={`${vc.ref}-${i}`}
-                        type="button"
-                        className="dad-cite-link"
-                        onClick={() => openWorkspaceFile(vc.path)}
-                        title={t('verifiedBadge')}
-                      >
-                        ↳ {vc.ref}
-                      </button>
-                    ))}
-                    {(msg.unverifiedClaims || []).map((uc, i) => (
-                      <span key={`${uc.ref}-${i}`} className="dad-subtle">
-                        [{t('unverifiedBadge')}: {uc.ref}]
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })}
-
-        {streamingEntries.map((stream) => {
-          const participant = participantById.get(stream.roleId);
-          const avatarText = stream.roleAvatar
-            || participant?.avatar
-            || String(stream.roleName || stream.roleId || 'A').slice(0, 1);
-          return (
-            <div key={stream.tempMessageId || stream.roleId} className="dad-thread-item">
-              <div className="dad-thread-head">
-                <div className="dad-row-nowrap">
-                  <span className="dad-mini-avatar">{avatarText}</span>
-                  <strong className="dad-label">{stream.roleName}</strong>
-                  <span>· {t('speakingSuffix')}</span>
-                </div>
-              </div>
-              <div className="dad-thread-body">
-                <div className="dad-msg-text">{stream.text}</div>
-              </div>
-            </div>
-          );
-        })}
-
-        {activityEntries.map(act => (
-          <div key={act.roleId} className="dad-sys-line">
-            <span>{act.roleName} {act.detail}</span>
-          </div>
-        ))}
-      </div>
-
-      {/* Minimal Bottom Composer */}
-      <div className="dad-chat-composer">
-        {(activeGroup.participants?.length > 1) && (
-          <div className="dad-mention-bar">
-            {activeGroup.participants.map(p => (
-              <button
-                key={p.id}
-                type="button"
-                className="dad-mention-btn"
-                onClick={() => appendMention(p.id)}
-                title={p.task || p.description || p.name}
-              >
-                @{p.name || p.id}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="dad-composer-row">
-          <input
-            ref={inputRef}
-            type="text"
-            className="dad-input"
-            style={{ flex: 1 }}
-            placeholder={t('interjectPlaceholder')}
-            value={interjectInput}
-            onChange={e => setInterjectInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void onInterject(activeGroup.id);
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="dad-btn dad-btn-primary"
-            disabled={busy || !interjectInput.trim()}
-            onClick={() => void onInterject(activeGroup.id)}
-          >
-            {t('sendInterjectBtn')}
-          </button>
-        </div>
-      </div>
+      <ThreadComposer
+        participants={activeGroup.participants || []}
+        showMentions
+        placeholder={t('interjectPlaceholder')}
+        value={interjectInput}
+        onChange={setInterjectInput}
+        onSubmit={() => void onInterject(activeGroup.id)}
+        submitLabel={t('sendInterjectBtn')}
+        disabled={busy}
+      />
     </div>
   );
 }

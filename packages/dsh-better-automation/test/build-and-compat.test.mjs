@@ -275,6 +275,47 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.doesNotMatch(patrolSetupHtml, /max="/);
     assert.match(patrolSetupHtml, /<span class="dad-mini-avatar"><svg/);
 
+    // Verify persistent node drag coordinates & "重排" button in Orchestration graph
+    const draggedOrchHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        initialCustomNodePos: { 'v:main:hub': { x: 48, y: 164 } },
+      }),
+    );
+    assert.match(draggedOrchHtml, /left:48px;top:164px/);
+    assert.match(draggedOrchHtml, />重排</);
+
+    // Verify Auto console reuses shared MessageThreadFeed: folds historical rounds, expands latest round, strips duplicate dividers & removes "已完成核查"
+    const autoLiveHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'automation',
+        initialActiveDebate: {
+          id: 'bot_demo_1',
+          sessionId: 'sess-e2e',
+          topic: '测试自动推进 bot 的功能',
+          phase: 'completed',
+          patrol: { enabled: true, trigger: 'turn_end', targetChannel: 'main', runCount: 3, maxRuns: 7 },
+          participants: [{ id: 'agent1', name: '推进 Bot', avatar: 'B', task: '测试自动推进 bot 的功能' }],
+          messages: [
+            { id: 'div_1', roleId: 'system', patrolRound: 1, text: '── 第 1 次自动推进 · 10:20:42 ──' },
+            { id: 'm_1', roleId: 'agent1', roleName: '推进 Bot', patrolRound: 1, text: '首轮核对日志与待办', createdAt: '2026-11-29T10:20:51Z' },
+            { id: 's_1', roleId: 'system', patrolRound: 1, text: '第 1 次推进：已向主对话派发下一步任务' },
+            { id: 'div_2', roleId: 'system', patrolRound: 2, text: '── 第 2 次自动推进 · 10:21:40 ──' },
+            { id: 'm_2', roleId: 'agent1', roleName: '推进 Bot', patrolRound: 2, text: '次轮继续跟进冒烟状态', createdAt: '2026-11-29T10:21:52Z' },
+            { id: 'div_3', roleId: 'system', patrolRound: 3, text: '── 第 3 次自动推进 · 11:40:50 ──' },
+            { id: 'm_3', roleId: 'agent1', roleName: '推进 Bot', patrolRound: 3, text: '末轮展开显示完整结论与建议', createdAt: '2026-11-29T11:40:55Z' },
+          ],
+        },
+      }),
+    );
+    assert.match(autoLiveHtml, /dad-thread-feed/);
+    assert.match(autoLiveHtml, /dad-msg-folded">首轮核对日志与待办</);
+    assert.match(autoLiveHtml, /dad-msg-folded">次轮继续跟进冒烟状态</);
+    assert.match(autoLiveHtml, /dad-msg-text">末轮展开显示完整结论与建议</);
+    assert.doesNotMatch(autoLiveHtml, /── 第 1 次自动推进/);
+    assert.doesNotMatch(autoLiveHtml, /已完成核查/);
+
     // Verify top-level "督导" tab renders 4-dot guardrail strip & inline Audits / Verification Ledger switch
     const supHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {

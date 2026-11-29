@@ -222,8 +222,8 @@ test('zero external machine paths remain, and all 9 bundled modules + 10 dist ta
     'dsh-better-notice-0.1.0.tgz',
     'dsh-better-presets-1.0.0.tgz',
     'dsh-better-toolkit-0.2.0.tgz',
-    'dsh-better-automation-0.2.9.tgz',
-    'dsh-better-experience-0.2.9.tgz',
+    'dsh-better-automation-0.2.10.tgz',
+    'dsh-better-experience-0.2.10.tgz',
   ];
   for (const tgz of distTarballs) {
     const full = path.join(repoRoot, 'dist', tgz);
@@ -231,7 +231,7 @@ test('zero external machine paths remain, and all 9 bundled modules + 10 dist ta
     const { stdout } = await execFileAsync('tar', ['-tzf', full]);
     assert.match(stdout, /package\/package\.json/);
     assert.match(stdout, /package\/cordis\.patch\.yml/);
-    if (tgz === 'dsh-better-experience-0.2.9.tgz') {
+    if (tgz === 'dsh-better-experience-0.2.10.tgz') {
       for (const sub of [
         'dsh-better-grill',
         'dsh-better-view',

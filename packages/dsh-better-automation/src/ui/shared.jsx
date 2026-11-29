@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 
 export const GUARDRAIL_ORDER = [
   'eval_integrity',
@@ -212,5 +212,310 @@ export function MoreHorizontalIcon({ size = 14 }) {
       <circle cx="12" cy="12" r="1.25" fill="currentColor" />
       <circle cx="19" cy="12" r="1.25" fill="currentColor" />
     </svg>
+  );
+}
+
+function normalizeMiniAvatarText(rawAvatar, fallbackName) {
+  const raw = String(rawAvatar || '').trim();
+  if (raw === 'Bot') return 'B';
+  if (raw === '巡') return 'P';
+  if (raw) return raw.slice(0, 2);
+  return String(fallbackName || 'A').trim().slice(0, 1) || 'A';
+}
+
+/**
+ * Shared minimalist editorial message thread used by BOTH CollaborationView and AutomationConsoleView.
+ */
+export function MessageThreadFeed({
+  t,
+  introText = '',
+  messages = [],
+  participants = [],
+  isAutoThread = false,
+  isTimerPatrol = false,
+  streamingEntries = [],
+  activityEntries = [],
+  foldedMsgIds = {},
+  onToggleMsgFold,
+  onOpenLinkedDebate,
+  openWorkspaceFile,
+}) {
+  const feedRef = useRef(null);
+
+  const participantById = useMemo(() => {
+    const map = new Map();
+    for (const p of participants) {
+      if (p?.id) map.set(p.id, p);
+    }
+    return map;
+  }, [participants]);
+
+  const latestAutoRound = useMemo(() => {
+    if (!isAutoThread) return 0;
+    let maxR = 0;
+    for (const m of messages) {
+      if (m && m.roleId !== 'system' && m.roleId !== 'user' && (m.patrolRound || 0) > maxR) {
+        maxR = m.patrolRound;
+      }
+    }
+    return maxR;
+  }, [isAutoThread, messages]);
+
+  const isMsgFolded = (msg) => {
+    if (!msg?.id) return false;
+    if (foldedMsgIds[msg.id] !== undefined) return Boolean(foldedMsgIds[msg.id]);
+    return Boolean(isAutoThread && msg.patrolRound && msg.patrolRound < latestAutoRound);
+  };
+
+  const visibleMessages = useMemo(() => {
+    if (!isAutoThread) return messages;
+    return messages.filter((m) => {
+      if (!m) return false;
+      if (m.roleId !== 'system') return true;
+      const txt = String(m.text ?? '').trim();
+      if (!txt) return false;
+      // Skip redundant pre-round divider ("── 第 N 次自动推进 · 10:20:42 ──")
+      if (/^[─—-]{2,}\s*第\s*\d+\s*次/.test(txt)) return false;
+      // When an older patrol round is folded, hide its routine post-tick status line unless it's a yield/anomaly/link
+      if (
+        m.patrolRound
+        && m.patrolRound < latestAutoRound
+        && !m.linkedDebateId
+        && !/自动避让|异常/.test(txt)
+      ) {
+        const ownerMsg = messages.find(
+          x => x && x.roleId !== 'system' && x.roleId !== 'user' && x.patrolRound === m.patrolRound,
+        );
+        if (ownerMsg && isMsgFolded(ownerMsg)) return false;
+      }
+      return true;
+    });
+  }, [isAutoThread, messages, latestAutoRound, foldedMsgIds]);
+
+  const messageCount = visibleMessages.length;
+  const streamingCount = streamingEntries.length;
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (dist < 140) el.scrollTop = el.scrollHeight;
+  }, [messageCount, streamingCount]);
+
+  return (
+    <div ref={feedRef} className="dad-thread-feed">
+      {introText && (
+        <div className="dad-sys-line">
+          <span>{introText}</span>
+        </div>
+      )}
+
+      {visibleMessages.map((msg) => {
+        if (msg.roleId === 'system') {
+          return (
+            <div key={msg.id} className="dad-sys-line">
+              <span>{msg.text}</span>
+              {msg.linkedDebateId && typeof onOpenLinkedDebate === 'function' && (
+                <button
+                  type="button"
+                  className="dad-btn-link"
+                  onClick={() => onOpenLinkedDebate(msg.linkedDebateId)}
+                >
+                  {t('viewGroupChatBtn')}
+                </button>
+              )}
+            </div>
+          );
+        }
+
+        if (msg.roleId === 'user') {
+          return (
+            <div key={msg.id} className="dad-thread-self">
+              <div className="dad-space-between dad-subtle">
+                <strong className="dad-label">{msg.roleName || '我'}</strong>
+                {msg.createdAt && <span className="dad-code">{formatShortTime(msg.createdAt)}</span>}
+              </div>
+              <div className="dad-msg-text">{msg.text}</div>
+            </div>
+          );
+        }
+
+        const participant = participantById.get(msg.roleId);
+        const avatarText = normalizeMiniAvatarText(
+          msg.roleAvatar || participant?.avatar,
+          msg.roleName || msg.roleId,
+        );
+        const isSkeptic = !isAutoThread && Boolean(participant?.isSkeptic || msg.roleId === 'skeptic');
+        const roleNote = isAutoThread
+          ? (msg.patrolRound ? `#${msg.patrolRound}` : '')
+          : msg.isBlindOpening
+            ? t('blindBadge')
+            : msg.mentionHop > 0
+              ? `${t('hopBadge')} ${msg.mentionHop}/2`
+              : isSkeptic
+                ? t('skepticTag')
+                : '';
+        const folded = isMsgFolded(msg);
+
+        return (
+          <div key={msg.id} className="dad-thread-item">
+            <div className="dad-thread-head">
+              <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
+                <span className="dad-mini-avatar" data-skeptic={String(isSkeptic)}>
+                  {isTimerPatrol ? <AlarmClockMiniIcon size={12} /> : avatarText}
+                </span>
+                <strong className="dad-label dad-truncate">{msg.roleName || msg.roleId}</strong>
+                {roleNote && <span style={{ flex: 'none' }}>· {roleNote}</span>}
+              </div>
+
+              <div className="dad-row-nowrap" style={{ flex: 'none' }}>
+                {msg.createdAt && <span className="dad-code">{formatShortTime(msg.createdAt)}</span>}
+                {typeof onToggleMsgFold === 'function' && (
+                  <button
+                    type="button"
+                    className="dad-btn-ghost dad-btn-xs"
+                    onClick={() => onToggleMsgFold(msg.id, !folded)}
+                  >
+                    {folded ? t('unfoldMsgBtn') : t('foldMsgBtn')}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="dad-thread-body">
+              {msg.moderatorNote && !folded && (
+                <div className="dad-subtle">{t('moderatorPrefix')}{msg.moderatorNote}</div>
+              )}
+
+              {folded ? (
+                <div className="dad-msg-folded">{msg.text}</div>
+              ) : (
+                <div className="dad-msg-text">{msg.text}</div>
+              )}
+
+              {!folded && ((msg.verifiedCitations?.length > 0) || (msg.unverifiedClaims?.length > 0)) && (
+                <div className="dad-row">
+                  {(msg.verifiedCitations || []).map((vc, i) => (
+                    <button
+                      key={`${vc.ref}-${i}`}
+                      type="button"
+                      className="dad-cite-link"
+                      onClick={() => openWorkspaceFile?.(vc.path)}
+                      title={t('verifiedBadge')}
+                    >
+                      ↳ {vc.ref}
+                    </button>
+                  ))}
+                  {(msg.unverifiedClaims || []).map((uc, i) => (
+                    <span key={`${uc.ref}-${i}`} className="dad-subtle">
+                      [{t('unverifiedBadge')}: {uc.ref}]
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+
+      {streamingEntries.map((stream) => {
+        const participant = participantById.get(stream.roleId);
+        const avatarText = normalizeMiniAvatarText(
+          stream.roleAvatar || participant?.avatar,
+          stream.roleName || stream.roleId,
+        );
+        return (
+          <div key={stream.tempMessageId || stream.roleId} className="dad-thread-item">
+            <div className="dad-thread-head">
+              <div className="dad-row-nowrap">
+                <span className="dad-mini-avatar">
+                  {isTimerPatrol ? <AlarmClockMiniIcon size={12} /> : avatarText}
+                </span>
+                <strong className="dad-label">{stream.roleName}</strong>
+                <span>· {t('speakingSuffix')}</span>
+              </div>
+            </div>
+            <div className="dad-thread-body">
+              <div className="dad-msg-text">{stream.text}</div>
+            </div>
+          </div>
+        );
+      })}
+
+      {activityEntries.map(act => (
+        <div key={act.roleId} className="dad-sys-line">
+          <span>{act.roleName} {act.detail}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Shared minimalist bottom composer used by BOTH CollaborationView and AutomationConsoleView.
+ */
+export function ThreadComposer({
+  participants = [],
+  showMentions = false,
+  placeholder,
+  value,
+  onChange,
+  onSubmit,
+  submitLabel,
+  disabled = false,
+}) {
+  const inputRef = useRef(null);
+
+  const appendMention = (roleId) => {
+    onChange((prev) => {
+      const prefix = prev && !prev.endsWith(' ') ? `${prev} ` : prev;
+      return `${prefix}@${roleId} `;
+    });
+    inputRef.current?.focus?.();
+  };
+
+  return (
+    <div className="dad-chat-composer">
+      {showMentions && participants.length > 1 && (
+        <div className="dad-mention-bar">
+          {participants.map(p => (
+            <button
+              key={p.id}
+              type="button"
+              className="dad-mention-btn"
+              onClick={() => appendMention(p.id)}
+              title={p.task || p.description || p.name}
+            >
+              @{p.name || p.id}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="dad-composer-row">
+        <input
+          ref={inputRef}
+          type="text"
+          className="dad-input"
+          style={{ flex: 1 }}
+          placeholder={placeholder}
+          value={value}
+          onChange={e => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !disabled && value.trim()) {
+              e.preventDefault();
+              onSubmit();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="dad-btn dad-btn-primary"
+          disabled={disabled || !value.trim()}
+          onClick={onSubmit}
+        >
+          {submitLabel}
+        </button>
+      </div>
+    </div>
   );
 }

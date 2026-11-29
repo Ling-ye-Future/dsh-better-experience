@@ -235,6 +235,8 @@ export function DebateWorkbenchPanel({
   defaultOrchMode = 'graph',
   defaultCollabView = 'room',
   defaultSetupMode = 'tasks',
+  initialActiveDebate = null,
+  initialCustomNodePos = null,
 }) {
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
@@ -248,6 +250,7 @@ export function DebateWorkbenchPanel({
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [customNodePos, setCustomNodePos] = useState(() => initialCustomNodePos || {});
 
   // Overview state
   const [roles, setRoles] = useState(() => BUILTIN_ROLES.map(r => ({ ...r, builtin: true })));
@@ -256,10 +259,18 @@ export function DebateWorkbenchPanel({
   const [settings, setSettings] = useState({ roleBindings: {}, rolePromptOverrides: {}, supervisorDefaults: {} });
 
   // Dual-channel records cache (Collab group chats vs Auto Bot/Patrol never clobber each other)
-  const [recordsById, setRecordsById] = useState({});
-  const [activeCollabId, setActiveCollabId] = useState('');
-  const [activeAutoId, setActiveAutoId] = useState('');
-  const [recentDebates, setRecentDebates] = useState([]);
+  const [recordsById, setRecordsById] = useState(
+    () => (initialActiveDebate?.id ? { [initialActiveDebate.id]: initialActiveDebate } : {}),
+  );
+  const [activeCollabId, setActiveCollabId] = useState(
+    () => (initialActiveDebate?.id && !initialActiveDebate.patrol ? initialActiveDebate.id : ''),
+  );
+  const [activeAutoId, setActiveAutoId] = useState(
+    () => (initialActiveDebate?.id && initialActiveDebate.patrol ? initialActiveDebate.id : ''),
+  );
+  const [recentDebates, setRecentDebates] = useState(
+    () => (initialActiveDebate?.id ? [summarizeClientRecord(initialActiveDebate)] : []),
+  );
   const [streamingMap, setStreamingMap] = useState({});
   const [activityMap, setActivityMap] = useState({});
 
@@ -404,6 +415,7 @@ export function DebateWorkbenchPanel({
 
   useEffect(() => {
     setBanner(null);
+    setCustomNodePos({});
     setRecordsById({});
     setActiveCollabId('');
     setActiveAutoId('');
@@ -1121,6 +1133,13 @@ export function DebateWorkbenchPanel({
     }
   }, [navigateTab]);
 
+  const toggleMsgFold = useCallback((msgId, explicitFolded) => {
+    setFoldedMsgIds(prev => ({
+      ...prev,
+      [msgId]: typeof explicitFolded === 'boolean' ? explicitFolded : !prev[msgId],
+    }));
+  }, []);
+
   const hasUnsavedPresets = useMemo(() => {
     const b1 = JSON.stringify(draftBindings || {});
     const b2 = JSON.stringify(settings.roleBindings || {});
@@ -1264,6 +1283,8 @@ export function DebateWorkbenchPanel({
           nowMs={nowMs}
           busy={busy}
           defaultOrchMode={defaultOrchMode}
+          customNodePos={customNodePos}
+          setCustomNodePos={setCustomNodePos}
           activeCollabId={activeCollabId}
           activeAutoId={activeAutoId}
           recentDebates={recentDebates}
@@ -1331,7 +1352,7 @@ export function DebateWorkbenchPanel({
           streamingEntries={collabStreams}
           activityEntries={collabActivities}
           foldedMsgIds={foldedMsgIds}
-          onToggleMsgFold={msgId => setFoldedMsgIds(prev => ({ ...prev, [msgId]: !prev[msgId] }))}
+          onToggleMsgFold={toggleMsgFold}
           onSetAllFolded={(msgs, fold) => {
             const next = { ...foldedMsgIds };
             for (const m of msgs) {
@@ -1384,6 +1405,8 @@ export function DebateWorkbenchPanel({
           onInterject={handleAutoInterject}
           streamingEntries={autoStreams}
           activityEntries={autoActivities}
+          foldedMsgIds={foldedMsgIds}
+          onToggleMsgFold={toggleMsgFold}
           openWorkspaceFile={openWorkspaceFile}
           onOpenCollab={openCollabSession}
           hasFileOpener={Boolean(betterSidebar?.openFile)}
