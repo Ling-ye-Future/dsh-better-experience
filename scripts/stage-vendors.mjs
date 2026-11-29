@@ -194,7 +194,7 @@ const outDoc = new YAML.Document([
 ]);
 
 outDoc.commentBefore = [
-  ' @local/dsh-better-experience aggregate bundle patch (v0.2.8)',
+  ' @local/dsh-better-experience aggregate bundle patch (v0.2.9)',
   ' Mounts all 12 included experience modules plus the suite status overview & composer hub,',
   ' with automatic double-mount guards when any module (current or legacy ID) is already active standalone.',
 ].join('\n');

@@ -221,78 +221,85 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(assembly.sections[0].text, /<active_execution_supervision>/);
     assert.match(assembly.sections[0].text, /重构路由模块/);
 
-    // Verify default mount opens "编排" (Workflow Canvas) first, with top-level tabs ordered "编排 | 协作"
+    // Verify minimalist 4-tab hierarchy ("编排 | 协作 | 自动 | 督导" + icon-only Gear Presets button)
     const defaultPanelHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
       }),
     );
-    assert.match(defaultPanelHtml, />编排</);
-    assert.match(defaultPanelHtml, />协作</);
-    assert.ok(
-      defaultPanelHtml.indexOf('>编排<') < defaultPanelHtml.indexOf('>协作<'),
-      'Top bar must place 编排 before 协作',
-    );
+    const idxOrch = defaultPanelHtml.indexOf('>编排<');
+    const idxCollab = defaultPanelHtml.indexOf('>协作<');
+    const idxAuto = defaultPanelHtml.indexOf('>自动<');
+    const idxSup = defaultPanelHtml.indexOf('>督导<');
+    assert.ok(idxOrch !== -1 && idxCollab !== -1 && idxAuto !== -1 && idxSup !== -1);
+    assert.ok(idxOrch < idxCollab && idxCollab < idxAuto && idxAuto < idxSup, 'Top bar must order 编排 -> 协作 -> 自动 -> 督导');
+    assert.match(defaultPanelHtml, /title="角色与模型预设"/);
+    assert.match(defaultPanelHtml, /dad-orch-shell/);
     assert.match(defaultPanelHtml, /dad-wf-shell/);
     assert.match(defaultPanelHtml, /dad-wf-edges/);
-    assert.match(defaultPanelHtml, /dad-wf-edge-path/);
-    assert.match(defaultPanelHtml, /dad-wf-port/);
-    assert.match(defaultPanelHtml, /流图画布/);
-    assert.match(defaultPanelHtml, /紧凑列表/);
-    assert.match(defaultPanelHtml, /适应视口/);
+    assert.match(defaultPanelHtml, /dad-wf-node/);
+    assert.match(defaultPanelHtml, />流图</);
+    assert.match(defaultPanelHtml, />列表</);
     assert.match(defaultPanelHtml, /主对话/);
     assert.match(defaultPanelHtml, /独立执行督导/);
-    assert.match(defaultPanelHtml, /跨单元编排事件流/);
+    assert.match(defaultPanelHtml, />事件流</);
 
-    // Verify "协作" tab hosts session setup/chat + right-hand toolbar buttons for 督导, 角色预设, 群会话管理
+    // Verify "协作" tab hosts pure multi-agent setup ("自由分工 | 预设阵容") without single-agent Patrol clutter
     const collabHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
         defaultSubTab: 'debate',
       }),
     );
-    assert.match(collabHtml, />督导</);
-    assert.match(collabHtml, />角色预设</);
-    assert.match(collabHtml, /群会话管理/);
-    assert.match(collabHtml, /自由分工/);
-    assert.match(collabHtml, /定时巡检/);
-    assert.match(collabHtml, /自由交锋步数上限/);
+    assert.match(collabHtml, />自由分工</);
+    assert.match(collabHtml, />预设阵容</);
+    assert.match(collabHtml, /交锋步数上限/);
+    assert.doesNotMatch(collabHtml, />定时巡检</);
     assert.doesNotMatch(collabHtml, /科研群聊与督导/);
 
-    // Verify nested 督导 and 角色预设 sub-views inside 协作
-    const supSubHtml = renderToStaticMarkup(
-      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
-        sessionId: 'sess-e2e',
-        defaultSubTab: 'debate',
-        defaultCollabView: 'supervise',
-      }),
-    );
-    assert.match(supSubHtml, /督导巡检记录/);
-
-    const presetSubHtml = renderToStaticMarkup(
-      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
-        sessionId: 'sess-e2e',
-        defaultSubTab: 'debate',
-        defaultCollabView: 'bindings',
-      }),
-    );
-    assert.match(presetSubHtml, /新增自定义席位/);
-
-    // Verify Scheduled Patrol setup renders alarm clock SVG avatar (no "巡" text) and manual numeric inputs defaulting to 60 min & 15 runs without max cap
+    // Verify dedicated "自动" tab hosts Auto Bot & Scheduled Patrol setup cleanly
     const patrolSetupHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
-        defaultSubTab: 'debate',
+        defaultSubTab: 'automation',
         defaultSetupMode: 'patrol',
       }),
     );
+    assert.match(patrolSetupHtml, />自动推进 Bot</);
+    assert.match(patrolSetupHtml, />定时巡检</);
     assert.match(patrolSetupHtml, /dad-num-input/);
     assert.match(patrolSetupHtml, /value="60"/);
     assert.match(patrolSetupHtml, /value="15"/);
     assert.match(patrolSetupHtml, /开启定时巡检（每 60 分钟）/);
     assert.doesNotMatch(patrolSetupHtml, />巡</);
     assert.doesNotMatch(patrolSetupHtml, /max="/);
-    assert.match(patrolSetupHtml, /<span class="dad-avatar"><svg/);
+    assert.match(patrolSetupHtml, /<span class="dad-mini-avatar"><svg/);
+
+    // Verify top-level "督导" tab renders 4-dot guardrail strip & inline Audits / Verification Ledger switch
+    const supHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'supervise',
+      }),
+    );
+    assert.match(supHtml, /测试防篡改/);
+    assert.match(supHtml, /变更范围/);
+    assert.match(supHtml, /契约对齐/);
+    assert.match(supHtml, /巡检记录 \(0\)/);
+    assert.match(supHtml, /验证台账 \(0\)/);
+
+    // Verify Gear "预设" view renders domain-grouped roles & custom role creator
+    const presetHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'bindings',
+      }),
+    );
+    assert.match(presetHtml, /角色与模型预设/);
+    assert.match(presetHtml, /通用主持与督导/);
+    assert.match(presetHtml, /软件工程席位/);
+    assert.match(presetHtml, /科研探索席位/);
+    assert.match(presetHtml, /新增自定义席位/);
 
     const orchListHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
@@ -301,19 +308,17 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
         defaultOrchMode: 'list',
       }),
     );
-    assert.match(orchListHtml, /上游触发与自动推进/);
-    assert.match(orchListHtml, /原生 Subagent 子会话/);
-    assert.match(orchListHtml, /协作会话/);
+    assert.match(orchListHtml, /上游触发/);
+    assert.match(orchListHtml, /会话枢纽/);
+    assert.match(orchListHtml, /协作与督导/);
 
     assert.equal(registeredDicts?.zh?.tabTitle, '更好的自动化');
     assert.equal(registeredDicts?.zh?.subTabOrchestrate, '编排');
     assert.equal(registeredDicts?.zh?.subTabDebate, '协作');
-    assert.equal(registeredDicts?.zh?.subTabBindings, '角色预设');
-    assert.equal(registeredDicts?.zh?.newGroupBtn, '+ 新建协作');
-    assert.equal(registeredDicts?.zh?.handoffBtn, '发送结论给主对话');
-    assert.equal(registeredDicts?.zh?.collapseChatBtn, '收起聊天 ▴');
-    assert.equal(registeredDicts?.zh?.continueChatBtn, '继续讨论');
-    assert.doesNotMatch(clientCode, /#6366f1|#10b981|#f59e0b|#ef4444/i);
+    assert.equal(registeredDicts?.zh?.subTabAuto, '自动');
+    assert.equal(registeredDicts?.zh?.subTabSupervise, '督导');
+    assert.equal(registeredDicts?.zh?.presetsTitle, '角色与模型预设');
+    assert.doesNotMatch(clientCode, /#[0-9a-f]{6}/i);
 
     // Run `/debate handoff` and verify main session agent receives structured handoff execution prompt
     const handoffRes = await registeredCommands.get('debate').handler({
