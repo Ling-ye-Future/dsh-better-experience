@@ -275,7 +275,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.doesNotMatch(patrolSetupHtml, /max="/);
     assert.match(patrolSetupHtml, /<span class="dad-mini-avatar"><svg/);
 
-    // Verify persistent node drag coordinates & "重排" button in Orchestration graph
+    // Verify persistent node drag coordinates (including negative coordinates viewBox) & "重排" + 1-click "→" open button in Orchestration graph
     const draggedOrchHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
@@ -284,6 +284,15 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     );
     assert.match(draggedOrchHtml, /left:48px;top:164px/);
     assert.match(draggedOrchHtml, />重排</);
+    assert.match(draggedOrchHtml, /dad-wf-node-open/);
+
+    const negOrchHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        initialCustomNodePos: { 'v:main:hub': { x: -80, y: -40 } },
+      }),
+    );
+    assert.match(negOrchHtml, /viewBox="-122 -82 /);
 
     // Verify Auto console reuses shared MessageThreadFeed: folds historical rounds, expands latest round, strips duplicate dividers & removes "已完成核查"
     const autoLiveHtml = renderToStaticMarkup(
@@ -359,7 +368,50 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.equal(registeredDicts?.zh?.subTabAuto, '自动');
     assert.equal(registeredDicts?.zh?.subTabSupervise, '督导');
     assert.equal(registeredDicts?.zh?.presetsTitle, '角色与模型预设');
-    assert.doesNotMatch(clientCode, /#[0-9a-f]{6}/i);
+    assert.equal(registeredDicts?.zh?.handoffDeliveredBanner, '已将结论发送至主对话');
+
+    // Verify structured Markdown blocks, neutral hairline tags + bright `.dad-sdot`, auto-resizing `<textarea>` composer, and `@mention` chips
+    const mdCollabHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'debate',
+        initialActiveDebate: {
+          id: 'grp_md_1',
+          sessionId: 'sess-e2e',
+          topic: 'Markdown 结构化渲染与 Mention 验证',
+          phase: 'completed',
+          participants: [
+            { id: 'architect', name: '架构师', avatar: 'A1' },
+            { id: 'skeptic', name: '红队审视', avatar: 'S1', isSkeptic: true },
+          ],
+          messages: [
+            {
+              id: 'msg_md_1',
+              roleId: 'architect',
+              roleName: '架构师',
+              text: '### 核心方案\n建议采用 **原子写入队列** 保护 `writeAtomicText` [Hypothesis] [Stance-Shift: 采纳边界回退]\n```js\nawait writeAtomicText(filePath, content);\n```',
+              createdAt: '2026-11-29T12:00:00Z',
+            },
+          ],
+        },
+      }),
+    );
+    assert.match(mdCollabHtml, /dad-md-h/);
+    assert.match(mdCollabHtml, /<strong>原子写入队列<\/strong>/);
+    assert.match(mdCollabHtml, /dad-md-inline-code">writeAtomicText<\/code>/);
+    assert.match(mdCollabHtml, /dad-inline-tag/);
+    assert.match(mdCollabHtml, /Stance-Shift: 采纳边界回退/);
+    assert.match(mdCollabHtml, /dad-md-codeblock/);
+    assert.match(mdCollabHtml, /dad-composer-textarea/);
+    assert.match(mdCollabHtml, />@架构师</);
+
+    // Only the 4 shared minimalist signal-dot tokens (`#3b82f6`, `#22c55e`, `#fbbf24`, `#f43f5e`) are permitted; dead selectors must stay pruned
+    const allowedDotHex = new Set(['#3b82f6', '#22c55e', '#fbbf24', '#f43f5e']);
+    const unexpectedHex = (clientCode.match(/#[0-9a-f]{6}/gi) || []).filter(
+      h => !allowedDotHex.has(h.toLowerCase()),
+    );
+    assert.deepEqual(unexpectedHex, []);
+    assert.doesNotMatch(clientCode, /\.dad-btn-quiet|\.dad-scroll|\.dad-sec-title|\.dad-left-accent/);
 
     // Run `/debate handoff` and verify main session agent receives structured handoff execution prompt
     const handoffRes = await registeredCommands.get('debate').handler({

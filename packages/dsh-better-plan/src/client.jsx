@@ -4,6 +4,8 @@ import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { common } from 'lowlight';
+import { ensureStyles, readClientService } from '@local/dsh-better-shared/client';
+import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
 import { rehypePlanMathAnchors, remarkPlanAlerts, remarkPlanBadges, remarkPlanHeadingSlugs } from './markdown-plugins.js';
@@ -12,6 +14,17 @@ import { fileSession, parsePlanAddress, planLink, selectPlan } from './plan-data
 import { annotationBlockProps, createAnnotationDrafts } from './plan-annotations.js';
 import { PlanAnnotationBinding } from './client-annotations.jsx';
 import css from './plan.css';
+
+const fullPlanCss = `${minimalistCss}\n${css}`;
+
+function ManagedStyle({ styleId, cssText }) {
+  const hasHead = typeof document !== 'undefined' && Boolean(document.head);
+  if (hasHead && cssText) ensureStyles(styleId, cssText);
+  useEffect(() => {
+    if (hasHead && cssText) ensureStyles(styleId, cssText);
+  }, [hasHead, styleId, cssText]);
+  return !cssText || hasHead ? null : <style>{cssText}</style>;
+}
 
 const id = '@local/dsh-better-plan';
 const nativeId = '@deepseek-ai/dsh-client-ui-plan';
@@ -100,12 +113,8 @@ function planIcon(sidebar) {
 }
 
 function sessionListOf(scope) {
-  try {
-    const list = (scope?.sessions ?? scope?.get?.('sessions'))?.list;
-    return typeof list?.getSnapshot === 'function' ? list : undefined;
-  } catch {
-    return undefined;
-  }
+  const list = readClientService(scope, 'sessions')?.list;
+  return typeof list?.getSnapshot === 'function' ? list : undefined;
 }
 
 function sessionCwdOf(scope, sessionId) {
@@ -410,8 +419,8 @@ const PlanDocument = memo(function PlanDocument({
     footnoteLabelProperties: { className: ['dbp-visually-hidden'] },
   }), [prefix, footnotesLabel]);
   return <PlanRenderContext.Provider value={renderContext}>
-    {mathChunk && <style>{mathChunk.mathCss}</style>}
-    {mermaidChunk && <style>{mermaidChunk.mermaidCss}</style>}
+    {mathChunk && <ManagedStyle styleId="dsh-better-plan-math" cssText={mathChunk.mathCss} />}
+    {mermaidChunk && <ManagedStyle styleId="dsh-better-shared-mermaid" cssText={mermaidChunk.mermaidCss} />}
     <article className="dbp-document" ref={articleRef}>
       <Markdown skipHtml urlTransform={planUrlTransform} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} remarkRehypeOptions={rehypeOptions} components={markdownComponents}>
         {markdown}
@@ -535,7 +544,7 @@ function PlanBody(props) {
   const activeSessionId = tab.visible && state === 'ready' ? sessionId : undefined;
 
   return <section className="dbp-preview" ref={previewRef} tabIndex={0} aria-label={document?.title || t('document')}>
-    <style>{css}</style>
+    <ManagedStyle styleId="dsh-better-plan" cssText={fullPlanCss} />
     {state === 'ready' ? <>
       <PlanAnnotationBinding articleRef={articleRef} previewRef={previewRef} getAnnotationDraft={getAnnotationDraft}
         t={t} showReceipt={showReceipt} onSent={onSent} sessionId={activeSessionId}

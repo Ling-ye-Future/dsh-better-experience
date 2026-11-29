@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-notice",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "DSH 通知插件：DSH 不在前台时闪烁任务栏图标并由桌面客户端弹简体中文系统通知",
   "license": "MIT",

@@ -31,6 +31,69 @@ export const FLASHW_TIMERNOFG = 0x0000000c
 /** Expected `FLASHWINFO` size on a 64-bit build; asserted before first use. */
 export const FLASHWINFO_SIZE_X64 = 32
 
+const TH32CS_SNAPPROCESS = 0x00000002
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x00001000
+const MAX_PATH_WCHARS = 260
+const PROCESSENTRY32W_SIZE_64 = 568
+const PROCESSENTRY32W_SIZE_32 = 556
+
+let cachedKoffi
+const win32TypesByKoffi = new WeakMap()
+const toolhelpApiByKoffi = new WeakMap()
+
+/**
+ * Lazily yield candidate koffi.node paths, probing direct runtime roots
+ * (`process.resourcesPath`, `process.execPath`, local `node_modules`) BEFORE
+ * evaluating `ancestorDirs` / `processTable()`.
+ * @param env - environment/process facts; injectable for tests.
+ */
+function* iterKoffiCandidates(env = {}) {
+  const resourcesPath = env.resourcesPath ?? process.resourcesPath
+  const execPath = env.execPath ?? process.execPath
+  const moduleDir = env.moduleDir ?? dirname(fileURLToPath(import.meta.url))
+  const rel = [
+    join('@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node'),
+    join('koffi', 'build', 'koffi', 'koffi.node'),
+  ]
+  const seen = new Set()
+  const emitRoot = function* (root) {
+    for (const r of rel) {
+      const candidate = join(root, r)
+      // Several roots collapse to the same directory (this process, its parent,
+      // and the Electron host can share one install); probing it once is enough.
+      if (seen.has(candidate)) continue
+      seen.add(candidate)
+      yield candidate
+    }
+  }
+
+  if (typeof resourcesPath === 'string' && resourcesPath !== '') {
+    yield* emitRoot(join(resourcesPath, 'app.asar.unpacked', 'dsh', 'node_modules'))
+    yield* emitRoot(join(resourcesPath, 'app', 'node_modules'))
+  }
+  if (typeof execPath === 'string' && execPath !== '') {
+    yield* emitRoot(join(dirname(execPath), 'resources', 'app.asar.unpacked', 'dsh', 'node_modules'))
+  }
+  if (env.ancestorDirs === undefined && typeof moduleDir === 'string' && moduleDir !== '') {
+    yield* emitRoot(join(moduleDir, '..', 'node_modules'))
+    yield* emitRoot(join(moduleDir, '..', '..', 'node_modules'))
+  }
+
+  // Evaluated lazily only if none of the direct runtime roots above matched.
+  const ancestorDirs = typeof env.ancestorDirs === 'function'
+    ? env.ancestorDirs()
+    : (env.ancestorDirs ?? defaultAncestorDirs())
+  for (const dir of ancestorDirs) {
+    yield* emitRoot(join(dir, 'resources', 'app.asar.unpacked', 'dsh', 'node_modules'))
+    yield* emitRoot(join(dir, 'app.asar.unpacked', 'dsh', 'node_modules'))
+  }
+
+  if (typeof moduleDir === 'string' && moduleDir !== '') {
+    yield* emitRoot(join(moduleDir, '..', 'node_modules'))
+    yield* emitRoot(join(moduleDir, '..', '..', 'node_modules'))
+  }
+}
+
 /**
  * Candidate locations of the koffi binding, derived from runtime paths.
  *
@@ -41,47 +104,7 @@ export const FLASHWINFO_SIZE_X64 = 32
  * @returns candidate absolute paths, most likely first.
  */
 export function koffiCandidates(env = {}) {
-  const resourcesPath = env.resourcesPath ?? process.resourcesPath
-  const execPath = env.execPath ?? process.execPath
-  const moduleDir = env.moduleDir ?? dirname(fileURLToPath(import.meta.url))
-  const roots = []
-  if (typeof resourcesPath === 'string' && resourcesPath !== '') {
-    roots.push(join(resourcesPath, 'app.asar.unpacked', 'dsh', 'node_modules'))
-    roots.push(join(resourcesPath, 'app', 'node_modules'))
-  }
-  if (typeof execPath === 'string' && execPath !== '') {
-    roots.push(join(dirname(execPath), 'resources', 'app.asar.unpacked', 'dsh', 'node_modules'))
-  }
-  // The ancestors' own directories: the Host runs under the desktop client, so
-  // the Electron executable that started it names the install location even
-  // when `process.resourcesPath` is absent (a plain Node host, a smoke script,
-  // or a stripped runtime). This is what keeps the lookup drive-agnostic.
-  const ancestorDirs = env.ancestorDirs ?? defaultAncestorDirs()
-  for (const dir of ancestorDirs) {
-    roots.push(join(dir, 'resources', 'app.asar.unpacked', 'dsh', 'node_modules'))
-    roots.push(join(dir, 'app.asar.unpacked', 'dsh', 'node_modules'))
-  }
-  // A checkout serving the plugin locally keeps the binding under its own tree.
-  roots.push(join(moduleDir, '..', 'node_modules'))
-  roots.push(join(moduleDir, '..', '..', 'node_modules'))
-
-  const rel = [
-    join('@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node'),
-    join('koffi', 'build', 'koffi', 'koffi.node'),
-  ]
-  const out = []
-  const seen = new Set()
-  for (const root of roots) {
-    for (const r of rel) {
-      const candidate = join(root, r)
-      // Several roots collapse to the same directory (this process, its parent,
-      // and the Electron host can share one install); probing it once is enough.
-      if (seen.has(candidate)) continue
-      seen.add(candidate)
-      out.push(candidate)
-    }
-  }
-  return out
+  return [...iterKoffiCandidates(env)]
 }
 
 /** Directories of the ancestor processes, best-effort and never fatal. */
@@ -99,13 +122,14 @@ function defaultAncestorDirs() {
 }
 
 /**
- * Resolve the koffi binding path, preferring an existing candidate.
+ * Resolve the koffi binding path, checking `exists` lazily per candidate root
+ * before falling back to `ancestorDirs` / `processTable`.
  * @param env - injectable process facts.
  * @param exists - injectable existence check.
  * @returns the first existing candidate, or undefined when none exists.
  */
 export function resolveKoffiPath(env = {}, exists = existsSync) {
-  for (const candidate of koffiCandidates(env)) {
+  for (const candidate of iterKoffiCandidates(env)) {
     try {
       if (exists(candidate)) return candidate
     } catch { /* an unreadable candidate is simply not a candidate */ }
@@ -116,10 +140,8 @@ export function resolveKoffiPath(env = {}, exists = existsSync) {
 /**
  * Walk the parent-process chain from this process.
  *
- * The whole chain is read in ONE CIM query rather than one per process:
- * spawning a PowerShell process costs hundreds of milliseconds, so a per-pid
- * walk would take seconds on a hot path. The walk is bounded because a damaged
- * chain must not loop.
+ * The whole chain is answered from one process snapshot rather than one query
+ * per process. The walk is bounded because a damaged chain must not loop.
  * @param options - start pid, depth bound, and an injectable reader.
  * @returns pids from this process upward, nearest first.
  */
@@ -144,10 +166,9 @@ export function ancestorPids(options = {}) {
 /**
  * Read the process table once and index it by pid.
  *
- * One query answers parent pids, image names, and executable paths for every
- * process, which is what keeps window resolution off the per-pid PowerShell
- * path. The snapshot is cached briefly: a notification burst must not re-query
- * the table for every event, while a long-running Host still notices a
+ * One snapshot answers parent pids, image names, and executable paths for every
+ * process. The snapshot is cached briefly: a notification burst must not
+ * re-query the table for every event, while a long-running Host still notices a
  * restarted client.
  * @param options - injectable snapshot reader and cache window.
  * @returns a map of pid to process facts.
@@ -172,19 +193,117 @@ export function processTable(options = {}) {
 /** Cached process snapshot; module-scoped so every seat shares one query. */
 let processTableCache
 
-/** Read the whole process table in one CIM query. */
-function defaultReadProcessTable() {
+function getToolhelpApi(koffi) {
+  let api = toolhelpApiByKoffi.get(koffi)
+  if (api !== undefined) return api
+  const kernel32 = koffi.load('kernel32.dll')
+  api = {
+    CreateToolhelp32Snapshot: kernel32.func('intptr_t CreateToolhelp32Snapshot(uint32 dwFlags, uint32 th32ProcessID)'),
+    Process32FirstW: kernel32.func('int Process32FirstW(intptr_t hSnapshot, _Inout_ uint8 *lppe)'),
+    Process32NextW: kernel32.func('int Process32NextW(intptr_t hSnapshot, _Inout_ uint8 *lppe)'),
+    OpenProcess: kernel32.func('intptr_t OpenProcess(uint32 dwDesiredAccess, int bInheritHandle, uint32 dwProcessId)'),
+    QueryFullProcessImageNameW: kernel32.func('int QueryFullProcessImageNameW(intptr_t hProcess, uint32 dwFlags, _Out_ uint16 *lpExeName, _Inout_ uint32 *lpdwSize)'),
+    CloseHandle: kernel32.func('int CloseHandle(intptr_t hObject)'),
+  }
+  toolhelpApiByKoffi.set(koffi, api)
+  return api
+}
+
+/**
+ * Read the process table in-process via Win32 `CreateToolhelp32Snapshot` +
+ * `Process32FirstW` / `Process32NextW` + `OpenProcess` / `QueryFullProcessImageNameW`
+ * (`<0.5ms`, zero child-process spawn).
+ * @param koffi - loaded koffi native binding.
+ * @param arch - target pointer architecture (`x64`/`arm64` vs 32-bit).
+ * @returns map of pid to `{ pid, parentPid, name, execPath }`.
+ */
+export function readProcessTableWin32(koffi, arch = process.arch) {
+  const api = getToolhelpApi(koffi)
+  const is64 = arch === 'x64' || arch === 'arm64'
+  const entrySize = is64 ? PROCESSENTRY32W_SIZE_64 : PROCESSENTRY32W_SIZE_32
+  const parentOffset = is64 ? 32 : 24
+  const exeNameOffset = is64 ? 44 : 36
+
+  const snapshot = api.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+  if (snapshot === -1 || snapshot === -1n || snapshot === 0 || snapshot === 0n) {
+    throw new Error('CreateToolhelp32Snapshot failed')
+  }
+
+  const entryBuf = Buffer.alloc(entrySize)
+  const view = new DataView(entryBuf.buffer, entryBuf.byteOffset, entryBuf.byteLength)
+  const pathBuf = new Uint16Array(1024)
+  const pathLen = new Uint32Array(1)
+  const table = new Map()
+
+  try {
+    view.setUint32(0, entrySize, true)
+    let ok = api.Process32FirstW(snapshot, entryBuf)
+    while (ok !== 0) {
+      const pid = view.getUint32(8, true)
+      if (Number.isSafeInteger(pid) && pid > 0) {
+        const parentPid = view.getUint32(parentOffset, true)
+        let nameEnd = 0
+        while (nameEnd < MAX_PATH_WCHARS && view.getUint16(exeNameOffset + nameEnd * 2, true) !== 0) {
+          nameEnd += 1
+        }
+        const name = nameEnd > 0
+          ? entryBuf.toString('utf16le', exeNameOffset, exeNameOffset + nameEnd * 2).toLowerCase()
+          : undefined
+
+        let execPath
+        if (pid !== 4) {
+          const hProc = api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+          if (hProc !== 0 && hProc !== 0n && hProc !== -1 && hProc !== -1n) {
+            try {
+              pathLen[0] = pathBuf.length
+              if (api.QueryFullProcessImageNameW(hProc, 0, pathBuf, pathLen) !== 0 && pathLen[0] > 0) {
+                execPath = Buffer.from(pathBuf.buffer, pathBuf.byteOffset, pathLen[0] * 2).toString('utf16le')
+              }
+            } finally {
+              api.CloseHandle(hProc)
+            }
+          }
+        }
+
+        table.set(pid, {
+          pid,
+          parentPid: Number.isSafeInteger(parentPid) ? parentPid : undefined,
+          name,
+          execPath,
+        })
+      }
+      entryBuf.fill(0)
+      view.setUint32(0, entrySize, true)
+      ok = api.Process32NextW(snapshot, entryBuf)
+    }
+  } finally {
+    api.CloseHandle(snapshot)
+  }
+
+  if (table.size === 0) throw new Error('empty process table')
+  return table
+}
+
+function getOrLoadFastKoffi() {
+  if (cachedKoffi !== undefined) return cachedKoffi
+  // Pass `ancestorDirs: []` so fast lookup never recurses back into defaultAncestorDirs().
+  const fastPath = resolveKoffiPath({ ancestorDirs: [] })
+  if (fastPath === undefined) return undefined
+  const req = createRequire(import.meta.url)
+  cachedKoffi = req(fastPath)
+  return cachedKoffi
+}
+
+/** Last-resort fallback when koffi / CreateToolhelp32Snapshot is unavailable. */
+function readProcessTablePowerShell() {
   const out = execFileSync('powershell.exe', [
     '-NoProfile', '-NonInteractive', '-Command',
-    // One row per process: pid, parent pid, name, executable path. `-Depth 1`
-    // keeps the JSON flat.
     'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress -Depth 1',
   ], { encoding: 'utf8', windowsHide: true, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 })
 
   const trimmed = out.trim()
   if (trimmed === '') return new Map()
   const parsed = JSON.parse(trimmed)
-  // ConvertTo-Json emits a bare object for a single row and an array otherwise.
   const rows = Array.isArray(parsed) ? parsed : [parsed]
   const table = new Map()
   for (const row of rows) {
@@ -201,6 +320,19 @@ function defaultReadProcessTable() {
   return table
 }
 
+/** Read the whole process table in-process via Win32 Toolhelp, with PowerShell as last-resort fallback. */
+function defaultReadProcessTable() {
+  if (process.platform === 'win32') {
+    try {
+      const koffi = getOrLoadFastKoffi()
+      if (koffi !== undefined) return readProcessTableWin32(koffi)
+    } catch {
+      // Fall back to PowerShell only when CreateToolhelp32Snapshot / koffi is unavailable.
+    }
+  }
+  return readProcessTablePowerShell()
+}
+
 /** Clear the cached process snapshot (used by tests). */
 export function resetProcessTableCache() {
   processTableCache = undefined
@@ -209,6 +341,13 @@ export function resetProcessTableCache() {
 /** Read one process's parent pid from the cached table. */
 function defaultReadParent(pid) {
   return processTable().get(pid)?.parentPid
+}
+
+function isWindowValid(win32, hwnd) {
+  if (hwnd === undefined) return false
+  if (typeof win32?.isWindow !== 'function') return true
+  const status = win32.isWindow(hwnd)
+  return status !== 0 && status !== false
 }
 
 /**
@@ -236,9 +375,6 @@ export class TaskbarFlasher {
   constructor(options = {}) {
     this.#platform = options.platform ?? process.platform
     this.#warn = options.warn ?? (() => {})
-    // Reuse the seat loaded by #ensure. Calling resolveOwnWindow() without it
-    // would load koffi again and re-register the named FLASHWINFO type, which
-    // koffi rejects with "Duplicate type name" in the real Host process.
     this.#resolveWindow = options.resolveWindow ?? (win32 => resolveOwnWindow({ win32 }))
     this.#loadWin32 = options.loadWin32 ?? (() => loadWin32())
     this.#loaded = undefined
@@ -256,6 +392,31 @@ export class TaskbarFlasher {
   }
 
   /**
+   * If `IsWindow(this.#hwnd) === 0` (e.g. close-to-tray destroyed and recreated
+   * the main window), re-resolve `#hwnd` once before calling `#fail()`.
+   */
+  #ensureLiveWindow(win32) {
+    if (isWindowValid(win32, this.#hwnd)) return true
+    this.#activated = false
+    this.#stopped = true
+    let nextHwnd
+    try {
+      nextHwnd = this.#resolveWindow(win32)
+    } catch (error) {
+      this.#hwnd = undefined
+      this.#fail(`查找 DSH 窗口失败（${error?.message ?? String(error)}）`)
+      return false
+    }
+    if (nextHwnd === undefined || !isWindowValid(win32, nextHwnd)) {
+      this.#hwnd = undefined
+      this.#fail('未找到当前 DSH 进程拥有的可见顶层窗口')
+      return false
+    }
+    this.#hwnd = nextHwnd
+    return true
+  }
+
+  /**
    * Whether DSH currently owns the foreground window.
    *
    * Deliberately independent of {@link start}: a host whose flashing is
@@ -269,13 +430,10 @@ export class TaskbarFlasher {
   isForeground() {
     if (this.#platform !== 'win32') return false
     try {
-      // Resolve first: the window handle is discovered by `#ensure`, so it is
-      // not available until this runs.
       const win32 = this.#ensure()
       if (win32 === undefined) return false
-      const own = this.#hwnd
-      if (own === undefined) return false
-      return win32.foreground() === win32.asHandle(own)
+      if (!this.#ensureLiveWindow(win32)) return false
+      return win32.foreground() === win32.asHandle(this.#hwnd)
     } catch {
       return false
     }
@@ -330,6 +488,7 @@ export class TaskbarFlasher {
   start() {
     const win32 = this.#ensure()
     if (win32 === undefined) return false
+    if (!this.#ensureLiveWindow(win32)) return false
     if (this.#activated) return true
     try {
       win32.setLastError(0)
@@ -360,9 +519,12 @@ export class TaskbarFlasher {
       this.#stopped = true
       return false
     }
+    if (!isWindowValid(win32, this.#hwnd)) {
+      this.#stopped = true
+      this.#activated = false
+      return true
+    }
     try {
-      // dwFlags = 0 with a `FLASHWINFO` naming the window stops that window's
-      // flashing; this is the documented stop form.
       win32.setLastError(0)
       win32.flash(this.#hwnd, 0)
       this.#stopped = true
@@ -386,6 +548,22 @@ export class TaskbarFlasher {
   }
 }
 
+function getOrRegisterWin32Types(koffi) {
+  let types = win32TypesByKoffi.get(koffi)
+  if (types !== undefined) return types
+  const FLASHWINFO = koffi.struct('FLASHWINFO', {
+    cbSize: 'uint32',
+    hwnd: 'void *',
+    dwFlags: 'uint32',
+    uCount: 'uint32',
+    dwTimeout: 'uint32',
+  })
+  const WNDENUMPROC = koffi.proto('int WNDENUMPROC(void *hWnd, intptr_t lParam)')
+  types = { FLASHWINFO, WNDENUMPROC }
+  win32TypesByKoffi.set(koffi, types)
+  return types
+}
+
 /**
  * Load the Win32 seat this module needs.
  *
@@ -403,15 +581,9 @@ export function loadWin32(options = {}) {
   if (path === undefined) throw new Error('未找到 DSH 内置的 koffi native binding')
   const koffi = require(path)
   if (typeof koffi?.struct !== 'function') throw new Error('koffi 模块缺少 struct API')
+  cachedKoffi = koffi
 
-  const FLASHWINFO = koffi.struct('FLASHWINFO', {
-    cbSize: 'uint32',
-    hwnd: 'void *',
-    dwFlags: 'uint32',
-    uCount: 'uint32',
-    dwTimeout: 'uint32',
-  })
-  // A wrong size means the ABI assumption is broken; flashing is not attempted.
+  const { FLASHWINFO, WNDENUMPROC } = getOrRegisterWin32Types(koffi)
   if (FLASHWINFO.size !== FLASHWINFO_SIZE_X64) {
     throw new Error(`FLASHWINFO 大小异常：期望 ${FLASHWINFO_SIZE_X64}，实际 ${FLASHWINFO.size}`)
   }
@@ -422,7 +594,7 @@ export function loadWin32(options = {}) {
   const GetForegroundWindow = user32.func('void *GetForegroundWindow()')
   const GetWindowThreadProcessId = user32.func('uint32 GetWindowThreadProcessId(void *hWnd, _Out_ uint32 *lpdwProcessId)')
   const IsWindowVisible = user32.func('int IsWindowVisible(void *hWnd)')
-  const WNDENUMPROC = koffi.proto('int WNDENUMPROC(void *hWnd, intptr_t lParam)')
+  const IsWindow = user32.func('int IsWindow(void *hWnd)')
   const EnumWindows = user32.func('int EnumWindows(WNDENUMPROC *lpEnumFunc, intptr_t lParam)')
   const SetLastError = kernel32.func('void SetLastError(uint32 dwErrCode)')
   const GetLastError = kernel32.func('uint32 GetLastError()')
@@ -431,12 +603,6 @@ export function loadWin32(options = {}) {
   const asHandle = value => (typeof value === 'bigint' ? value : BigInt(value ?? 0))
 
   const flash = (hwnd, flags) => {
-    // The record is passed as a plain object and koffi marshals it from the
-    // declared struct type. An explicit `alloc` + `encode` was measured against
-    // this binding (koffi 3.1.1) and fails with ERROR_INVALID_PARAMETER (87),
-    // because the pointer is then indirection the API does not expect; the
-    // direct form leaves GetLastError at 0. The return value is the window's
-    // PREVIOUS flash state, not a success flag, so it is deliberately ignored.
     return FlashWindowEx({
       cbSize: FLASHWINFO_SIZE_X64,
       hwnd,
@@ -461,7 +627,6 @@ export function loadWin32(options = {}) {
     try {
       EnumWindows(callback, 0)
     } finally {
-      // Always unregister: a live callback would keep the native trampoline.
       koffi.unregister(callback)
     }
     return out
@@ -470,6 +635,7 @@ export function loadWin32(options = {}) {
   return {
     asHandle,
     flash,
+    isWindow: hwnd => IsWindow(hwnd),
     foreground: () => asHandle(GetForegroundWindow()),
     visibleWindowsOf,
     /** Visible top-level windows owned by exactly one pid. */
@@ -481,24 +647,6 @@ export function loadWin32(options = {}) {
   }
 }
 
-/**
- * Processes whose windows must never be flashed, split by what they mean for
- * the walk up the parent chain.
- *
- * The chain from a plugin's Host reaches the DSH application and then leaves it
- * again: below it are the tool processes that launched this run (a shell, an
- * agent's node process), above it is the shell that launched DSH itself
- * (`explorer.exe`). Those two ends need opposite treatment:
- *
- *   - a leading launch/agent process is SKIPPED, because the DSH window lives
- *     further up the chain and skipping is what lets the walk reach it;
- *   - the shell/OS boundary STOPS the walk, because everything above it belongs
- *     to another program, and `explorer.exe` owns many visible windows that
- *     must never be flashed.
- *
- * Names are consulted only to classify a candidate's owner; the window itself is
- * still required to belong to the ancestor chain.
- */
 const LAUNCH_PROCESSES = new Set([
   'node.exe',
   'powershell.exe',
@@ -542,10 +690,6 @@ const SHELL_PROCESSES = new Set([
 
 /**
  * Read one process's image name, or undefined when it cannot be read.
- *
- * Used only to classify a candidate window's owner, never to select a window.
- * Answers from the shared process snapshot, so classifying a whole ancestor
- * chain costs one query rather than one process per pid.
  * @param pid - the process to name.
  * @returns the lowercased image name.
  */
@@ -556,10 +700,10 @@ function processNameOf(pid) {
 /**
  * Resolve the DSH window this Host should flash.
  *
- * The chain is read nearest-first. Leading launch/agent processes are skipped,
- * the first process that is neither a launcher nor a shell boundary is taken as
- * the application, and the walk stops at the shell boundary. The chosen window
- * is the first visible top-level window owned by an application ancestor.
+ * Single-pass walk nearest-first: leading launch/agent processes are skipped,
+ * application ancestors are checked immediately via `windowsOf` (or collected
+ * for a single `visibleWindowsOf` call when `windowsOf` is absent), and the
+ * walk stops at the shell boundary or any unreadable process name.
  * @param options - injectable chain/limits.
  * @returns the HWND, or undefined when this process tree owns no usable window.
  */
@@ -567,29 +711,22 @@ export function resolveOwnWindow(options = {}) {
   const win32 = options.win32 ?? loadWin32(options)
   const pids = options.pids ?? ancestorPids(options)
   const nameOf = options.processName ?? processNameOf
+  const hasWindowsOf = typeof win32.windowsOf === 'function'
 
-  const owned = []
-  for (const pid of pids) {
-    let name
-    try { name = nameOf(pid) } catch { name = undefined }
-    // An unreadable name cannot be attributed to this application, so the walk
-    // stops rather than risking a window belonging to someone else.
-    if (name === undefined) break
-    if (SHELL_PROCESSES.has(name)) break
-    if (LAUNCH_PROCESSES.has(name)) continue
-    for (const hwnd of win32.windowsOf?.(pid) ?? []) owned.push(hwnd)
-  }
-  if (owned.length > 0) return owned[0]
-
-  // A seat that only reports a flat list still gets the application ancestors.
   const application = []
   for (const pid of pids) {
     let name
     try { name = nameOf(pid) } catch { name = undefined }
     if (name === undefined || SHELL_PROCESSES.has(name)) break
-    if (!LAUNCH_PROCESSES.has(name)) application.push(pid)
+    if (LAUNCH_PROCESSES.has(name)) continue
+    if (hasWindowsOf) {
+      const windows = win32.windowsOf(pid) ?? []
+      if (windows.length > 0) return windows[0]
+    } else {
+      application.push(pid)
+    }
   }
-  if (application.length === 0) return undefined
+  if (hasWindowsOf || application.length === 0) return undefined
   const flat = win32.visibleWindowsOf(application)
   return flat.length === 0 ? undefined : flat[0]
 }

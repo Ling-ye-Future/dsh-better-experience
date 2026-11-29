@@ -5,6 +5,10 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+function gitExecEnv() {
+  return { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+}
+
 const IGNORED_DIRS = new Set([
   '.git',
   'node_modules',
@@ -280,9 +284,11 @@ export async function grepWorkspaceText(cwd, { pattern, subDir = '.', maxMatches
 
 export async function inspectGitDiff(cwd, { targetPaths = [] } = {}) {
   if (!cwd) return { ok: false, kind: 'git_diff', error: 'missing-cwd' };
+  const env = gitExecEnv();
   try {
     const { stdout: statusOut } = await execFileAsync('git', ['status', '--porcelain'], {
       cwd,
+      env,
       windowsHide: true,
       timeout: 5000,
     });
@@ -300,6 +306,7 @@ export async function inspectGitDiff(cwd, { targetPaths = [] } = {}) {
     try {
       const res = await execFileAsync('git', diffArgs, {
         cwd,
+        env,
         windowsHide: true,
         timeout: 6000,
         maxBuffer: 1024 * 1024,
@@ -308,6 +315,7 @@ export async function inspectGitDiff(cwd, { targetPaths = [] } = {}) {
     } catch {
       const fallback = await execFileAsync('git', ['diff', '--', ...safeFilter], {
         cwd,
+        env,
         windowsHide: true,
         timeout: 6000,
         maxBuffer: 1024 * 1024,
@@ -379,6 +387,7 @@ export async function inspectGitLog(cwd, { limit = 8 } = {}) {
   try {
     const { stdout } = await execFileAsync('git', ['log', '-n', String(n), '--oneline', '--decorate'], {
       cwd,
+      env: gitExecEnv(),
       windowsHide: true,
       timeout: 5000,
     });

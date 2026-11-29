@@ -197,3 +197,51 @@ test('locking a host at workspace or session level blocks preview open and immed
   await assert.rejects(access(second.localPath), { code: 'ENOENT' });
   assert.equal((await h.open()).status, 403);
 });
+
+test('preview store switches cleanly between standalone sanitization and richViewerActive passthrough', async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'dsh-preview-rich-toggle-'));
+  const config = normalizeConfig({ roots: { lab: [root] }, workspaceHosts: { 'ws-1': ['lab'] }, sessionHosts: { [previewArgs.sessionId]: ['lab'] } });
+  const richContent = Buffer.from('---\ntitle: Demo\n---\n\n```mermaid\ngraph TD; A-->B\n```\n\n[Doc](./guide.pdf)\n', 'utf8');
+  let richActive = false;
+  const ssh = {
+    apiVersion: 1,
+    hosts: { list: () => [{ alias: 'lab' }], find: alias => alias === 'lab' },
+    async download(_alias, _remote, local) {
+      await writeFile(local, richContent);
+      return { bytes: richContent.length };
+    },
+  };
+  const resolveScope = async id => ({ valid: true, sessionId: id, workspaceKey: 'ws-1', workspaceLabel: 'ws-1', lineageSessionIds: [] });
+  const routes = createRoutes({
+    config, inbox: createInbox(), bridge: {}, getSsh: () => ssh,
+    hasSession: async () => true, resolveScope, cacheDirectory: temp,
+    isRichViewerActive: () => richActive,
+    async run(_ssh, _alias, input) {
+      if (input.action === 'stat') return { kind: 'file', size: richContent.length, version: 'sha:rich1' };
+      if (input.action === 'prepareDownload') {
+        const sum = createHash('sha256').update(input.operationId).digest('hex');
+        return { remotePath: `${root}/.dsh-better-ssh/download-${sum}`, size: richContent.length, version: 'sha:rich1' };
+      }
+      return { path: input.path };
+    },
+  });
+  t.after(async () => { await routes.close(); await rm(temp, { recursive: true, force: true }); });
+  const openRoute = routes.routes.find(item => item.path.endsWith('/preview/open'));
+  const open = () => openRoute.fetch(new Request('http://localhost' + openRoute.path, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...previewArgs, path: root + '/deck.md' }),
+  }));
+
+  const safeCopy = await unwrap(await open());
+  const safeText = await readFile(safeCopy.localPath, 'utf8');
+  assert.doesNotMatch(safeText, /title: Demo/);
+  assert.match(safeText, /```text/);
+
+  richActive = true;
+  const richCopy = await unwrap(await open());
+  assert.notEqual(richCopy.previewId, safeCopy.previewId);
+  const richText = await readFile(richCopy.localPath, 'utf8');
+  assert.match(richText, /title: Demo/);
+  assert.match(richText, /```mermaid/);
+  assert.match(richText, /127\.0\.0\.1:45877\/open#v=1&alias=lab&path=%2Fsrv%2Fwork%2Fguide\.pdf/);
+});

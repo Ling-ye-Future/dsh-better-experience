@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { disposeMermaidFrame, renderMermaidDiagram } from './mermaid-frame.js';
 import { sanitizeSvg } from './mermaid-sanitize.js';
-import mermaidCss from './doc-mermaid.css';
+import mermaidCss from './mermaid.css';
 
 export { disposeMermaidFrame, mermaidCss };
 
@@ -321,9 +321,11 @@ function useDarkTheme() {
 function useCopyFeedback(code) {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef(0);
+
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
   }, []);
+
   const onCopy = () => {
     if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
     void navigator.clipboard.writeText(code).then(() => {
@@ -332,7 +334,22 @@ function useCopyFeedback(code) {
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1200);
     }).catch(() => {});
   };
+
   return [copied, onCopy];
+}
+
+function startSanitizedMermaidRender(code, dark, signal, fallbackError, callbacks) {
+  renderMermaidDiagram(code, dark ? 'dark' : 'default', signal ? { signal } : undefined).then(
+    raw => {
+      const clean = sanitizeSvg(raw);
+      if (clean) callbacks.onSvg(clean);
+      else callbacks.onError(fallbackError);
+    },
+    err => {
+      if (err?.name === 'AbortError') return;
+      callbacks.onError(summarizeError(err) || fallbackError);
+    },
+  );
 }
 
 function useMermaidRender(code, dark, fallbackError) {
@@ -348,19 +365,10 @@ function useMermaidRender(code, dark, fallbackError) {
       setError(fallbackError);
       return;
     }
-    renderMermaidDiagram(code, dark ? 'dark' : 'default', controller ? { signal: controller.signal } : undefined).then(
-      raw => {
-        const clean = sanitizeSvg(raw);
-        if (!cancelled) {
-          if (clean) setSvg(clean);
-          else setError(fallbackError);
-        }
-      },
-      err => {
-        if (err?.name === 'AbortError' || cancelled) return;
-        setError(summarizeError(err) || fallbackError);
-      },
-    );
+    startSanitizedMermaidRender(code, dark, controller?.signal, fallbackError, {
+      onSvg(clean) { if (!cancelled) setSvg(clean); },
+      onError(msg) { if (!cancelled) setError(msg); },
+    });
     return () => {
       cancelled = true;
       controller?.abort();
@@ -370,8 +378,15 @@ function useMermaidRender(code, dark, fallbackError) {
   return { svg, error };
 }
 
+function ensureSingleCanvasNode(canvas, node) {
+  if (canvas.childNodes.length !== 1 || canvas.firstChild !== node) {
+    canvas.replaceChildren(node);
+  }
+}
+
 function useSvgCanvasMount(canvasRef, svg, mode, error) {
   const svgNodeRef = useRef(null);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
@@ -389,10 +404,64 @@ function useSvgCanvasMount(canvasRef, svg, mode, error) {
     const canvas = canvasRef.current;
     const node = svgNodeRef.current;
     if (mode !== 'diagram' || error || !canvas || !node) return;
-    if (canvas.childNodes.length !== 1 || canvas.firstChild !== node) {
-      canvas.replaceChildren(node);
-    }
+    ensureSingleCanvasNode(canvas, node);
   }, [canvasRef, mode, error, svg]);
+}
+
+function MermaidCardHeader({ mode, setMode, showZoom, onOpenZoom, copied, onCopy, labels }) {
+  return <div className="dbp-code-header">
+    <span className="dbp-code-lang">{labels.mermaid}</span>
+    <div className="dbp-code-actions">
+      <div className="dbp-seg" role="tablist" aria-label={labels.mermaid}>
+        <button type="button" role="tab" aria-selected={mode === 'diagram'} className={mode === 'diagram' ? 'is-active' : ''} onClick={() => setMode('diagram')}>
+          {labels.mermaidDiagram}
+        </button>
+        <button type="button" role="tab" aria-selected={mode === 'source'} className={mode === 'source' ? 'is-active' : ''} onClick={() => setMode('source')}>
+          {labels.mermaidSource}
+        </button>
+      </div>
+      {showZoom && (
+        <button type="button" className="dbp-code-btn" onClick={onOpenZoom}>
+          {labels.mermaidZoom}
+        </button>
+      )}
+      <button type="button" className="dbp-code-btn" onClick={onCopy}>
+        {copied ? labels.copied : labels.copy}
+      </button>
+    </div>
+  </div>;
+}
+
+function MermaidDiagramStatus({ mode, code, svg, error, labels }) {
+  if (mode === 'source') {
+    return <div className="dbp-mermaid-source">
+      <pre tabIndex={0} aria-label={labels.code}><code>{code}</code></pre>
+    </div>;
+  }
+  if (error) {
+    return <div className="dbp-mermaid-fallback">
+      <div className="dbp-mermaid-error" role="status">
+        <strong>{labels.mermaidError}</strong>
+        <span>{error}</span>
+      </div>
+      <pre tabIndex={0} aria-label={labels.code}><code>{code}</code></pre>
+    </div>;
+  }
+  if (!svg) {
+    return <div className="dbp-mermaid-loading" role="status" aria-busy="true">{labels.mermaidLoading}</div>;
+  }
+  return null;
+}
+
+function MermaidInteractiveCanvas({ canvasRef, hidden, label, onOpenZoom }) {
+  const handleKeyDown = event => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onOpenZoom();
+    }
+  };
+  return <div ref={canvasRef} className="dbp-mermaid-canvas" role="button" tabIndex={0}
+    hidden={hidden} aria-label={label} onClick={onOpenZoom} onKeyDown={handleKeyDown} />;
 }
 
 export function MermaidBlock({ code, labels, anchorProps }) {
@@ -407,63 +476,17 @@ export function MermaidBlock({ code, labels, anchorProps }) {
 
   const hasDiagram = Boolean(svg && !error);
   const showZoom = mode === 'diagram' && hasDiagram;
+  const openZoom = () => setZoomOpen(true);
+  const closeZoom = () => setZoomOpen(false);
 
   return (
     <div className="dbp-mermaid-card" data-mermaid-block {...anchorProps}>
-      <div className="dbp-code-header">
-        <span className="dbp-code-lang">{labels.mermaid}</span>
-        <div className="dbp-code-actions">
-          <div className="dbp-seg" role="tablist" aria-label={labels.mermaid}>
-            <button type="button" role="tab" aria-selected={mode === 'diagram'} className={mode === 'diagram' ? 'is-active' : ''} onClick={() => setMode('diagram')}>
-              {labels.mermaidDiagram}
-            </button>
-            <button type="button" role="tab" aria-selected={mode === 'source'} className={mode === 'source' ? 'is-active' : ''} onClick={() => setMode('source')}>
-              {labels.mermaidSource}
-            </button>
-          </div>
-          {showZoom && (
-            <button type="button" className="dbp-code-btn" onClick={() => setZoomOpen(true)}>
-              {labels.mermaidZoom}
-            </button>
-          )}
-          <button type="button" className="dbp-code-btn" onClick={onCopy}>
-            {copied ? labels.copied : labels.copy}
-          </button>
-        </div>
-      </div>
-      {mode === 'source' ? (
-        <div className="dbp-mermaid-source">
-          <pre tabIndex={0} aria-label={labels.code}><code>{code}</code></pre>
-        </div>
-      ) : error ? (
-        <div className="dbp-mermaid-fallback">
-          <div className="dbp-mermaid-error" role="status">
-            <strong>{labels.mermaidError}</strong>
-            <span>{error}</span>
-          </div>
-          <pre tabIndex={0} aria-label={labels.code}><code>{code}</code></pre>
-        </div>
-      ) : !svg ? (
-        <div className="dbp-mermaid-loading" role="status" aria-busy="true">{labels.mermaidLoading}</div>
-      ) : null}
-      {hasDiagram && (
-        <div
-          ref={canvasRef}
-          className="dbp-mermaid-canvas"
-          role="button"
-          tabIndex={0}
-          hidden={mode !== 'diagram'}
-          aria-label={labels.mermaidZoom}
-          onClick={() => setZoomOpen(true)}
-          onKeyDown={e => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              setZoomOpen(true);
-            }
-          }}
-        />
-      )}
-      {zoomOpen && svg && <MermaidZoomModal svgMarkup={svg} labels={labels} onClose={() => setZoomOpen(false)} />}
+      <MermaidCardHeader mode={mode} setMode={setMode} showZoom={showZoom}
+        onOpenZoom={openZoom} copied={copied} onCopy={onCopy} labels={labels} />
+      <MermaidDiagramStatus mode={mode} code={code} svg={svg} error={error} labels={labels} />
+      {hasDiagram && <MermaidInteractiveCanvas canvasRef={canvasRef} hidden={mode !== 'diagram'}
+        label={labels.mermaidZoom} onOpenZoom={openZoom} />}
+      {zoomOpen && svg && <MermaidZoomModal svgMarkup={svg} labels={labels} onClose={closeZoom} />}
     </div>
   );
 }

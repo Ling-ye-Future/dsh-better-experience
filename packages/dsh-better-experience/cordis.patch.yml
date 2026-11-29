@@ -1,4 +1,4 @@
-# @local/dsh-better-experience aggregate bundle patch (v0.2.10)
+# @local/dsh-better-experience aggregate bundle patch (v0.2.11)
 # Mounts all 12 included experience modules plus the suite status overview & composer hub,
 # with automatic double-mount guards when any module (current or legacy ID) is already active standalone.
 
@@ -110,9 +110,9 @@
                 5. **自验步骤和验收标准**：检查方式、应满足的结果。
                 6. **回报格式和证据**：R3 的状态、摘要、证据与缺失项。
 
-                - 主代理第一次实际委派前，通过 SDK 只读查询 `tools.dispatch_ledger({ action: "self" })` 一次，取得当前会话的 `prompt_ref`、`policy` 和 v2 协议；不委派不查。按运行时协议把 dispatch header 放在 `subagent.prompt` 最前，正文在后；照用真实字段，不自造策略、版本或校验值。
-                - 子代理可直接复用收到的 mandate 字段，通常在轮末直接回报；若用 `send_message` 向父代理发正式回报，按协议把 report header 放在开头；主代理向子代理补充指示用 steer header，不擅自扩大授权。
-                - 同一 brief 的后续执行须等上一 run 结算，保留 `brief_id`、使用新的 `run_id` 和 `idem`，用 `parent_mandate` 链接上一条。被拒或结果不明时先辨明是否已实际派发，不盲目重试或换 ID 绕过账本；账本不可用不做无 mandate 派发，不假定 `subagent_fork` 或 `workflow` 支持同一账本协议。
+                - 主代理第一次实际委派前，若当前 SDK 挂载了 `tools.dispatch_ledger`（即 `typeof tools.dispatch_ledger === 'function'`），只读查询 `tools.dispatch_ledger({ action: "self" })` 一次，取得当前会话的 `prompt_ref`、`policy` 和 v2 协议，按运行时协议把 dispatch header 放在 `subagent.prompt` 最前、正文在后，照用真实字段，不自造策略、版本或校验值；不委派不查。若当前独立 profile 未挂载 `dispatch_ledger`，则不调用该工具，直接回退为携带六项 R5 任务书正文的 `subagent` 委派（不附加 dispatch header），不得因未挂载账本工具而拒绝委派。
+                - 挂载账本时，子代理可直接复用收到的 mandate 字段，通常在轮末直接回报；若用 `send_message` 向父代理发正式回报，按协议把 report header 放在开头；主代理向子代理补充指示用 steer header，不擅自扩大授权。未挂载账本时直接按 R3/R5 普通正文回报与补充指示。
+                - 同一 brief 的后续执行须等上一 run 结算；挂载账本时保留 `brief_id`、使用新的 `run_id` 和 `idem`，用 `parent_mandate` 链接上一条。被拒或结果不明时先辨明是否已实际派发，不盲目重试或换 ID 绕过账本；已挂载的账本若不可用或拒绝则不做无 mandate 派发（仅在当前 profile 本身未挂载 `dispatch_ledger` 时回退为直接 `subagent` 委派），不假定 `subagent_fork` 或 `workflow` 支持同一账本协议。
                 - 共享任务板仅在本步 SDK 提供相应工具、且已通过 `team_task_list` 确认可用时用作记账。账本才是调度依据，R5 任务书才是任务契约；不因任务板标记 ready 就开工，也不以重新分配跳过 R6。
 
                 ## R-W · 等待并收集回报

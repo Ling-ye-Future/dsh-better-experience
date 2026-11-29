@@ -73,7 +73,7 @@ import {
   type GitStashListValue,
   type GitShowFileValue,
 } from '../shared/index.js'
-import { groupChanges, nextDiffNeighbor, type GitChangeGroupId } from './changes.js'
+import { canStage, groupChanges, nextDiffNeighbor, type GitChangeGroupId } from './changes.js'
 import type { GitCommitFileListing } from './commit-files.js'
 import { GitScmClientError, describeError, isAbortError, type GitScmErrorDisplay } from './errors.js'
 import { createGeneration, createWriteGuard, type GitScmGeneration, type GitScmWriteGuard } from './generation.js'
@@ -572,6 +572,12 @@ export interface GitScmStore {
    * @param repoId - the repository.
    */
   commit(repoId: string): void
+  /**
+   * Stage all worktree and untracked changes in the repository and commit them
+   * in one serialized turn.
+   * @param repoId - the repository.
+   */
+  stageAllAndCommit(repoId: string): void
   /**
    * Open the diff panel on one path, replacing whatever it showed.
    * @param repoId - the repository.
@@ -2808,6 +2814,73 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
           if (!value.applied) return
           set({ drafts: withKey(state.drafts, repoId, undefined), draftBodies: withKey(state.draftBodies, repoId, undefined),
             identityChoices: withKey(state.identityChoices, identityScopeKey(repoId), undefined) })
+        },
+        (error) => {
+          if (error.code !== 'git-scm/identity-conflict') return
+          loadIdentities(repoId, true)
+        },
+      )
+    },
+    stageAllAndCommit(repoId) {
+      const title = (state.drafts[repoId] ?? '').trim()
+      const body = (state.draftBodies[repoId] ?? '').trim()
+      const message = body ? title + '\n\n' + body : (state.drafts[repoId] ?? '')
+      if (title === '' || /[\r\n\u2028\u2029]/.test(title)) {
+        setError(repoId, new GitScmClientError({ kind: 'failure', code: 'git-scm/empty-message', message: '' }))
+        return
+      }
+      const choice = state.identityChoices[identityScopeKey(repoId)]
+      if (choice !== undefined && !identityChoiceIsCurrent(state, repoId)) {
+        setError(repoId, identityConflictError())
+        return
+      }
+      const snapshot = state.repositories.find((row) => row.repoId === repoId)
+      const paths = snapshot === undefined
+        ? []
+        : Array.from(
+            new Set(
+              snapshot.changes
+                .filter((entry) => entry.status !== 'conflicted' && canStage(entry))
+                .map((entry) => entry.path),
+            ),
+          )
+      if (paths.length === 0) return
+      mutate(
+        repoId,
+        async (signal) => {
+          await callGitScm<GitMutationValue>(
+            fetcher,
+            GIT_SCM_ROUTES.stage,
+            requestBody(sessionId, { repoId, paths }),
+            signal,
+          )
+          return choice === undefined
+            ? callGitScm<GitMutationValue>(
+                fetcher,
+                GIT_SCM_ROUTES.commit,
+                requestBody(sessionId, { repoId, message }),
+                signal,
+              )
+            : callGitScm<GitMutationValue>(
+                fetcher,
+                GIT_SCM_ROUTES.commitWithIdentity,
+                {
+                  sessionId,
+                  repoId,
+                  message,
+                  identityId: choice.identityId,
+                  libraryRevision: choice.libraryRevision,
+                },
+                signal,
+              )
+        },
+        (value) => {
+          if (!value.applied) return
+          set({
+            drafts: withKey(state.drafts, repoId, undefined),
+            draftBodies: withKey(state.draftBodies, repoId, undefined),
+            identityChoices: withKey(state.identityChoices, identityScopeKey(repoId), undefined),
+          })
         },
         (error) => {
           if (error.code !== 'git-scm/identity-conflict') return

@@ -176,6 +176,14 @@ test('pairMods: equal del and add runs all become mod, keeping both line numbers
     'mod|-|1|new one',
     'mod|-|2|new two',
   ])
+  assert.equal(rows[1]?.modSide, 'del')
+  assert.equal(rows[1]?.partnerIndex, 3)
+  assert.equal(rows[2]?.modSide, 'del')
+  assert.equal(rows[2]?.partnerIndex, 4)
+  assert.equal(rows[3]?.modSide, 'add')
+  assert.equal(rows[3]?.partnerIndex, 1)
+  assert.equal(rows[4]?.modSide, 'add')
+  assert.equal(rows[4]?.partnerIndex, 2)
 })
 
 test('pairMods: a mod row keeps the line number of its own side and only its own side', () => {
@@ -1081,4 +1089,19 @@ test('tokenizeLine: a shell line colours its comment and keywords', () => {
   assert.equal(tokens[0]?.type, 'keyword')
   assert.equal(tokens[0]?.text, 'if')
   assert.equal(textOf(tokens), 'if [ -f x ]; then echo hi; fi')
+})
+
+test('tokenizeLine: HTML and Markdown files receive syntax highlighting', () => {
+  const htmlTokens = tokenizeLine('<div class="card" data-count=42><!-- note --></div>', 'html')
+  assert.ok(htmlTokens.some((tok) => tok.type === 'keyword' && tok.text === 'div'))
+  assert.ok(htmlTokens.some((tok) => tok.type === 'string' && tok.text === '"card"'))
+  assert.ok(htmlTokens.some((tok) => tok.type === 'number' && tok.text === '42'))
+  assert.ok(htmlTokens.some((tok) => tok.type === 'comment' && tok.text === '<!-- note -->'))
+  assert.equal(textOf(htmlTokens), '<div class="card" data-count=42><!-- note --></div>')
+
+  const mdTokens = tokenizeLine('Read `code` at "section" 2', 'md')
+  assert.ok(mdTokens.some((tok) => tok.type === 'string' && tok.text === '`code`'))
+  assert.ok(mdTokens.some((tok) => tok.type === 'string' && tok.text === '"section"'))
+  assert.ok(mdTokens.some((tok) => tok.type === 'number' && tok.text === '2'))
+  assert.equal(textOf(mdTokens), 'Read `code` at "section" 2')
 })

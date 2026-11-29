@@ -78,33 +78,33 @@ export async function collectReviewContext(cwd, rawArgs = '') {
     const ref = spec.target || 'HEAD';
     title = `Commit ${ref}`;
     const { stdout: statBuf } = await runGitRaw(['show', '--stat', '--oneline', ref, '--'], { cwd: repoRoot });
-    const { stdout: patchBuf } = await runGitRaw(['show', '--format=', '--patch', ref, '--'], { cwd: repoRoot });
+    const { stdout: patchBuf, truncated: rawTrunc } = await runGitRaw(['show', '--format=', '--patch', ref, '--'], { cwd: repoRoot });
     statText = statBuf.toString('utf8').trim();
     const clipped = clipDiffBuffer(patchBuf);
     diffText = clipped.text;
-    truncated = clipped.truncated;
+    truncated = clipped.truncated || Boolean(rawTrunc);
   } else if (spec.scope === 'branch') {
     const base = spec.target || (await detectBaseBranch(repoRoot)) || 'HEAD~1';
     title = `Branch diff against ${base}`;
     const { stdout: logBuf } = await runGitRaw(['log', '--oneline', '--max-count=30', `${base}..HEAD`], { cwd: repoRoot }).catch(() => ({ stdout: Buffer.alloc(0) }));
     const { stdout: statBuf } = await runGitRaw(['diff', '--stat', `${base}...HEAD`, '--'], { cwd: repoRoot });
-    const { stdout: patchBuf } = await runGitRaw(['diff', `${base}...HEAD`, '--'], { cwd: repoRoot });
+    const { stdout: patchBuf, truncated: rawTrunc } = await runGitRaw(['diff', `${base}...HEAD`, '--'], { cwd: repoRoot });
     commitsText = logBuf.toString('utf8').trim();
     statText = statBuf.toString('utf8').trim();
     const clipped = clipDiffBuffer(patchBuf);
     diffText = clipped.text;
-    truncated = clipped.truncated;
+    truncated = clipped.truncated || Boolean(rawTrunc);
   } else {
     title = 'Uncommitted working-tree changes';
     const hasHead = await gitRefExists(repoRoot, 'HEAD');
     const diffArgs = hasHead ? ['diff', 'HEAD', '--'] : ['diff', '--cached', '--'];
     const statArgs = hasHead ? ['diff', '--stat', 'HEAD', '--'] : ['diff', '--stat', '--cached', '--'];
     const { stdout: statBuf } = await runGitRaw(statArgs, { cwd: repoRoot });
-    const { stdout: patchBuf } = await runGitRaw(diffArgs, { cwd: repoRoot });
+    const { stdout: patchBuf, truncated: rawTrunc } = await runGitRaw(diffArgs, { cwd: repoRoot });
     statText = statBuf.toString('utf8').trim();
     const clipped = clipDiffBuffer(patchBuf);
     diffText = clipped.text;
-    truncated = clipped.truncated;
+    truncated = clipped.truncated || Boolean(rawTrunc);
 
     const { stdout: untrackedBuf } = await runGitRaw(['ls-files', '--others', '--exclude-standard', '-z'], { cwd: repoRoot });
     const untracked = untrackedBuf.toString('utf8').split('\0').filter(Boolean);

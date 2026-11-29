@@ -1,5 +1,18 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
+import {
+  checkAdmission,
+  readService,
+  readVolatile,
+  sendJson,
+} from '@local/dsh-better-shared/host';
 import { SUITE_MODULES } from './catalog.js';
+
+const require = createRequire(import.meta.url);
+const hostDir = path.dirname(fileURLToPath(import.meta.url));
 
 export const Config = z.object({
   showSettingsOverview: z.boolean().default(true).volatile()
@@ -8,11 +21,6 @@ export const Config = z.object({
     .description('Display the unified compact [P&G | ▾] collaboration & supervision capsule in the session composer.'),
 });
 
-function readVolatile(value, fallback) {
-  const resolved = typeof value?.get === 'function' ? value.get() : value;
-  return resolved === undefined ? fallback : resolved;
-}
-
 function readSuiteConfig(rawConfig) {
   return {
     showSettingsOverview: readVolatile(rawConfig?.showSettingsOverview, true) !== false,
@@ -20,41 +28,63 @@ function readSuiteConfig(rawConfig) {
   };
 }
 
-function readService(ctx, name) {
+function readJsonVersionAt(manifestPath) {
   try {
-    const direct = ctx?.[name];
-    if (direct !== undefined) return direct;
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : null;
   } catch {
-    // Uninjected Cordis property access throws; fall back to optional ctx.get.
-  }
-  try {
-    return ctx?.get?.(name, false);
-  } catch {
-    return undefined;
+    return null;
   }
 }
 
-function checkAdmission(connection, req) {
-  if (!connection) return undefined;
-  if (typeof connection.admit === 'function') {
-    const outcome = connection.admit(req);
-    if (outcome && typeof outcome === 'object' && typeof outcome.rejection === 'number') {
-      return outcome.rejection;
-    }
-    return undefined;
+function resolvePackageMetadataVersion(packageName) {
+  if (typeof packageName !== 'string' || !packageName || packageName.startsWith('@deepseek-ai/')) {
+    return null;
   }
-  if (typeof connection.requestRejection === 'function') {
-    return connection.requestRejection(req);
+  if (packageName.startsWith('@local/dsh-better-')) {
+    const shortName = packageName.slice('@local/'.length);
+    const workspaceManifest = path.resolve(hostDir, '..', '..', shortName, 'package.json');
+    const workspaceVer = readJsonVersionAt(workspaceManifest);
+    if (workspaceVer) return workspaceVer;
   }
-  return undefined;
+  try {
+    const resolvedPath = require.resolve(`${packageName}/package.json`);
+    return readJsonVersionAt(resolvedPath);
+  } catch {
+    return null;
+  }
 }
 
-function sendJson(res, status, payload) {
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  });
-  res.end(JSON.stringify(payload));
+function resolveActiveModuleVersion(mod, activeEntry) {
+  const direct = activeEntry?.options?.version
+    ?? activeEntry?.manifest?.version
+    ?? activeEntry?.package?.version
+    ?? activeEntry?.pkg?.version
+    ?? activeEntry?.options?.manifest?.version
+    ?? activeEntry?.options?.pkg?.version;
+  if (typeof direct === 'string' && direct.trim()) {
+    return direct.trim();
+  }
+
+  const entryDir = activeEntry?.baseDir
+    ?? activeEntry?.dir
+    ?? activeEntry?.options?.baseDir
+    ?? activeEntry?.options?.dir;
+  if (typeof entryDir === 'string' && entryDir.trim()) {
+    const fromEntryDir = readJsonVersionAt(path.join(entryDir.trim(), 'package.json'));
+    if (fromEntryDir) return fromEntryDir;
+  }
+
+  const candidateNames = [
+    activeEntry?.options?.name,
+    mod.packageName,
+  ];
+  for (const name of candidateNames) {
+    const resolved = resolvePackageMetadataVersion(name);
+    if (resolved) return resolved;
+  }
+
+  return mod.version;
 }
 
 export function inspectSuiteEntries(loaderEntries) {
@@ -77,16 +107,22 @@ export function inspectSuiteEntries(loaderEntries) {
 
     let state = 'disabled';
     let activeEntryId = null;
+    let activeEntry = bundledRow ?? null;
     if (standaloneActive) {
       state = 'standalone';
       activeEntryId = standaloneActive.options?.id ?? null;
+      activeEntry = standaloneActive;
     } else if (bundledRow && !bundledRow.disabled) {
       state = 'bundled';
       activeEntryId = mod.entryId;
+      activeEntry = bundledRow;
     }
+
+    const version = resolveActiveModuleVersion(mod, activeEntry);
 
     return {
       ...mod,
+      version,
       state,
       activeEntryId,
     };

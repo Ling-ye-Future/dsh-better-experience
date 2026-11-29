@@ -1,24 +1,33 @@
-import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { common } from 'lowlight';
+import { ensureStyles, readClientService, resolveHostApiUrl } from '@local/dsh-better-shared/client';
+import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
 import css from './better-view.css';
 import { classifyDocument, splitCarouselSlides } from './doc-classifier.js';
 import {
   docAnnotationProps,
+  extractLanguageFromClassName,
   extractTocItems,
+  isCarouselLanguage,
+  isMermaidLanguage,
   rehypeDocMathAnchors,
   remarkDocAlerts,
   remarkDocBadges,
   remarkDocHeadingSlugs,
 } from './markdown-plugins.js';
-import { extractLanguageFromClassName, isCarouselLanguage, isMermaidLanguage } from './mermaid-blocks.js';
 import { resolveDocImageSrc, resolveDocLink } from './workspace-media.js';
-import { insertQuoteReferenceIntoComposer, insertTextIntoComposer } from './composer-bridge.js';
+import {
+  copyTextFallback,
+  formatQuoteReferencePayload,
+  insertQuoteReferenceIntoComposer,
+  insertTextIntoComposer,
+} from './composer-bridge.js';
 import {
   DocAnnotationsBar,
   HOVERABLE_KINDS,
@@ -32,8 +41,18 @@ export { HOVERABLE_KINDS, buildAugmentedHtmlDocument, computeWholeBlockHoverPosi
 export const VIEWER_ID = 'better-view:markdown';
 export const VIEWER_HTML_ID = 'better-view:html';
 const LOCALE_NS = 'betterView';
+const fullViewCss = `${minimalistCss}\n${css}`;
 
 export const inject = ['betterSidebar', 'locale'];
+
+function ManagedStyle({ styleId, cssText }) {
+  const hasHead = typeof document !== 'undefined' && Boolean(document.head);
+  if (hasHead && cssText) ensureStyles(styleId, cssText);
+  useEffect(() => {
+    if (hasHead && cssText) ensureStyles(styleId, cssText);
+  }, [hasHead, styleId, cssText]);
+  return !cssText || hasHead ? null : <style>{cssText}</style>;
+}
 
 function docUrlTransform(url, key, node) {
   if (key === 'href' && node?.tagName === 'a' && /^(?:file:\/\/|[a-zA-Z]:\/)/i.test(url)) {
@@ -99,6 +118,49 @@ function extractTextContent(node) {
     return extractTextContent(node.props.children);
   }
   return '';
+}
+
+function rangeTouchesElement(range, element) {
+  if (typeof range.intersectsNode === 'function') {
+    try { return range.intersectsNode(element); } catch { /* ignore */ }
+  }
+  return Boolean(element.contains?.(range.startContainer) || element.contains?.(range.endContainer));
+}
+
+function hasSelectionInside(element) {
+  const sel = element?.ownerDocument?.getSelection?.();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  if (!String(range).trim()) return false;
+  return rangeTouchesElement(range, element);
+}
+
+function walkElementById(root, targetId) {
+  const queue = [...(root?.childNodes ?? [])];
+  for (let i = 0; i < queue.length; i += 1) {
+    const node = queue[i];
+    if (node?.nodeType !== 1) continue;
+    if ((node.id || node.getAttribute?.('id')) === targetId) return node;
+    if (node.childNodes?.length) queue.push(...node.childNodes);
+  }
+  return null;
+}
+
+function findElementByIdIn(root, targetId) {
+  const byDoc = typeof root?.ownerDocument?.getElementById === 'function'
+    ? root.ownerDocument.getElementById(targetId)
+    : null;
+  if (byDoc && root.contains(byDoc)) return byDoc;
+  return walkElementById(root, targetId);
+}
+
+function focusScrolledTarget(targetEl) {
+  const hadTabIndex = typeof targetEl.hasAttribute === 'function' && targetEl.hasAttribute('tabindex');
+  if (!hadTabIndex) {
+    targetEl.tabIndex = -1;
+    targetEl.addEventListener?.('blur', () => targetEl.removeAttribute('tabindex'), { once: true });
+  }
+  targetEl.focus?.({ preventScroll: true });
 }
 
 const DocRenderContext = createContext(null);
@@ -183,6 +245,7 @@ function DocCarouselBlock({ rawSource, anchorProps }) {
   return (
     <div
       className="dbv-carousel"
+      tabIndex={0}
       role="region"
       aria-roledescription="carousel"
       aria-label={current.title || slideCounter}
@@ -205,6 +268,8 @@ function DocCarouselBlock({ rawSource, anchorProps }) {
                 <button
                   key={idx}
                   type="button"
+                  role="tab"
+                  aria-selected={idx === safeIndex}
                   className="dbv-carousel-dot"
                   data-active={String(idx === safeIndex)}
                   aria-label={s.title || `${idx + 1}`}
@@ -244,7 +309,8 @@ function DocFileLink({ link, openFile, errorLabel, children }) {
         type="button"
         className="dbp-file-link"
         title={title}
-        onClick={() => {
+        onClick={(event) => {
+          if (hasSelectionInside(event.currentTarget)) return;
           try { openFile(link); setFailed(false); }
           catch { setFailed(true); }
         }}
@@ -270,7 +336,7 @@ function DocAnchor({ href, children, title, id: anchorId, ...props }) {
         title={title}
         aria-label={props['aria-label']}
         onClick={(e) => {
-          if (e.button === 0 && !e.metaKey && !e.ctrlKey && scrollToFragment?.(link.href.slice(1))) {
+          if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && scrollToFragment?.(link.href.slice(1))) {
             e.preventDefault();
           }
         }}
@@ -400,15 +466,50 @@ const markdownComponents = {
   table: DocTable,
 };
 
+function renderActionFeedbackLabel(state, defaultLabel, t) {
+  if (!state) return defaultLabel;
+  const tone = state === 'failed' ? 'critical' : 'pass';
+  const text = state === 'copied'
+    ? t('copied')
+    : state === 'failed'
+      ? t('composerUnavailable')
+      : t('insertedFeedback');
+  return (
+    <>
+      <span className="dsh-sdot" data-tone={tone} aria-hidden="true" />
+      <span>{text}</span>
+    </>
+  );
+}
+
 function AgentDocMetaCard({ docInfo, companions, onInsertSlash, onInsertDocRef, t }) {
-  const [sentTag, setSentTag] = useState('');
+  const [slashFeedback, setSlashFeedback] = useState('');
+  const [refFeedback, setRefFeedback] = useState('');
   const [showRawFm, setShowRawFm] = useState(false);
+  const slashTimerRef = useRef(0);
+  const refTimerRef = useRef(0);
+
+  useEffect(() => () => {
+    if (slashTimerRef.current) clearTimeout(slashTimerRef.current);
+    if (refTimerRef.current) clearTimeout(refTimerRef.current);
+  }, []);
 
   if (docInfo.kind === 'markdown' && docInfo.frontmatterEntries.length === 0) return null;
 
-  const flash = (label) => {
-    setSentTag(label);
-    setTimeout(() => setSentTag(''), 1400);
+  const flashButton = (setter, timerRef, result) => {
+    Promise.resolve(result).then((outcome) => {
+      const state = outcome === true || outcome === 'inserted'
+        ? 'inserted'
+        : outcome === 'copied'
+          ? 'copied'
+          : 'failed';
+      setter(state);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = 0;
+        setter('');
+      }, 1400);
+    });
   };
 
   if (docInfo.kind === 'markdown') {
@@ -450,13 +551,17 @@ function AgentDocMetaCard({ docInfo, companions, onInsertSlash, onInsertDocRef, 
         : t('triggerModelDecision'))
     : '';
 
+  const slashDefaultLabel = docInfo.slashCommand
+    ? t('insertSlash').replace('{cmd}', docInfo.slashCommand)
+    : '';
+
   return (
     <div className="dbv-meta-card" data-doc-kind={docInfo.kind}>
       <div className="dbv-meta-top">
         <div className="dbv-meta-badges">
           <span className="dbv-kind-pill">{kindLabel}</span>
           {docInfo.slashCommand && <span className="dbv-slash-pill">{docInfo.slashCommand}</span>}
-          {docInfo.turboAll && <span className="dbv-turbo-badge">⚡ {t('turboAllBadge')}</span>}
+          {docInfo.turboAll && <span className="dbv-turbo-badge">{t('turboAllBadge')}</span>}
           {triggerLabel && <span className="dbv-trigger-pill">{triggerLabel}</span>}
           {Array.isArray(docInfo.globs) && docInfo.globs.map(g => (
             <span key={g} className="dbv-slash-pill">{g}</span>
@@ -467,17 +572,19 @@ function AgentDocMetaCard({ docInfo, companions, onInsertSlash, onInsertDocRef, 
             <button
               type="button"
               className="dbv-meta-btn"
-              onClick={() => { if (onInsertSlash(docInfo.slashCommand)) flash(t('insertedFeedback')); }}
+              data-feedback={slashFeedback || undefined}
+              onClick={() => flashButton(setSlashFeedback, slashTimerRef, onInsertSlash(docInfo.slashCommand))}
             >
-              {t('insertSlash').replace('{cmd}', docInfo.slashCommand)}
+              {renderActionFeedbackLabel(slashFeedback, slashDefaultLabel, t)}
             </button>
           )}
           <button
             type="button"
             className="dbv-meta-btn"
-            onClick={() => { if (onInsertDocRef()) flash(t('insertedFeedback')); }}
+            data-feedback={refFeedback || undefined}
+            onClick={() => flashButton(setRefFeedback, refTimerRef, onInsertDocRef())}
           >
-            {sentTag || t('insertRef')}
+            {renderActionFeedbackLabel(refFeedback, t('insertRef'), t)}
           </button>
         </div>
       </div>
@@ -496,14 +603,44 @@ function AgentDocMetaCard({ docInfo, companions, onInsertSlash, onInsertDocRef, 
   );
 }
 
-function readPluginToggle(betterSidebar, key, fallback) {
+const TOGGLE_KEYS = ['enableAgentDocCards', 'enableCarousel', 'enableAnnotations', 'defaultShowToc'];
+const noSubscription = () => () => {};
+
+function encodeSidebarToggles(betterSidebar) {
   try {
-    const prefs = betterSidebar?.getSnapshot?.()?.prefs;
-    const val = prefs?.pluginSettings?.[VIEWER_ID]?.[key];
-    return typeof val === 'boolean' ? val : fallback;
+    const raw = betterSidebar?.getSnapshot?.()?.prefs?.pluginSettings?.[VIEWER_ID];
+    if (!raw || typeof raw !== 'object') return '_|_|_|_';
+    return TOGGLE_KEYS.map(k => (typeof raw[k] === 'boolean' ? (raw[k] ? '1' : '0') : '_')).join('|');
   } catch {
-    return fallback;
+    return '_|_|_|_';
   }
+}
+
+function decodeSidebarToggles(encoded) {
+  const parts = String(encoded ?? '_|_|_|_').split('|');
+  const out = {};
+  for (let i = 0; i < TOGGLE_KEYS.length; i += 1) {
+    if (parts[i] === '1') out[TOGGLE_KEYS[i]] = true;
+    else if (parts[i] === '0') out[TOGGLE_KEYS[i]] = false;
+  }
+  return out;
+}
+
+function useSidebarPluginSettings(betterSidebar) {
+  const subscribe = useCallback((listener) => {
+    if (typeof betterSidebar?.subscribe === 'function') return betterSidebar.subscribe(listener);
+    if (typeof betterSidebar?.store?.subscribe === 'function') return betterSidebar.store.subscribe(listener);
+    return noSubscription();
+  }, [betterSidebar]);
+  const getSnapshot = useCallback(() => encodeSidebarToggles(betterSidebar), [betterSidebar]);
+  const encoded = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useMemo(() => decodeSidebarToggles(encoded), [encoded]);
+}
+
+function resolveEffectiveSetting(sidebarToggles, hostConfig, key, fallback) {
+  if (typeof sidebarToggles?.[key] === 'boolean') return sidebarToggles[key];
+  if (typeof hostConfig?.[key] === 'boolean') return hostConfig[key];
+  return fallback;
 }
 
 function computeRelativeWorkspacePath(filePath, cwd) {
@@ -668,15 +805,15 @@ function useViewerEditBridge(props, betterSidebar, selfViewerId) {
 }
 
 export function BetterHtmlViewer(props) {
-  const { ctx, scope, path: filePath, content = '', toolbar, t: rawT } = props;
-  const betterSidebar = props.betterSidebar ?? ctx?.get?.('betterSidebar') ?? ctx?.betterSidebar;
+  const { ctx, pluginCtx, rootCtx, scope, path: filePath, content = '', toolbar, t: rawT } = props;
+  const betterSidebar = props.betterSidebar ?? readClientService(ctx, 'betterSidebar') ?? readClientService(pluginCtx, 'betterSidebar') ?? readClientService(rootCtx, 'betterSidebar');
   const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
   const { CodeViewer, isEdit, switchMode, onEditToolbarState, onEditToolbarControls } = useViewerEditBridge(props, betterSidebar, VIEWER_HTML_ID);
   const title = filePath?.split(/[\\/]/).pop() || 'HTML';
 
   return (
     <>
-      <style>{css}</style>
+      <ManagedStyle styleId="dsh-better-view" cssText={fullViewCss} />
       {toolbar !== 'host' && (
         <div className="dbv-self-toolbar">
           <strong>{title}</strong>
@@ -686,22 +823,23 @@ export function BetterHtmlViewer(props) {
           </div>
         </div>
       )}
-      {isEdit && (
+      {isEdit ? (
         <CodeViewer
           {...props}
           viewerId="code"
           onToolbarState={onEditToolbarState}
           onToolbarControls={onEditToolbarControls}
         />
+      ) : (
+        <HtmlPreviewSurface
+          content={content}
+          filePath={filePath}
+          scope={scope}
+          betterSidebar={betterSidebar}
+          hidden={false}
+          t={t}
+        />
       )}
-      <HtmlPreviewSurface
-        content={content}
-        filePath={filePath}
-        scope={scope}
-        betterSidebar={betterSidebar}
-        hidden={isEdit}
-        t={t}
-      />
     </>
   );
 }
@@ -709,6 +847,8 @@ export function BetterHtmlViewer(props) {
 export function BetterDocViewer(props) {
   const {
     ctx,
+    pluginCtx,
+    rootCtx,
     scope,
     path: filePath,
     content = '',
@@ -717,49 +857,76 @@ export function BetterDocViewer(props) {
     t: rawT,
   } = props;
 
-  const betterSidebar = props.betterSidebar ?? ctx?.get?.('betterSidebar') ?? ctx?.betterSidebar;
+  const betterSidebar = props.betterSidebar ?? readClientService(ctx, 'betterSidebar') ?? readClientService(pluginCtx, 'betterSidebar') ?? readClientService(rootCtx, 'betterSidebar');
   const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
   const { CodeViewer, isEdit, switchMode, onEditToolbarState, onEditToolbarControls } = useViewerEditBridge(props, betterSidebar, VIEWER_ID);
 
+  const sidebarToggles = useSidebarPluginSettings(betterSidebar);
+  const [hostConfig, setHostConfig] = useState(null);
   const [companions, setCompanions] = useState([]);
-  const [tocOpen, setTocOpen] = useState(() => readPluginToggle(betterSidebar, 'defaultShowToc', false));
+
+  const defaultShowToc = resolveEffectiveSetting(sidebarToggles, hostConfig, 'defaultShowToc', false);
+  const [manualTocState, setManualTocState] = useState({ path: filePath, value: null });
+  const tocOpen = manualTocState.path === filePath && manualTocState.value !== null
+    ? manualTocState.value
+    : defaultShowToc;
+  const setTocOpen = useCallback((nextOrUpdater) => {
+    setManualTocState((prev) => {
+      const base = prev.path === filePath && prev.value !== null ? prev.value : defaultShowToc;
+      const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(base) : Boolean(nextOrUpdater);
+      return { path: filePath, value: next };
+    });
+  }, [filePath, defaultShowToc]);
 
   const previewRef = useRef(null);
   const articleRef = useRef(null);
 
-  useEffect(() => {
-    setTocOpen(readPluginToggle(betterSidebar, 'defaultShowToc', false));
-  }, [filePath, betterSidebar]);
-
   const docInfo = useMemo(() => classifyDocument(filePath, content), [filePath, content]);
 
-  // Fetch companion folder metadata for Skill / Workflow documents.
+  // Fetch host volatile Config for all doc kinds, plus companion dirs for Skill / Workflow documents.
   useEffect(() => {
-    if (isEdit || !visible || (docInfo.kind !== 'skill' && docInfo.kind !== 'workflow')) {
+    if (isEdit || !visible) return undefined;
+    if (docInfo.kind !== 'skill' && docInfo.kind !== 'workflow') {
       setCompanions([]);
-      return undefined;
     }
     if (typeof fetch !== 'function') return undefined;
     let cancelled = false;
-    const url = typeof betterSidebar?.hostRouteUrl === 'function'
-      ? betterSidebar.hostRouteUrl('better-view/api/doc-meta')
-      : '/better-view/api/doc-meta';
+    const url = resolveHostApiUrl(betterSidebar ? { betterSidebar } : ctx, 'better-view/api/doc-meta');
     fetch(url, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: scope?.sessionId, path: filePath, cwd: scope?.cwd }),
+      body: JSON.stringify({
+        sessionId: scope?.sessionId,
+        path: filePath,
+        cwd: scope?.cwd,
+        kind: docInfo.kind,
+      }),
     })
-      .then(r => (r.ok ? r.json() : null))
+      .then(r => (r?.ok ? r.json() : null))
       .then((data) => {
-        if (!cancelled && Array.isArray(data?.companions)) setCompanions(data.companions);
+        if (cancelled || !data?.ok) return;
+        if (data.config && typeof data.config === 'object') {
+          setHostConfig(data.config);
+        }
+        if (docInfo.kind === 'skill' || docInfo.kind === 'workflow') {
+          setCompanions(Array.isArray(data.companions) ? data.companions : []);
+        } else {
+          setCompanions([]);
+        }
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [isEdit, visible, docInfo.kind, filePath, scope?.sessionId, scope?.cwd, betterSidebar]);
+  }, [isEdit, visible, docInfo.kind, filePath, scope?.sessionId, scope?.cwd, betterSidebar, ctx]);
 
-  const showAgentCards = readPluginToggle(betterSidebar, 'enableAgentDocCards', true);
-  const showAnnotations = readPluginToggle(betterSidebar, 'enableAnnotations', true);
+  const showAgentCards = resolveEffectiveSetting(sidebarToggles, hostConfig, 'enableAgentDocCards', true);
+  const enableCarousel = resolveEffectiveSetting(sidebarToggles, hostConfig, 'enableCarousel', true);
+  const showAnnotations = resolveEffectiveSetting(sidebarToggles, hostConfig, 'enableAnnotations', true);
+
+  const composerContexts = useMemo(
+    () => [ctx, pluginCtx, rootCtx].filter(Boolean),
+    [ctx, pluginCtx, rootCtx],
+  );
 
   const openFile = useMemo(() => {
     if (!betterSidebar?.openFile || !scope?.sessionId) return undefined;
@@ -774,17 +941,31 @@ export function BetterDocViewer(props) {
     const preview = previewRef.current;
     const article = articleRef.current;
     if (!preview || !article || !targetId) return false;
-    const targetEl = article.ownerDocument?.getElementById?.(targetId);
-    if (!targetEl || !article.contains(targetEl)) return false;
-    const sticky = preview.querySelector('.dbp-annotations');
+    const targetEl = findElementByIdIn(article, targetId);
+    if (!targetEl) return false;
+    const sticky = preview.querySelector('.dbv-annotations');
     const visibleTop = sticky
       ? Math.max(preview.getBoundingClientRect().top, sticky.getBoundingClientRect().bottom)
       : preview.getBoundingClientRect().top;
     preview.scrollTop += targetEl.getBoundingClientRect().top - visibleTop - 10;
+    focusScrolledTarget(targetEl);
     return true;
   }, []);
 
   const relativePath = useMemo(() => computeRelativeWorkspacePath(filePath, scope?.cwd), [filePath, scope?.cwd]);
+
+  const deliverTextOrCopy = useCallback(async (text) => {
+    if (insertTextIntoComposer(composerContexts, scope?.sessionId, text)) return 'inserted';
+    if (await copyTextFallback(text.trim())) return 'copied';
+    return 'failed';
+  }, [composerContexts, scope?.sessionId]);
+
+  const deliverRefOrCopy = useCallback(async (refSpec) => {
+    if (insertQuoteReferenceIntoComposer(composerContexts, scope?.sessionId, refSpec)) return 'inserted';
+    const { payload } = formatQuoteReferencePayload(refSpec ?? {});
+    if (payload && await copyTextFallback(payload)) return 'copied';
+    return 'failed';
+  }, [composerContexts, scope?.sessionId]);
 
   const prefix = 'dbv-' + useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-';
   const tocItems = useMemo(() => extractTocItems(docInfo.body, prefix), [docInfo.body, prefix]);
@@ -800,6 +981,7 @@ export function BetterDocViewer(props) {
 
   return (
     <>
+      <ManagedStyle styleId="dsh-better-view" cssText={fullViewCss} />
       {toolbar !== 'host' && (
         <div className="dbv-self-toolbar">
           <strong>{docInfo.title}</strong>
@@ -817,28 +999,27 @@ export function BetterDocViewer(props) {
           onToolbarControls={onEditToolbarControls}
         />
       )}
-      <section className="dbp-preview" ref={previewRef} tabIndex={0} aria-label={docInfo.title} hidden={isEdit}>
-        <style>{css}</style>
+      <section className="dbv-preview" ref={previewRef} tabIndex={0} aria-label={docInfo.title} hidden={isEdit}>
         {showAnnotations ? (
           <DocAnnotationsBar
             articleRef={articleRef}
             previewRef={previewRef}
             rawMarkdown={content}
             relativePath={relativePath}
-            onQuoteAnchor={anchor => insertQuoteReferenceIntoComposer(ctx, scope?.sessionId, {
+            onQuoteAnchor={anchor => deliverRefOrCopy({
               relativePath,
               lineStart: anchor.lineStart,
               lineEnd: anchor.lineEnd,
               quote: anchor.quote,
             })}
-            onInsertBatch={batchText => insertTextIntoComposer(ctx, scope?.sessionId, batchText)}
+            onInsertBatch={batchText => deliverTextOrCopy(batchText)}
             trailingSlot={tocControl}
             suppressHover={tocOpen || isEdit}
             t={t}
           />
         ) : (tocControl && (
-          <div className="dbp-annotations dbv-annotations dbv-toc-only-bar">
-            <div className="dbp-annotation-toolbar dbv-toc-only-inner">
+          <div className="dbv-annotations dbv-toc-only-bar">
+            <div className="dbv-annotation-toolbar dbv-toc-only-inner">
               {tocControl}
             </div>
           </div>
@@ -849,8 +1030,8 @@ export function BetterDocViewer(props) {
               <AgentDocMetaCard
                 docInfo={docInfo}
                 companions={companions}
-                onInsertSlash={cmd => insertTextIntoComposer(ctx, scope?.sessionId, `${cmd} `)}
-                onInsertDocRef={() => insertQuoteReferenceIntoComposer(ctx, scope?.sessionId, { relativePath })}
+                onInsertSlash={cmd => deliverTextOrCopy(`${cmd} `)}
+                onInsertDocRef={() => deliverRefOrCopy({ relativePath })}
                 t={t}
               />
             )}
@@ -862,7 +1043,7 @@ export function BetterDocViewer(props) {
               scope={scope}
               betterSidebar={betterSidebar}
               visible={visible && !isEdit}
-              enableCarousel={true}
+              enableCarousel={enableCarousel}
               openFile={openFile}
               scrollToFragment={scrollToFragment}
               t={t}
@@ -990,9 +1171,9 @@ const RenderedDocument = memo(function RenderedDocument({
 
   return (
     <DocRenderContext.Provider value={renderContext}>
-      {mathChunk && <style>{mathChunk.mathCss}</style>}
-      {mermaidChunk && <style>{mermaidChunk.mermaidCss}</style>}
-      <article className="dbp-document" ref={articleRef}>
+      {mathChunk && <ManagedStyle styleId="dsh-better-view-math" cssText={mathChunk.mathCss} />}
+      {mermaidChunk && <ManagedStyle styleId="dsh-better-shared-mermaid" cssText={mermaidChunk.mermaidCss} />}
+      <article className="dbv-document" ref={articleRef}>
         <Markdown
           skipHtml
           urlTransform={docUrlTransform}
@@ -1050,6 +1231,12 @@ export function apply(ctx) {
             defaultValue: true,
           },
           {
+            key: 'enableCarousel',
+            title: () => t('settingCarouselTitle'),
+            desc: () => t('settingCarouselDesc'),
+            defaultValue: true,
+          },
+          {
             key: 'enableAnnotations',
             title: () => t('settingAnnotationsTitle'),
             desc: () => t('settingAnnotationsDesc'),
@@ -1063,7 +1250,7 @@ export function apply(ctx) {
           },
         ],
       },
-      component: viewerProps => <BetterDocViewer betterSidebar={betterSidebar} t={t} {...viewerProps} />,
+      component: viewerProps => <BetterDocViewer betterSidebar={betterSidebar} pluginCtx={scope} rootCtx={ctx} t={t} {...viewerProps} />,
     }), 'dsh-better-view: markdown & workflow viewer');
 
     scope.effect(() => betterSidebar.registerFileViewer({
@@ -1073,7 +1260,7 @@ export function apply(ctx) {
       exts: ['html', 'htm'],
       priority: 20,
       fetchStrategy: 'fsRead',
-      component: viewerProps => <BetterHtmlViewer betterSidebar={betterSidebar} t={t} {...viewerProps} />,
+      component: viewerProps => <BetterHtmlViewer betterSidebar={betterSidebar} pluginCtx={scope} rootCtx={ctx} t={t} {...viewerProps} />,
     }), 'dsh-better-view: interactive html & workflow viewer');
   });
 }

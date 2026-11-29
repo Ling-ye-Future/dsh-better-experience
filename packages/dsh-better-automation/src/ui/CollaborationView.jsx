@@ -1,9 +1,12 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   MessageThreadFeed,
-  MoreHorizontalIcon,
+  ModelRouteSelect,
+  SessionSubbarHeader,
   ThreadComposer,
-  useDismissiblePopover,
+  getDebatePhaseLabel,
+  isDebatePhaseControllable,
+  isDebatePhaseRunning,
 } from './shared.jsx';
 
 export function CollaborationView({
@@ -57,38 +60,14 @@ export function CollaborationView({
   openWorkspaceFile,
   hasFileOpener,
 }) {
-  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [summaryExpanded, setSummaryExpanded] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [allFolded, setAllFolded] = useState(false);
-
-  const subbarRef = useRef(null);
-  useDismissiblePopover(sessionMenuOpen, setSessionMenuOpen, subbarRef);
-  useDismissiblePopover(moreMenuOpen, setMoreMenuOpen, subbarRef);
 
   const showSetup = !activeGroup || setupOpen;
   const effectiveSetupMode = setupMode === 'template' ? 'template' : 'tasks';
 
-  const isRunning = Boolean(
-    activeGroup && ['blind_round', 'free_debate', 'synthesizing', 'paused'].includes(activeGroup.phase),
-  );
-
-  const phaseLabel = activeGroup
-    ? activeGroup.phase === 'blind_round'
-      ? t('phaseBlind')
-      : activeGroup.phase === 'free_debate'
-        ? t('phaseFree')
-        : activeGroup.phase === 'synthesizing'
-          ? t('phaseSynth')
-          : activeGroup.phase === 'paused'
-            ? t('phasePaused')
-            : activeGroup.phase === 'completed'
-              ? t('phaseCompleted')
-              : activeGroup.phase === 'aborted'
-                ? t('phaseAborted')
-                : t('phaseError')
-    : '';
+  const isControllable = Boolean(activeGroup && isDebatePhaseControllable(activeGroup.phase));
+  const phaseLabel = activeGroup ? getDebatePhaseLabel(activeGroup.phase, t) : '';
 
   if (showSetup) {
     return (
@@ -170,20 +149,13 @@ export function CollaborationView({
                   />
 
                   {row.showModel && (
-                    <select
-                      className="dad-select"
+                    <ModelRouteSelect
                       value={row.route}
-                      onChange={e => onUpdateTaskRow(idx, { route: e.target.value })}
-                    >
-                      <option value="">{t('followMainModel')}</option>
-                      {allModelOptions.map(group => (
-                        <optgroup key={group.label} label={group.label}>
-                          {group.items.map(item => (
-                            <option key={item.value} value={item.value}>{item.label}</option>
-                          ))}
-                        </optgroup>
-                      ))}
-                    </select>
+                      onChange={val => onUpdateTaskRow(idx, { route: val })}
+                      allModelOptions={allModelOptions}
+                      followLabel={t('followMainModel')}
+                      ariaLabel={t('agentLabel').replace('{num}', String(idx + 1))}
+                    />
                   )}
                 </div>
               ))}
@@ -294,118 +266,65 @@ export function CollaborationView({
     );
   }
 
+  const summaryMainText = activeGroup.synthesis?.recommendedDirection
+    || activeGroup.synthesis?.consensus
+    || '';
+
   return (
     <div className="dad-chat-shell">
-      <div ref={subbarRef} className="dad-subbar">
-        <button
-          type="button"
-          className="dad-btn-ghost"
-          style={{ paddingInlineStart: 2, minInlineSize: 0, flex: '1 1 auto', justifyContent: 'flex-start' }}
-          onClick={() => {
-            setMoreMenuOpen(false);
-            setSessionMenuOpen(v => !v);
-          }}
-        >
-          {isRunning && <span className="dad-sdot" data-tone={activeGroup.phase === 'paused' ? 'warn' : 'pass'} />}
-          <span className="dad-label dad-truncate" title={activeGroup.topic}>{activeGroup.topic}</span>
-          <span className="dad-subtle dad-code">
-            {activeGroup.turnCount ?? 0}/{activeGroup.maxTurns ?? 6}
-          </span>
-          <span className="dad-subtle">▾</span>
-        </button>
-
-        <div className="dad-row-nowrap" style={{ flex: 'none' }}>
-          {isRunning ? (
-            <>
-              <button
-                type="button"
-                className="dad-btn-ghost dad-btn-xs"
-                disabled={busy}
-                onClick={() => void onDebateControl(activeGroup.phase === 'paused' ? 'resume' : 'pause', activeGroup.id)}
-              >
-                {t(activeGroup.phase === 'paused' ? 'resumeBtn' : 'pauseBtn')}
-              </button>
-              <button
-                type="button"
-                className="dad-btn-ghost dad-btn-xs"
-                disabled={busy}
-                onClick={() => void onDebateControl('converge', activeGroup.id)}
-              >
-                {t('convergeBtn')}
-              </button>
-            </>
-          ) : (
+      <SessionSubbarHeader
+        t={t}
+        busy={busy}
+        showDot={isControllable}
+        dotTone={activeGroup.phase === 'paused' ? 'warn' : 'pass'}
+        title={activeGroup.topic}
+        metaBadge={`${activeGroup.turnCount ?? 0}/${activeGroup.maxTurns ?? 6}`}
+        items={groupItems}
+        activeId={activeGroup.id}
+        emptyText={t('groupEmpty')}
+        onSelectItem={onSelectGroup}
+        renderItemDotTone={(item) => {
+          const live = Boolean(item.running || isDebatePhaseRunning(item.phase));
+          if (live) return 'pass';
+          if (item.phase === 'paused') return 'warn';
+          return '';
+        }}
+        renderItemRight={item => `${item.turnCount ?? 0}/${item.maxTurns ?? 6}`}
+        actions={isControllable ? (
+          <>
             <button
               type="button"
               className="dad-btn-ghost dad-btn-xs"
               disabled={busy}
-              onClick={() => void onContinueDebate(continueSteps, false, activeGroup.id)}
+              onClick={() => void onDebateControl(activeGroup.phase === 'paused' ? 'resume' : 'pause', activeGroup.id)}
             >
-              {t('continueChatBtn')}
+              {t(activeGroup.phase === 'paused' ? 'resumeBtn' : 'pauseBtn')}
             </button>
-          )}
-
+            <button
+              type="button"
+              className="dad-btn-ghost dad-btn-xs"
+              disabled={busy}
+              onClick={() => void onDebateControl('converge', activeGroup.id)}
+            >
+              {t('convergeBtn')}
+            </button>
+          </>
+        ) : (
           <button
             type="button"
             className="dad-btn-ghost dad-btn-xs"
-            onClick={() => {
-              setSessionMenuOpen(false);
-              setMoreMenuOpen(false);
-              setSetupOpen(true);
-            }}
+            disabled={busy}
+            onClick={() => void onContinueDebate(continueSteps, false, activeGroup.id)}
           >
-            {t('newBtn')}
+            {t('continueChatBtn')}
           </button>
-
-          <button
-            type="button"
-            className="dad-icon-btn"
-            title={t('moreActionsTitle')}
-            aria-label={t('moreActionsTitle')}
-            data-active={String(moreMenuOpen)}
-            onClick={() => {
-              setSessionMenuOpen(false);
-              setConfirmDeleteId('');
-              setMoreMenuOpen(v => !v);
-            }}
-          >
-            <MoreHorizontalIcon size={14} />
-          </button>
-        </div>
-
-        {sessionMenuOpen && (
-          <div className="dad-popover dad-popover-left" role="menu">
-            {groupItems.length === 0 ? (
-              <div className="dad-subtle" style={{ padding: '6px 8px' }}>{t('groupEmpty')}</div>
-            ) : (
-              groupItems.map((item) => {
-                const isCurrent = item.id === activeGroup.id;
-                const live = Boolean(item.running || ['blind_round', 'free_debate', 'synthesizing'].includes(item.phase));
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="dad-popover-item"
-                    data-current={String(isCurrent)}
-                    onClick={() => {
-                      setSessionMenuOpen(false);
-                      onSelectGroup(item.id);
-                    }}
-                  >
-                    <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-                      {live && <span className="dad-sdot" data-tone="pass" />}
-                      <span className="dad-truncate">{item.topic}</span>
-                    </div>
-                    <span className="dad-subtle dad-code">{item.turnCount ?? 0}/{item.maxTurns ?? 6}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
         )}
-
-        {moreMenuOpen && (
-          <div className="dad-popover dad-popover-right" role="menu">
+        onNew={() => setSetupOpen(true)}
+        hasFileOpener={hasFileOpener}
+        openMinutesPath={`.agents/debate/debates/${activeGroup.id}.md`}
+        openWorkspaceFile={openWorkspaceFile}
+        renderMoreExtra={({ closeMoreMenu }) => (
+          <>
             <div className="dad-space-between" style={{ padding: '4px 8px' }}>
               <span className="dad-subtle">{phaseLabel}</span>
               <div className="dad-stepper-group">
@@ -427,32 +346,17 @@ export function CollaborationView({
               </div>
             </div>
             <div className="dad-popover-sep" />
-
-            {hasFileOpener && (
-              <button
-                type="button"
-                className="dad-popover-item"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  openWorkspaceFile(`.agents/debate/debates/${activeGroup.id}.md`);
-                }}
-              >
-                <span>{t('openMinutesBtn')}</span>
-              </button>
-            )}
-
             <button
               type="button"
               className="dad-popover-item"
               disabled={busy}
               onClick={() => {
-                setMoreMenuOpen(false);
+                closeMoreMenu();
                 void onReopenEmpirical(activeGroup.id);
               }}
             >
               <span>{t('reopenShortBtn')}</span>
             </button>
-
             <button
               type="button"
               className="dad-popover-item"
@@ -460,51 +364,17 @@ export function CollaborationView({
                 const next = !allFolded;
                 setAllFolded(next);
                 onSetAllFolded(activeGroup.messages || [], next);
-                setMoreMenuOpen(false);
+                closeMoreMenu();
               }}
             >
               <span>{t(allFolded ? 'expandChatBtn' : 'collapseChatBtn')}</span>
             </button>
-
-            <div className="dad-popover-sep" />
-
-            {confirmDeleteId === activeGroup.id ? (
-              <div className="dad-space-between" style={{ padding: '4px 8px' }}>
-                <button
-                  type="button"
-                  className="dad-btn dad-btn-xs dad-btn-danger"
-                  disabled={busy}
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    setConfirmDeleteId('');
-                    void onDeleteDebate(activeGroup.id);
-                  }}
-                >
-                  {t('confirmShortBtn')}
-                </button>
-                <button
-                  type="button"
-                  className="dad-btn-ghost dad-btn-xs"
-                  onClick={() => setConfirmDeleteId('')}
-                >
-                  {t('cancelBtn')}
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="dad-popover-item"
-                data-danger="true"
-                onClick={() => setConfirmDeleteId(activeGroup.id)}
-              >
-                <span>{t('deleteGroupBtn')}</span>
-              </button>
-            )}
-          </div>
+          </>
         )}
-      </div>
+        onDelete={onDeleteDebate}
+      />
 
-      {activeGroup.synthesis && (
+      {activeGroup.synthesis && summaryMainText && (
         <div className="dad-pinned-summary">
           <div className="dad-space-between">
             <button
@@ -513,8 +383,9 @@ export function CollaborationView({
               style={{ padding: 0, minInlineSize: 0, flex: '1 1 auto', justifyContent: 'flex-start' }}
               onClick={() => setSummaryExpanded(v => !v)}
             >
+              <span className="dad-sdot" data-tone="accent" />
               <span className="dad-label">{t('summaryShortLabel')}</span>
-              <span className="dad-meta dad-truncate">{activeGroup.synthesis.recommendedDirection}</span>
+              <span className="dad-meta dad-truncate">{summaryMainText}</span>
               <span className="dad-subtle">{summaryExpanded ? '▴' : '▾'}</span>
             </button>
 
@@ -529,8 +400,8 @@ export function CollaborationView({
           </div>
 
           {summaryExpanded && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div className="dad-msg-text">{activeGroup.synthesis.recommendedDirection}</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div className="dad-msg-text">{summaryMainText}</div>
               {(activeGroup.synthesis.preservedDissent?.length > 0) && (
                 <div className="dad-subtle">
                   <strong className="dad-meta">{t('dissentTitle')}：</strong>

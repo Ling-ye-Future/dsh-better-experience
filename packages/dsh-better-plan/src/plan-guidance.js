@@ -1,3 +1,7 @@
+import { isPlanModeActive } from '@local/dsh-better-shared/host';
+
+export { isPlanModeActive };
+
 export const PLAN_GUIDANCE_SECTION = 'better-plan:structure';
 
 export const DEFAULT_PLAN_GUIDANCE = [
@@ -20,11 +24,6 @@ export function buildPlanGuidance(customGuidance = '') {
 
 function isActivePlanPolicy(section) {
   return section?.name === 'plan:policy' && typeof section.text === 'string' && section.text.trim() !== '';
-}
-
-export function isPlanModeActive(assembly) {
-  if (!Array.isArray(assembly?.sections)) return false;
-  return assembly.sections.some(isActivePlanPolicy);
 }
 
 export function applyPlanGuidance(assembly, { enabled = true, customGuidance = '' } = {}) {

@@ -768,3 +768,62 @@ test('empty files: text passes, binary formats are refused', async t => {
     await rejects(() => preparePreviewFile(join(dir, name), classifyPreview('/x/' + name), PORT), 'binary');
   }
 });
+
+test('richViewerActive preserves YAML frontmatter, mermaid fences, slide comments, clean URLs, and interactive HTML while rewriting authorized relative links', async t => {
+  const dir = await workspace(t);
+  const richMd = [
+    '---',
+    'title: Architecture Deck',
+    'theme: minimalist',
+    '---',
+    '',
+    '# Diagram & Slides',
+    '',
+    'See https://example.com/docs and [Spec](./spec.pdf) and [Root](../README.md) and [Escape](../../etc/passwd).',
+    '',
+    '```mermaid',
+    'flowchart LR',
+    '  A --> B',
+    '```',
+    '',
+    '<!-- slide -->',
+    '',
+    'Slide two body.',
+    '',
+  ].join('\n');
+  const mdFile = join(dir, 'deck.md');
+  await writeFile(mdFile, richMd, 'utf8');
+  await preparePreviewFile(mdFile, classifyPreview('/srv/work/docs/deck.md'), PORT, {
+    richViewerActive: true,
+    remoteTarget: { alias: 'lab', root: '/srv/work', path: '/srv/work/docs/deck.md' },
+  });
+  const outMd = await readFile(mdFile, 'utf8');
+  assert.match(outMd, /^---\ntitle: Architecture Deck\ntheme: minimalist\n---/);
+  assert.match(outMd, /```mermaid\nflowchart LR\n  A --> B\n```/);
+  assert.match(outMd, /<!-- slide -->/);
+  assert.ok(!outMd.includes('\u200B'), 'must not inject zero-width spaces in richViewerActive mode');
+  assert.ok(outMd.includes('https://example.com/docs'));
+  assert.ok(outMd.includes(`[Spec](${linked('lab', '/srv/work/docs/spec.pdf')})`));
+  assert.ok(outMd.includes(`[Root](${linked('lab', '/srv/work/README.md')})`));
+  assert.ok(outMd.includes('[Escape](../../etc/passwd)'), 'out-of-root relative link must not be authorized');
+
+  // NUL and control bytes are still rejected in richViewerActive Markdown.
+  await writeFile(join(dir, 'ctrl.md'), 'bad\x07control\n', 'utf8');
+  await rejects(() => preparePreviewFile(join(dir, 'ctrl.md'), 'markdown', PORT, { richViewerActive: true }), 'binary');
+
+  // Interactive HTML passes through byte-identical in richViewerActive mode, while NUL/invalid UTF-8 is rejected.
+  const richHtml = '<!doctype html><html><head><style>body{margin:0}</style></head><body><svg><circle r="5"/></svg><canvas id="c"></canvas><script>const x = 1;</script></body></html>';
+  const htmlFile = join(dir, 'app.html');
+  await writeFile(htmlFile, richHtml, 'utf8');
+  await preparePreviewFile(htmlFile, classifyPreview('/srv/work/app.html'), PORT, { richViewerActive: true });
+  assert.equal(await readFile(htmlFile, 'utf8'), richHtml);
+
+  await writeFile(join(dir, 'bad.html'), Buffer.from([0x3c, 0xff, 0xfe]));
+  await rejects(() => preparePreviewFile(join(dir, 'bad.html'), 'html', PORT, { richViewerActive: true }), 'binary');
+
+  // Binary format verifiers stay enforced in richViewerActive mode.
+  await write(dir, 'fake-rich.png', Buffer.from('not a png', 'utf8'));
+  await rejects(() => preparePreviewFile(join(dir, 'fake-rich.png'), classifyPreview('/x/fake-rich.png'), PORT, { richViewerActive: true }), 'binary');
+  const macro = await ooxml(dir, 'macro-rich.docx', docxEntries([{ name: 'word/vbaProject.bin', data: Buffer.alloc(32) }]));
+  await rejects(() => preparePreviewFile(macro, classifyPreview('/x/macro-rich.docx'), PORT, { richViewerActive: true }), 'unsupported');
+});

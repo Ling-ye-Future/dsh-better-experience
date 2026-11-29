@@ -149,13 +149,34 @@ test('layered workspace memory manages AGENTS.md preferences and scans .agents/r
     assert.equal(dup.preferences.length, 1);
 
     await addRememberedRule(tmpDir, 'Run npm test before concluding');
+    await addRememberedRule(tmpDir, 'Use buildStandardPlugin in scripts/build.mjs');
     const overview = await readMemoryOverview(tmpDir);
-    assert.equal(overview.preferences.length, 2);
+    assert.equal(overview.preferences.length, 3);
 
     const removed = await removeRememberedRule(tmpDir, 0);
     assert.equal(removed.ok, true);
-    assert.equal(removed.preferences.length, 1);
+    assert.equal(removed.preferences.length, 2);
     assert.equal(removed.preferences[0].text, 'Run npm test before concluding');
+
+    // Deleting by exact rule text removes the right rule even when stale index points elsewhere.
+    const removedByText = await removeRememberedRule(tmpDir, {
+      text: 'Use buildStandardPlugin in scripts/build.mjs',
+      index: 0,
+    });
+    assert.equal(removedByText.ok, true);
+    assert.equal(removedByText.removed, 'Use buildStandardPlugin in scripts/build.mjs');
+    assert.equal(removedByText.preferences.length, 1);
+    assert.equal(removedByText.preferences[0].text, 'Run npm test before concluding');
+
+    // Concurrent writes serialize cleanly without leaving .tmp-* files behind.
+    await Promise.all(
+      Array.from({ length: 8 }, (_, idx) => addRememberedRule(tmpDir, `Concurrent rule ${idx}`)),
+    );
+    const dirEntries = await readMemoryOverview(tmpDir);
+    assert.equal(dirEntries.preferences.length, 9);
+    const { readdir } = await import('node:fs/promises');
+    const leftoverTmp = (await readdir(tmpDir)).filter(name => name.includes('.tmp-'));
+    assert.deepEqual(leftoverTmp, []);
 
     const initPrompt = await buildInitPrompt(tmpDir, 'monorepo conventions');
     assert.match(initPrompt, /demo-pkg/);
@@ -341,4 +362,24 @@ test('boost projection, host slash commands, and built client bundle register cl
     }),
   );
   assert.match(panelHtml, /class="dat-panel"/);
+  assert.match(panelHtml, /class="dsh-topbar"/);
+  assert.match(panelHtml, /class="dsh-tab"/);
+});
+
+test('runGitRaw enforces streaming maxStdoutBytes cap without OOM', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-cap-'));
+  try {
+    await runGitRaw(['init'], { cwd: tmpDir });
+    await runGitRaw(['config', 'user.name', 'Cap Test'], { cwd: tmpDir });
+    await runGitRaw(['config', 'user.email', 'cap@example.com'], { cwd: tmpDir });
+    await writeFile(path.join(tmpDir, 'big.txt'), 'a\n'.repeat(10_000), 'utf8');
+    await runGitRaw(['add', 'big.txt'], { cwd: tmpDir });
+    await runGitRaw(['commit', '-m', 'big'], { cwd: tmpDir });
+
+    const capped = await runGitRaw(['show', '--patch', 'HEAD'], { cwd: tmpDir, maxStdoutBytes: 2048 });
+    assert.equal(capped.stdout.byteLength, 2048);
+    assert.equal(capped.truncated, true);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
 });

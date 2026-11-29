@@ -32,15 +32,16 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 
-import { registerGitScmRoutes, type Config as GitScmConfig } from './host/service.js'
+import { DEFAULT_DEADLINE_MS } from './host/git.js'
+import { DEFAULT_MAX_DIFF_BYTES, registerGitScmRoutes, type Config as GitScmConfig } from './host/service.js'
 import { GIT_IDENTITY_LIMIT } from './shared/index.js'
 
 export type Config = GitScmConfig
 
 /** The identity list is read through a stable reference and does not restart routes on edit. */
 export const Config = z.object({
-  maxDiffBytes: z.number(),
-  deadlineMs: z.number(),
+  maxDiffBytes: z.number().default(DEFAULT_MAX_DIFF_BYTES),
+  deadlineMs: z.number().default(DEFAULT_DEADLINE_MS),
   commitIdentities: z.array(z.object({
     id: z.string().required(),
     name: z.string().required(),

@@ -5,6 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 const MAX_DIFF_BYTES = 65_536;
+const DEFAULT_MAX_STDOUT_BYTES = 512 * 1024;
+const MAX_FILELIST_STDOUT_BYTES = 8 * 1024 * 1024;
+const MAX_STDERR_BYTES = 64 * 1024;
 const repoQueues = new Map();
 
 export function sanitizeSessionRefSegment(sessionId) {
@@ -12,7 +15,13 @@ export function sanitizeSessionRefSegment(sessionId) {
   return cleaned || 'default';
 }
 
-export function runGitRaw(args, { cwd, env, stdinText, timeoutMs = 15_000 } = {}) {
+export function runGitRaw(args, {
+  cwd,
+  env,
+  stdinText,
+  timeoutMs = 15_000,
+  maxStdoutBytes = DEFAULT_MAX_STDOUT_BYTES,
+} = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn('git', args, {
       cwd,
@@ -21,6 +30,9 @@ export function runGitRaw(args, { cwd, env, stdinText, timeoutMs = 15_000 } = {}
     });
     const outChunks = [];
     const errChunks = [];
+    let totalStdout = 0;
+    let totalStderr = 0;
+    let stdoutTruncated = false;
     let settled = false;
     const timer = setTimeout(() => {
       if (settled) return;
@@ -28,9 +40,32 @@ export function runGitRaw(args, { cwd, env, stdinText, timeoutMs = 15_000 } = {}
       child.kill();
       reject(new Error(`git ${args[0]} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
+    timer.unref?.();
 
-    child.stdout.on('data', chunk => outChunks.push(chunk));
-    child.stderr.on('data', chunk => errChunks.push(chunk));
+    child.stdout.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (maxStdoutBytes > 0 && totalStdout >= maxStdoutBytes) {
+        stdoutTruncated = true;
+        return;
+      }
+      if (maxStdoutBytes > 0 && totalStdout + buf.byteLength > maxStdoutBytes) {
+        outChunks.push(buf.subarray(0, maxStdoutBytes - totalStdout));
+        totalStdout = maxStdoutBytes;
+        stdoutTruncated = true;
+        return;
+      }
+      outChunks.push(buf);
+      totalStdout += buf.byteLength;
+    });
+    child.stderr.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (totalStderr >= MAX_STDERR_BYTES) return;
+      const slice = totalStderr + buf.byteLength > MAX_STDERR_BYTES
+        ? buf.subarray(0, MAX_STDERR_BYTES - totalStderr)
+        : buf;
+      errChunks.push(slice);
+      totalStderr += slice.byteLength;
+    });
     child.on('error', (err) => {
       if (settled) return;
       settled = true;
@@ -43,8 +78,8 @@ export function runGitRaw(args, { cwd, env, stdinText, timeoutMs = 15_000 } = {}
       clearTimeout(timer);
       const stdout = Buffer.concat(outChunks);
       const stderr = Buffer.concat(errChunks).toString('utf8').trim();
-      if (code === 0) resolve({ stdout, stderr });
-      else reject(Object.assign(new Error(stderr || `git ${args[0]} exited with code ${code}`), { code, stderr, stdout }));
+      if (code === 0) resolve({ stdout, stderr, truncated: stdoutTruncated });
+      else reject(Object.assign(new Error(stderr || `git ${args[0]} exited with code ${code}`), { code, stderr, stdout, truncated: stdoutTruncated }));
     });
 
     if (stdinText !== undefined) {
@@ -104,7 +139,11 @@ export async function captureWorkingTreeState(repoRoot) {
     }
     const { stdout: treeOut } = await runGitRaw(['write-tree'], { cwd: repoRoot, env: idxEnv });
     const treeSha = treeOut.toString('utf8').trim();
-    const { stdout: lsOut } = await runGitRaw(['ls-files', '-z'], { cwd: repoRoot, env: idxEnv });
+    const { stdout: lsOut } = await runGitRaw(['ls-files', '-z'], {
+      cwd: repoRoot,
+      env: idxEnv,
+      maxStdoutBytes: MAX_FILELIST_STDOUT_BYTES,
+    });
     const fileCount = lsOut.length === 0 ? 0 : lsOut.toString('utf8').split('\0').filter(Boolean).length;
     return { treeSha, fileCount };
   } finally {
@@ -251,10 +290,10 @@ export async function diffCheckpoint(cwd, sessionId, targetRefOrId) {
   let diff = '';
   let truncated = false;
   if (!workingTreeMatches) {
-    const { stdout: patchOut } = await runGitRaw([
+    const { stdout: patchOut, truncated: rawTruncated } = await runGitRaw([
       'diff-tree', '-p', '-M', target.treeSha, curTreeSha,
     ], { cwd: listed.repoRoot });
-    if (patchOut.byteLength > MAX_DIFF_BYTES) {
+    if (patchOut.byteLength > MAX_DIFF_BYTES || rawTruncated) {
       diff = patchOut.subarray(0, MAX_DIFF_BYTES).toString('utf8');
       truncated = true;
     } else {
@@ -316,10 +355,16 @@ export async function restoreCheckpoint(cwd, sessionId, targetRefOrId, { maxChec
       safetyCheckpoint = safetyRes.checkpoint;
     }
 
-    const { stdout: targetLsOut } = await runGitRaw(['ls-tree', '-r', '--name-only', '-z', target.treeSha], { cwd: repoRoot });
+    const { stdout: targetLsOut } = await runGitRaw(['ls-tree', '-r', '--name-only', '-z', target.treeSha], {
+      cwd: repoRoot,
+      maxStdoutBytes: MAX_FILELIST_STDOUT_BYTES,
+    });
     const targetFiles = new Set(targetLsOut.toString('utf8').split('\0').filter(Boolean));
 
-    const { stdout: curLsOut } = await runGitRaw(['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: repoRoot });
+    const { stdout: curLsOut } = await runGitRaw(['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
+      cwd: repoRoot,
+      maxStdoutBytes: MAX_FILELIST_STDOUT_BYTES,
+    });
     const currentCandidates = curLsOut.toString('utf8').split('\0').filter(Boolean);
 
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-ckpt-restore-'));

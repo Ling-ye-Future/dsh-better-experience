@@ -9,8 +9,10 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import YAML from 'yaml';
-import { SUITE_MODULES } from '../src/catalog.js';
-import { inspectSuiteEntries } from '../src/host.js';
+import en from '../locale/en.json' with { type: 'json' };
+import zh from '../locale/zh.json' with { type: 'json' };
+import { SUITE_CATEGORIES, SUITE_MODULES } from '../src/catalog.js';
+import { apply as applyHost, inspectSuiteEntries } from '../src/host.js';
 
 const execFileAsync = promisify(execFile);
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -66,7 +68,7 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
     { disabled: false, options: { id: 'better-sidebar', name: 'dsh-better-sidebar' } },
     { disabled: false, options: { id: 'better-plan', name: '@local/dsh-better-plan' } },
     { disabled: false, options: { id: 'local-dsh-better-ssh', name: '@local/dsh-better-ssh' } },
-    { disabled: false, options: { id: 'git-scm', name: '@local/dsh-git-scm' } },
+    { disabled: false, options: { id: 'git-scm', name: '@local/dsh-git-scm', version: '0.9.1' } },
     { disabled: false, options: { id: 'capability-panel', name: 'dsh-capability-panel' } },
     { disabled: false, options: { id: 'dsh-context', name: 'dsh-context' } },
     { disabled: false, options: { id: 'dsh-notice', name: 'dsh-notice' } },
@@ -106,14 +108,15 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
   }
 
   const hybridStatus = inspectSuiteEntries(combinedEntries);
-  const byPkg = Object.fromEntries(hybridStatus.map(m => [m.packageName, m.state]));
-  assert.equal(byPkg['@local/dsh-better-grill'], 'bundled');
-  assert.equal(byPkg['@local/dsh-better-toolkit'], 'bundled');
-  assert.equal(byPkg['@local/dsh-better-automation'], 'bundled');
-  assert.equal(byPkg['@local/dsh-better-view'], 'bundled');
-  assert.equal(byPkg['@local/dsh-better-git'], 'standalone');
-  assert.equal(byPkg['@local/dsh-better-notice'], 'standalone');
-  assert.equal(byPkg['@local/dsh-better-presets'], 'standalone');
+  const byPkg = Object.fromEntries(hybridStatus.map(m => [m.packageName, m]));
+  assert.equal(byPkg['@local/dsh-better-grill'].state, 'bundled');
+  assert.equal(byPkg['@local/dsh-better-toolkit'].state, 'bundled');
+  assert.equal(byPkg['@local/dsh-better-automation'].state, 'bundled');
+  assert.equal(byPkg['@local/dsh-better-view'].state, 'bundled');
+  assert.equal(byPkg['@local/dsh-better-git'].state, 'standalone');
+  assert.equal(byPkg['@local/dsh-better-git'].version, '0.9.1', 'Standalone entry.options.version should be reported when present');
+  assert.equal(byPkg['@local/dsh-better-notice'].state, 'standalone');
+  assert.equal(byPkg['@local/dsh-better-presets'].state, 'standalone');
 
   // 3. Post-insert mutual-evaluation regression check across ALL 9 workspace sub-packages:
   const standaloneSpecs = [
@@ -193,7 +196,7 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
   }
 });
 
-test('zero external machine paths remain, and all 9 bundled modules + 10 dist tarballs pass integrity checks', async () => {
+test('catalog categories, locales, manifest optional sidebar, and workspace/dist integrity checks', async () => {
   const stageScript = await readFile(path.join(repoRoot, 'scripts', 'stage-vendors.mjs'), 'utf8');
   assert.doesNotMatch(stageScript, /[A-Za-z]:[\\/]+(?:Users|workspace|tools)[\\/]/i, 'stage-vendors.mjs must be 100% self-contained');
 
@@ -201,10 +204,31 @@ test('zero external machine paths remain, and all 9 bundled modules + 10 dist ta
     .filter(d => d.isDirectory())
     .map(d => d.name)
     .sort();
-  assert.equal(pkgDirs.length, 10);
+  const pluginDirs = pkgDirs.filter(d => d !== 'dsh-better-shared');
+  assert.equal(pluginDirs.length, 10);
   assert.equal(pkgDirs.every(d => d.startsWith('dsh-better-')), true, `All workspace folders must use dsh-better-*: ${pkgDirs.join(', ')}`);
 
+  // Validate 4 categories and complete zh/en locale keys across all 12 catalog modules
+  assert.deepEqual(SUITE_CATEGORIES, ['planning', 'automation', 'workspace', 'context']);
+  for (const cat of SUITE_CATEGORIES) {
+    assert.equal(typeof zh.ui[`category_${cat}`], 'string');
+    assert.equal(typeof en.ui[`category_${cat}`], 'string');
+  }
+  for (const mod of SUITE_MODULES) {
+    assert.equal(SUITE_CATEGORIES.includes(mod.category), true, `Invalid category on ${mod.entryId}: ${mod.category}`);
+    assert.equal(typeof zh.ui[mod.titleKey], 'string', `Missing zh title key ${mod.titleKey}`);
+    assert.equal(typeof zh.ui[mod.descKey], 'string', `Missing zh desc key ${mod.descKey}`);
+    assert.equal(typeof en.ui[mod.titleKey], 'string', `Missing en title key ${mod.titleKey}`);
+    assert.equal(typeof en.ui[mod.descKey], 'string', `Missing en desc key ${mod.descKey}`);
+  }
+
   const suitePkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
+  assert.equal(suitePkg.version, '0.2.11');
+  assert.equal(
+    suitePkg.dsh.client.inject.includes('dsh-better-sidebar'),
+    false,
+    'dsh-better-sidebar must be optional and NOT hard-injected in dsh.client.inject',
+  );
   for (const mod of SUITE_MODULES) {
     assert.equal(typeof suitePkg.dependencies[mod.packageName], 'string', `Missing dependency ${mod.packageName}`);
   }
@@ -213,25 +237,16 @@ test('zero external machine paths remain, and all 9 bundled modules + 10 dist ta
     await access(path.join(pkgRoot, 'node_modules', ...bundledName.split('/'), 'package.json'));
   }
 
-  const distTarballs = [
-    'dsh-better-grill-0.2.0.tgz',
-    'dsh-better-view-0.1.2.tgz',
-    'dsh-better-plan-0.1.14.tgz',
-    'dsh-better-ssh-0.6.3.tgz',
-    'dsh-better-git-0.4.6.tgz',
-    'dsh-better-notice-0.1.0.tgz',
-    'dsh-better-presets-1.0.0.tgz',
-    'dsh-better-toolkit-0.2.0.tgz',
-    'dsh-better-automation-0.2.10.tgz',
-    'dsh-better-experience-0.2.10.tgz',
-  ];
-  for (const tgz of distTarballs) {
-    const full = path.join(repoRoot, 'dist', tgz);
-    await access(full);
+  const distFiles = (await readdir(path.join(repoRoot, 'dist'))).filter(f => f.endsWith('.tgz')).sort();
+  assert.equal(distFiles.length, 10);
+  for (const prefix of pluginDirs) {
+    const matched = distFiles.find(f => f.startsWith(`${prefix}-`) && f.endsWith('.tgz'));
+    assert.ok(matched, `Expected dist tarball for ${prefix}`);
+    const full = path.join(repoRoot, 'dist', matched);
     const { stdout } = await execFileAsync('tar', ['-tzf', full]);
     assert.match(stdout, /package\/package\.json/);
     assert.match(stdout, /package\/cordis\.patch\.yml/);
-    if (tgz === 'dsh-better-experience-0.2.10.tgz') {
+    if (prefix === 'dsh-better-experience') {
       for (const sub of [
         'dsh-better-grill',
         'dsh-better-view',
@@ -249,13 +264,72 @@ test('zero external machine paths remain, and all 9 bundled modules + 10 dist ta
   }
 });
 
-test('built suite client bundle loads via __ModuleLoader__ and renders settings dashboard + compact SuiteComposerHub', async () => {
-  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
-  let captured;
-  vm.runInNewContext(clientCode, {
-    window: { __ModuleLoader__: { load(spec) { captured = spec; } } },
-    console,
+test('host /better-experience/api/status reports showSettingsOverview, showComposerHub, and standalone version metadata', async () => {
+  let statusHandler = null;
+  let showOverview = false;
+  let showHub = false;
+  const mockCtx = {
+    loader: {
+      entries: () => [
+        { disabled: false, options: { id: 'custom-grill', name: '@local/dsh-better-grill' }, manifest: { version: '0.8.8' } },
+      ],
+    },
+    webServer: {
+      register(route) {
+        if (route.path === '/better-experience/api/status') statusHandler = route.handler;
+        return () => {};
+      },
+    },
+    effect(fn) { fn(); },
+    inject(_deps, fn) { fn(mockCtx); },
+  };
+
+  applyHost(mockCtx, {
+    showSettingsOverview: { get: () => showOverview },
+    showComposerHub: { get: () => showHub },
   });
+  assert.equal(typeof statusHandler, 'function');
+
+  let code = 200;
+  let body = '';
+  statusHandler(
+    { method: 'GET', headers: {} },
+    { writeHead(s) { code = s; }, end(str) { body = str ?? ''; } },
+  );
+  assert.equal(code, 200);
+  const parsed = JSON.parse(body);
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.config, { showSettingsOverview: false, showComposerHub: false });
+  const grillMod = parsed.modules.find(m => m.packageName === '@local/dsh-better-grill');
+  assert.equal(grillMod.state, 'standalone');
+  assert.equal(grillMod.version, '0.8.8');
+});
+
+test('built suite client bundle renders grouped settings, loading/error/disabled states, localized opener, and minimalist SuiteComposerHub', async () => {
+  const [clientCode, cssText] = await Promise.all([
+    readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8'),
+    readFile(path.join(pkgRoot, 'src', 'suite.css'), 'utf8'),
+  ]);
+  assert.doesNotMatch(cssText, /#7c3aed|#2563eb|#d97706|#16a34a|#1f2328/, 'suite.css must not use flashy tinted or mismatched hardcoded hexes');
+
+  let captured;
+  const eventsDispatched = [];
+  const sandbox = {
+    window: {
+      __ModuleLoader__: { load(spec) { captured = spec; } },
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent(ev) { eventsDispatched.push(ev); },
+    },
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    console,
+  };
+  vm.runInNewContext(clientCode, sandbox);
   assert.equal(captured.id, '@local/dsh-better-experience');
 
   const exportsObj = captured.factory((modName) => {
@@ -270,19 +344,89 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
     throw new Error(`Unexpected module require: ${modName}`);
   });
 
-  const html = renderToStaticMarkup(
+  // 1. Initial loading state (no optimistic 12/12 flash!)
+  exportsObj.resetSuiteStatusStore();
+  const loadingHtml = renderToStaticMarkup(React.createElement(exportsObj.SuiteSettingsSection, {}));
+  assert.doesNotMatch(loadingHtml, /12\/12/);
+  assert.match(loadingHtml, /正在读取模块状态/);
+
+  // 2. Honest error banner with retry button when fetch fails
+  const errorHtml = renderToStaticMarkup(
+    React.createElement(exportsObj.SuiteSettingsSection, { initialError: 'HTTP 503' }),
+  );
+  assert.doesNotMatch(errorHtml, /12\/12/);
+  assert.match(errorHtml, /role="alert"/);
+  assert.match(errorHtml, /HTTP 503/);
+  assert.match(errorHtml, />重试</);
+
+  // 3. showSettingsOverview: false hides the module list
+  const hiddenOverviewHtml = renderToStaticMarkup(
     React.createElement(exportsObj.SuiteSettingsSection, {
       initialModules: SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
+      initialConfig: { showSettingsOverview: false },
     }),
   );
-  assert.match(html, /12\/12/);
-  assert.match(html, /@local\/dsh-better-grill/);
-  assert.match(html, /@local\/dsh-better-toolkit/);
-  assert.match(html, /@local\/dsh-better-automation/);
-  assert.match(html, /@local\/dsh-better-git/);
-  assert.match(html, /@local\/dsh-better-notice/);
-  assert.match(html, /@local\/dsh-better-presets/);
+  assert.match(hiddenOverviewHtml, /data-overview-disabled="true"/);
+  assert.doesNotMatch(hiddenOverviewHtml, /12\/12/);
+  assert.doesNotMatch(hiddenOverviewHtml, /dbe-group/);
 
+  // 4. Grouped 4-category rendering with inline descriptions, workspace version injection (0.2.1), and sidebarMissing tag
+  const modulesWithDisabledSidebar = SUITE_MODULES.map(m => ({
+    ...m,
+    state: m.packageName === 'dsh-better-sidebar' ? 'disabled' : 'bundled',
+  }));
+  const zhHtml = renderToStaticMarkup(
+    React.createElement(exportsObj.SuiteSettingsSection, {
+      initialModules: modulesWithDisabledSidebar,
+    }),
+  );
+  assert.match(zhHtml, /11\/12 已生效/);
+  assert.match(zhHtml, />规划与澄清</);
+  assert.match(zhHtml, />自动化与工具</);
+  assert.match(zhHtml, />文档与工作区</);
+  assert.match(zhHtml, />上下文与通知</);
+  assert.match(zhHtml, /@local\/dsh-better-grill@0\.2\.1/);
+  assert.match(zhHtml, /dbe-row-desc/);
+  assert.match(zhHtml, /需 Better Sidebar/);
+  assert.doesNotMatch(zhHtml, /class="dbe-row"[^>]*title=/);
+
+  // English localization without t('refresh') === zh.ui.refresh hack
+  const enHtml = renderToStaticMarkup(
+    React.createElement(exportsObj.SuiteSettingsSection, {
+      t: k => en.ui[k] ?? k,
+      initialModules: modulesWithDisabledSidebar,
+    }),
+  );
+  assert.match(enHtml, /11\/12 active/);
+  assert.match(enHtml, />Planning &amp; Clarification</);
+  assert.match(enHtml, />Automation &amp; Toolkit</);
+  assert.match(enHtml, />Documents &amp; Workspace</);
+  assert.match(enHtml, />Context &amp; Notifications</);
+  assert.match(enHtml, /Requires Better Sidebar/);
+  assert.match(enHtml, /Ports \/grill-me decision-tree interviewing/);
+
+  // 5. Localized buildWorkbenchOpener error strings (zh & en) + subTab navigation
+  const missingSbZh = exportsObj.buildWorkbenchOpener({}, 's1', { current: null }, k => zh.ui[k]);
+  assert.equal(missingSbZh(), '未检测到可用的侧边栏服务 (dsh-better-sidebar)');
+  const missingSbEn = exportsObj.buildWorkbenchOpener({}, 's1', { current: null }, k => en.ui[k]);
+  assert.equal(missingSbEn(), 'Better Sidebar service (dsh-better-sidebar) is not available');
+
+  const disabledTabZh = exportsObj.buildWorkbenchOpener(
+    {},
+    's1',
+    { current: { isTabEnabled: () => false } },
+    k => zh.ui[k],
+  );
+  assert.equal(disabledTabZh(), '侧边栏“更好的自动化”标签页已在设置中停用');
+  const disabledTabEn = exportsObj.buildWorkbenchOpener(
+    {},
+    's1',
+    { current: { isTabEnabled: () => false } },
+    k => en.ui[k],
+  );
+  assert.equal(disabledTabEn(), 'The "Better Automation" sidebar tab is disabled in settings');
+
+  // 6. Idle & active SuiteComposerHub + live showComposerHub sync
   const idleHubHtml = renderToStaticMarkup(
     React.createElement(exportsObj.SuiteComposerHub, {
       sessionId: 'sess-hub-1',
@@ -291,6 +435,7 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
   );
   assert.match(idleHubHtml, /dbe-hub-combo/);
   assert.match(idleHubHtml, /dbe-hub-more/);
+  assert.match(idleHubHtml, /aria-haspopup="menu"/);
   assert.doesNotMatch(idleHubHtml, /dbe-hub-boost/);
   assert.doesNotMatch(idleHubHtml, /dbe-hub-supervise/);
 
@@ -314,6 +459,7 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
     },
   });
   assert.ok(registeredHubSlot);
+  assert.equal(sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__, true);
 
   // Simulate betterSidebar mounting AFTER SuiteComposerHub's slot inject already ran
   const injectedProps = registeredHubSlot.meta.inject('sess-hub-open');
@@ -327,9 +473,13 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
     effect() {},
   });
   assert.equal(injectedProps.openDebateWorkbench(), null);
+  assert.equal(injectedProps.openDebateWorkbench({ subTab: 'supervise' }), null);
   assert.deepEqual(
     JSON.parse(JSON.stringify(openedTabs)),
-    [[{ type: 'agents-debate:workbench' }, { sessionId: 'sess-hub-open' }]],
+    [
+      [{ type: 'agents-debate:workbench' }, { sessionId: 'sess-hub-open' }],
+      [{ type: 'agents-debate:workbench', subTab: 'supervise' }, { sessionId: 'sess-hub-open' }],
+    ],
   );
 
   const activeHubHtml = renderToStaticMarkup(
@@ -347,11 +497,36 @@ test('built suite client bundle loads via __ModuleLoader__ and renders settings 
   assert.match(activeHubHtml, /title="更好的自动化"/);
   assert.match(activeHubHtml, /dbe-hub-supervise/);
   assert.match(activeHubHtml, /data-verdict="CRITICAL"/);
+  assert.match(activeHubHtml, /dsh-sdot/);
+  assert.match(activeHubHtml, /role="menuitemcheckbox"/);
   assert.match(activeHubHtml, /dbe-hub-popover/);
   assert.match(activeHubHtml, />会话模式</);
   assert.match(activeHubHtml, /独立执行督导/);
+  assert.match(activeHubHtml, />查看审计详情 →</);
   assert.match(activeHubHtml, />打开更好的自动化</);
   assert.doesNotMatch(activeHubHtml, /打开科研群聊/);
   assert.match(activeHubHtml, /\/boost/);
   assert.match(activeHubHtml, /<span class="dbe-hub-item-meta">CRITICAL<\/span>/);
+
+  // Verify live refreshSuiteStatus toggles window.__DSH_EXPERIENCE_COMPOSER_HUB__ reactively
+  sandbox.fetch = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        config: { showSettingsOverview: true, showComposerHub: false },
+        modules: SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
+      };
+    },
+  });
+  await exportsObj.refreshSuiteStatus();
+  assert.equal(sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__, false);
+  const yieldedHubHtml = renderToStaticMarkup(
+    React.createElement(exportsObj.SuiteComposerHub, {
+      sessionId: 'sess-hub-1',
+      useProjection: () => ({ active: true, pending: false }),
+    }),
+  );
+  assert.equal(yieldedHubHtml, '');
 });

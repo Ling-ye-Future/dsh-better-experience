@@ -1,6 +1,20 @@
 import z from '@deepseek-ai/schemastery';
+import {
+  buildLlmUserMessage,
+  checkAdmission,
+  createCommandToggleProjection,
+  effectiveProjectionActive,
+  readEffectiveProjection,
+  readJsonBody,
+  readService,
+  readVolatile,
+  resolveSessionAgent,
+  sendJson,
+} from '@local/dsh-better-shared/host';
 import { buildGrillPolicySection, hasGrillPolicyMarker } from './grill-policy.js';
 import { isPlanModeActive } from './plan-detect.js';
+
+export { effectiveProjectionActive };
 
 export const GRILL_PROJECTION_KEY = 'grill';
 export const GRILL_SECTION_NAME = 'grill-me:policy';
@@ -14,151 +28,28 @@ export const Config = z.object({
     .description('Optional additional instructions appended while Grill-Me mode is active.'),
 });
 
-function readVolatile(value, fallback) {
-  const resolved = typeof value?.get === 'function' ? value.get() : value;
-  return resolved === undefined ? fallback : resolved;
-}
-
-function readService(ctx, name) {
-  try {
-    const direct = ctx?.[name];
-    if (direct !== undefined) return direct;
-  } catch {
-    // Uninjected Cordis property access throws; fall back to optional ctx.get.
-  }
-  try {
-    return ctx?.get?.(name, false);
-  } catch {
-    return undefined;
-  }
-}
-
-const stateSchema = {
-  parse(val) {
-    if (!val || typeof val !== 'object') throw new TypeError('Invalid grill projection state');
-    const running = val.running === null || val.running === undefined
-      ? null
-      : (typeof val.running === 'object'
-        && typeof val.running.commandId === 'string'
-        && typeof val.running.wanted === 'boolean'
-        ? { commandId: val.running.commandId, wanted: val.running.wanted }
-        : (() => { throw new TypeError('Invalid grill running state'); })());
-    if (typeof val.active !== 'boolean') throw new TypeError('Invalid grill.active');
-    if (val.wanted !== null && typeof val.wanted !== 'boolean') throw new TypeError('Invalid grill.wanted');
-    if (typeof val.inStep !== 'boolean') throw new TypeError('Invalid grill.inStep');
-    return {
-      active: val.active,
-      wanted: val.wanted,
-      running,
-      inStep: val.inStep,
-    };
-  },
-};
-
-const viewSchema = {
-  parse(val) {
-    if (!val || typeof val !== 'object' || typeof val.active !== 'boolean' || typeof val.pending !== 'boolean') {
-      throw new TypeError('Invalid grill projection view');
-    }
-    return { active: val.active, pending: val.pending };
-  },
-};
-
-export const grillProjectionDefinition = {
-  key: GRILL_PROJECTION_KEY,
-  stateVersion: 1,
-  stateSchema,
-  init: () => ({
-    active: false,
-    wanted: null,
-    running: null,
-    inStep: false,
-  }),
-  apply(state, event) {
-    if (!event || typeof event.type !== 'string') return state;
-
-    if (event.type === 'step/start') {
-      const nextActive = state.wanted !== null ? state.wanted : state.active;
-      if (state.inStep && nextActive === state.active && state.wanted === null) return state;
-      return {
-        ...state,
-        inStep: true,
-        active: nextActive,
-        wanted: null,
-      };
-    }
-
-    if (event.type === 'step/end') {
-      if (!state.inStep) return state;
-      return { ...state, inStep: false };
-    }
-
-    if (event.type === 'command/run' && event.data?.name === 'grill-me') {
-      if (typeof event.data.commandId !== 'string') return state;
-      const wanted = String(event.data.args ?? '').trim() !== 'off';
-      return {
-        ...state,
-        running: { commandId: event.data.commandId, wanted },
-      };
-    }
-
-    if (event.type === 'command/done' && state.running && event.data?.commandId === state.running.commandId) {
-      if (event.data.kind !== 'success') {
-        return { ...state, running: null };
-      }
-      const target = state.running.wanted;
-      if (!state.inStep) {
+export function createGrillProjectionDefinition(shouldAutoExitWithPlan = () => true) {
+  return createCommandToggleProjection({
+    key: GRILL_PROJECTION_KEY,
+    commandName: 'grill-me',
+    parseWanted: args => String(args ?? '').trim() !== 'off',
+    extraApply(state, event) {
+      // Linked lifecycle: when Plan Mode exits (e.g. after exit_plan_mode approval or /plan off)
+      // and autoExitWithPlan is enabled, clear Grill-Me so implementation proceeds directly.
+      if (event.type === 'plan/mode' && event.data?.active === false && shouldAutoExitWithPlan()) {
+        if (!state.active && state.wanted === null) return state;
         return {
           ...state,
-          active: target,
+          active: false,
           wanted: null,
-          running: null,
         };
       }
-      return {
-        ...state,
-        wanted: target === state.active ? null : target,
-        running: null,
-      };
-    }
-
-    // Linked lifecycle: when Plan Mode exits (e.g. after exit_plan_mode approval or /plan off),
-    // automatically clear Grill-Me so implementation steps proceed without further grilling.
-    if (event.type === 'plan/mode' && event.data?.active === false) {
-      if (!state.active && state.wanted === null) return state;
-      return {
-        ...state,
-        active: false,
-        wanted: null,
-      };
-    }
-
-    return state;
-  },
-  wire: {
-    viewSchema,
-    view(state) {
-      const wanted = state.running?.wanted ?? state.wanted;
-      return {
-        active: state.active,
-        pending: wanted !== null && wanted !== state.active,
-      };
+      return state;
     },
-  },
-};
-
-export function effectiveProjectionActive(view) {
-  if (!view || typeof view !== 'object') return false;
-  return Boolean(view.pending ? !view.active : view.active);
+  });
 }
 
-function readEffectiveSessionGrill(sessionProjections, session) {
-  if (!sessionProjections || !session) return false;
-  const state = sessionProjections.stateOf?.(session, GRILL_PROJECTION_KEY);
-  if (!state) return false;
-  const wanted = state.running?.wanted ?? state.wanted;
-  return wanted !== null ? wanted : Boolean(state.active);
-}
+export const grillProjectionDefinition = createGrillProjectionDefinition(() => true);
 
 export function applyGrillAssembly(assembly, { grillActive = false, customGuidance = '' } = {}) {
   if (!grillActive || !Array.isArray(assembly?.sections)) return false;
@@ -172,73 +63,6 @@ export function applyGrillAssembly(assembly, { grillActive = false, customGuidan
   if (planIdx === -1) assembly.sections.unshift(contribution);
   else assembly.sections.splice(planIdx + 1, 0, contribution);
   return true;
-}
-
-async function buildSteerUserMessage(rawText, attachments) {
-  const content = [
-    ...(Array.isArray(attachments) ? attachments : []),
-    ...(rawText ? [{ type: 'text', text: rawText }] : []),
-  ];
-  try {
-    const llmMod = await import('@deepseek-ai/dsh-llm');
-    if (typeof llmMod.createUserMessage === 'function') {
-      return llmMod.createUserMessage({ content, source: { kind: 'user' } });
-    }
-  } catch {
-    // Fallback for lightweight unit-test environments without @deepseek-ai/dsh-llm installed.
-  }
-  return {
-    role: 'user',
-    content,
-    source: { kind: 'user' },
-  };
-}
-
-function checkAdmission(connection, req) {
-  if (!connection) return undefined;
-  if (typeof connection.admit === 'function') {
-    const outcome = connection.admit(req);
-    if (outcome && typeof outcome === 'object' && typeof outcome.rejection === 'number') {
-      return outcome.rejection;
-    }
-    return undefined;
-  }
-  if (typeof connection.requestRejection === 'function') {
-    return connection.requestRejection(req);
-  }
-  return undefined;
-}
-
-async function readJsonBody(req, maxBytes = 16_384) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
-    total += buf.byteLength;
-    if (total > maxBytes) throw new Error('Request payload too large');
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? JSON.parse(raw) : {};
-}
-
-function sendJson(res, status, payload) {
-  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  });
-  res.end(body);
-}
-
-async function resolveSessionAgent(ctx, sessionId) {
-  const typert = readService(ctx, 'typert');
-  if (typeof typert?.lookups?.resolve === 'function') {
-    return typert.lookups.resolve('agent', sessionId);
-  }
-  const direct = readService(ctx, 'agents')?.get?.(sessionId);
-  if (direct) return direct;
-  throw new Error(`Unable to resolve live agent for session "${sessionId}"`);
 }
 
 function readModeSnapshot(ctx, sessionId) {
@@ -264,15 +88,18 @@ export function apply(ctx, rawConfig) {
     const val = readVolatile(customRef, '');
     return typeof val === 'string' ? val : '';
   };
+  const shouldAutoExitWithPlan = () => readVolatile(rawConfig?.autoExitWithPlan, true) !== false;
   const getCfg = () => ({
-    autoExitWithPlan: readVolatile(rawConfig?.autoExitWithPlan, true) !== false,
+    autoExitWithPlan: shouldAutoExitWithPlan(),
     showComposerCapsule: readVolatile(rawConfig?.showComposerCapsule, true) !== false,
   });
 
   if (typeof ctx?.inject !== 'function') return;
 
+  const runtimeProjection = createGrillProjectionDefinition(shouldAutoExitWithPlan);
+
   ctx.inject(['sessionProjections'], (projScope) => {
-    projScope.sessionProjections.register(grillProjectionDefinition);
+    projScope.sessionProjections.register(runtimeProjection);
   });
 
   ctx.inject(['systemPrompt', 'sessionProjections'], (promptScope) => {
@@ -280,7 +107,7 @@ export function apply(ctx, rawConfig) {
     const dispose = promptScope.on('system-prompt/assemble', (assembly, context, next) => {
       const session = context?.agent?.session;
       const runApply = () => {
-        const grillActive = readEffectiveSessionGrill(promptScope.sessionProjections, session);
+        const grillActive = readEffectiveProjection(promptScope.sessionProjections, session, GRILL_PROJECTION_KEY);
         applyGrillAssembly(assembly, {
           grillActive,
           customGuidance: getCustomGuidance(),
@@ -325,7 +152,7 @@ export function apply(ctx, rawConfig) {
           };
         }
         if ((message !== '' || attachments.length > 0) && typeof agent?.steer === 'function') {
-          const userMsg = await buildSteerUserMessage(message, attachments);
+          const userMsg = await buildLlmUserMessage(message, attachments);
           agent.steer(userMsg);
         }
         return {
@@ -348,7 +175,7 @@ export function apply(ctx, rawConfig) {
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
         try {
-          const { sessionId } = await readJsonBody(req);
+          const { sessionId } = await readJsonBody(req, 16_384);
           if (typeof sessionId !== 'string' || !sessionId) {
             return sendJson(res, 400, { ok: false, error: 'missing-session-id' });
           }
@@ -367,7 +194,7 @@ export function apply(ctx, rawConfig) {
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
         try {
-          const { sessionId, target, active } = await readJsonBody(req);
+          const { sessionId, target, active } = await readJsonBody(req, 16_384);
           if (typeof sessionId !== 'string' || !sessionId) {
             return sendJson(res, 400, { ok: false, error: 'missing-session-id' });
           }

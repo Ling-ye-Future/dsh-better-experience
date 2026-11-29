@@ -1,54 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { HOVERABLE_KINDS } from '@local/dsh-better-shared/markdown';
+import {
+  annotationCodeRange,
+  computeWholeBlockHoverPosition,
+  findLocatedAnnotationBlock,
+  normalizeSelectionRange,
+  readDocumentSelection,
+  resolveHoverAnnotationBlock,
+  selectionPopupPosition,
+  wholeBlockAnchor,
+} from '@local/dsh-better-shared/annotations-core';
+
+export { HOVERABLE_KINDS, computeWholeBlockHoverPosition, resolveHoverAnnotationBlock };
 
 export const DOC_ANNOTATION_LIMITS = { count: 15, quote: 400, comment: 800 };
-
-const BLOCK_MARKER = '[data-dbp-plan-lines]';
-const TARGET_SELECTOR = '[data-dbp-annotation-kind]';
-const EXCLUDED = 'iframe,svg,.katex,.katex-display,.katex-error,.math-inline,.math-display,.language-math,.dbp-code-header,.dbp-callout-label,.dbp-visually-hidden,.dbp-file-error:not(:empty),.dbv-carousel-nav';
-const VALID_KINDS = new Set(['paragraph', 'list-item', 'heading', 'mermaid', 'code', 'table', 'cell', 'math', 'carousel']);
-const NON_SELECTABLE_KINDS = new Set(['mermaid', 'math', 'table', 'carousel']);
-export const HOVERABLE_KINDS = new Set([
-  'paragraph', 'list-item', 'heading', 'code', 'table', 'mermaid', 'math', 'carousel',
-]);
-
-function isSameHover(a, b) {
-  return Boolean(a && b && a.block === b.block && a.x === b.x && a.y === b.y && a.tone === b.tone);
-}
-
-export function resolveHoverAnnotationBlock(target, article) {
-  if (!target || typeof target.closest !== 'function' || !article) return null;
-  const carousel = target.closest('[data-dbp-annotation-kind="carousel"]');
-  if (carousel && article.contains(carousel)) return carousel;
-  const table = target.closest('[data-dbp-annotation-kind="table"]');
-  if (table && article.contains(table)) return table;
-  const block = target.closest(TARGET_SELECTOR);
-  if (!block || !HOVERABLE_KINDS.has(block.dataset?.dbpAnnotationKind) || !article.contains(block)) {
-    return null;
-  }
-  return block;
-}
-
-export function computeWholeBlockHoverPosition(block, article, preview, panel, view) {
-  if (!block || !article || !preview || !panel) return null;
-  const rect = block.getBoundingClientRect();
-  const pane = preview.getBoundingClientRect();
-  const header = panel.getBoundingClientRect();
-  const paneRight = Math.min(pane.left + (preview.clientWidth || pane.width), view?.innerWidth || pane.right);
-  const paneBottom = Math.min(pane.top + (preview.clientHeight || pane.height), view?.innerHeight || pane.bottom);
-  const top = Math.max(rect.top, pane.top, header.bottom, 0);
-  const right = Math.min(paneRight, article.getBoundingClientRect().right);
-  const left = right - 32;
-  if (top >= rect.bottom || top + 26 > paneBottom || left < pane.left || left < rect.right) {
-    return null;
-  }
-  const tone = block.closest?.('blockquote[data-tone]')?.dataset?.tone;
-  return {
-    block,
-    tone,
-    x: left - header.left - (panel.clientLeft || 0),
-    y: top - header.top - (panel.clientTop || 0),
-  };
-}
 
 const KIND_LABEL_KEY = {
   paragraph: 'annotationParagraph',
@@ -62,60 +27,18 @@ const KIND_LABEL_KEY = {
   carousel: 'annotationCarousel',
 };
 
-const elementOf = node => (node?.nodeType === 1 ? node : node?.parentElement);
-const validLines = (start, end) => Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end >= start;
-const validOffsets = (start, end) => Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end > start;
-
-function readLines(block) {
-  const [lineStart, lineEnd] = String(block?.dataset?.dbpPlanLines ?? '').split(':').map(Number);
-  return validLines(lineStart, lineEnd) ? { lineStart, lineEnd } : undefined;
+function isSameHover(a, b) {
+  return Boolean(a && b && a.block === b.block && a.x === b.x && a.y === b.y && a.tone === b.tone);
 }
 
-function readTarget(block, scope) {
-  const kind = block?.dataset?.dbpAnnotationKind;
-  const [startOffset, endOffset] = String(block?.dataset?.dbpAnnotationOffsets ?? '').split(':').map(Number);
-  if (!VALID_KINDS.has(kind) || !validOffsets(startOffset, endOffset)) return undefined;
-  return { kind, scope, source: { startOffset, endOffset } };
-}
+const isNonEmptyRect = rect => Boolean(rect && rect.width > 0 && rect.height > 0);
 
 export function wholeDocAnchor(block, rawMarkdown) {
-  const lines = readLines(block);
-  const target = readTarget(block, 'whole');
-  if (!lines || !target || target.source.endOffset > rawMarkdown.length) return undefined;
-  const excerpt = rawMarkdown.slice(target.source.startOffset, target.source.endOffset).trim();
-  const chars = [...excerpt.slice(0, DOC_ANNOTATION_LIMITS.quote * 2 + 2)];
-  const quote = chars.length > DOC_ANNOTATION_LIMITS.quote
-    ? chars.slice(0, DOC_ANNOTATION_LIMITS.quote - 1).join('') + '…'
-    : excerpt;
-  return { ...lines, quote, target };
+  return wholeBlockAnchor(block, rawMarkdown, DOC_ANNOTATION_LIMITS.quote);
 }
 
 export function readDocSelection(article, selection) {
-  if (!article || !selection || selection.isCollapsed || selection.rangeCount === 0) return null;
-  if (selection.rangeCount !== 1) return { clear: true };
-  const range = selection.getRangeAt(0);
-  const insideStart = article.contains(range.startContainer);
-  const insideEnd = article.contains(range.endContainer);
-  if (!insideStart && !insideEnd) return { clear: true };
-  if (!insideStart || !insideEnd) return { error: 'annotationSelectionInvalid' };
-
-  const a = elementOf(range.startContainer);
-  const b = elementOf(range.endContainer);
-  const block = a?.closest(BLOCK_MARKER);
-  if (!block || b?.closest(BLOCK_MARKER) !== block || !article.contains(block)) {
-    return { error: 'annotationSelectionInvalid' };
-  }
-  if (a.closest(EXCLUDED) || b.closest(EXCLUDED)) return { error: 'annotationSelectionInvalid' };
-
-  const lines = readLines(block);
-  const kind = block?.dataset?.dbpAnnotationKind;
-  if (!lines || NON_SELECTABLE_KINDS.has(kind)) return { error: 'annotationSelectionInvalid' };
-
-  const quote = range.toString().trim();
-  if (!quote) return null;
-  if ([...quote].length > DOC_ANNOTATION_LIMITS.quote) return { error: 'annotationQuoteLimit' };
-  const target = readTarget(block, 'excerpt');
-  return { anchor: { ...lines, quote, ...(target ? { target } : {}) } };
+  return readDocumentSelection(article, selection, { maxQuote: DOC_ANNOTATION_LIMITS.quote }) ?? null;
 }
 
 export function formatDocReviewBatch(relativePath, entries) {
@@ -133,16 +56,40 @@ function formatLineLabel({ lineStart, lineEnd }) {
   return lineStart === lineEnd ? `L${lineStart}` : `L${lineStart}–L${lineEnd}`;
 }
 
-function findLocatedBlock(article, anchor) {
-  if (!article || !anchor) return null;
-  const { target, lineStart, lineEnd } = anchor;
-  if (target?.kind && target?.source) {
-    const found = article.querySelector(
-      `[data-dbp-annotation-kind="${target.kind}"][data-dbp-annotation-offsets="${target.source.startOffset}:${target.source.endOffset}"]`,
-    );
-    if (found) return found;
+function isAnchorStillValid(entry, rawMarkdown) {
+  if (!entry || typeof rawMarkdown !== 'string') return false;
+  const quoteProbe = String(entry.quote ?? '').replace(/…$/, '').trim();
+  if (!quoteProbe) return false;
+  const source = entry.target?.source;
+  if (source && Number.isSafeInteger(source.startOffset) && Number.isSafeInteger(source.endOffset)) {
+    if (source.startOffset < 0 || source.endOffset > rawMarkdown.length || source.endOffset <= source.startOffset) {
+      return false;
+    }
+    const slice = rawMarkdown.slice(source.startOffset, source.endOffset);
+    if (entry.target.scope === 'whole') {
+      return slice.trim().startsWith(quoteProbe);
+    }
+    if (slice.includes(quoteProbe)) return true;
   }
-  return article.querySelector(`[data-dbp-plan-lines="${lineStart}:${lineEnd}"]`);
+  const lines = rawMarkdown.split(/\r?\n/);
+  if (entry.lineStart < 1 || entry.lineEnd > lines.length || entry.lineEnd < entry.lineStart) {
+    return false;
+  }
+  const lineSlice = lines.slice(entry.lineStart - 1, entry.lineEnd).join('\n');
+  return lineSlice.includes(quoteProbe);
+}
+
+function selectionRectsOf(article, selection) {
+  if (!article || !selection || selection.isCollapsed || selection.rangeCount !== 1) return [];
+  const rawRange = selection.getRangeAt(0);
+  if (!article.contains(rawRange.startContainer) && !article.contains(rawRange.endContainer)) return [];
+  const range = article.contains(rawRange.startContainer) && article.contains(rawRange.endContainer)
+    ? normalizeSelectionRange(article, rawRange).range
+    : rawRange;
+  const rects = typeof range.getClientRects === 'function' ? [...range.getClientRects()] : [];
+  if (rects.some(isNonEmptyRect)) return rects;
+  const box = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
+  return isNonEmptyRect(box) ? [box] : [];
 }
 
 function FloatingSelectionBar({ articleRef, previewRef, panelRef, selection, canAdd, onQuote, onAddNote, t }) {
@@ -156,40 +103,41 @@ function FloatingSelectionBar({ articleRef, previewRef, panelRef, selection, can
     const article = articleRef.current;
     if (!popup || !preview || !panel || !article) return undefined;
     const doc = popup.ownerDocument;
+    const view = doc?.defaultView;
     const place = () => {
-      const sel = doc.getSelection();
-      if (!sel || sel.isCollapsed || sel.rangeCount !== 1) {
-        setPos(null);
-        return;
-      }
-      const range = sel.getRangeAt(0);
-      const rect = range.getBoundingClientRect();
-      if (!rect || (rect.width === 0 && rect.height === 0)) {
+      const rects = selectionRectsOf(article, doc.getSelection());
+      if (rects.length === 0) {
         setPos(null);
         return;
       }
       const paneRect = preview.getBoundingClientRect();
       const panelRect = panel.getBoundingClientRect();
-      const popRect = popup.getBoundingClientRect();
-      const topBound = Math.max(paneRect.top, panelRect.bottom);
-      const rawTop = rect.bottom + 6 + popRect.height <= paneRect.bottom
-        ? rect.bottom + 6
-        : Math.max(topBound + 4, rect.top - popRect.height - 6);
-      const rawLeft = Math.max(
-        paneRect.left + 6,
-        Math.min(rect.right - popRect.width, paneRect.right - popRect.width - 8),
-      );
+      const width = preview.clientWidth || paneRect.width;
+      const height = preview.clientHeight || paneRect.height;
+      const bounds = {
+        left: Math.max(0, paneRect.left + (preview.clientLeft || 0)),
+        right: Math.min(view?.innerWidth || paneRect.right, paneRect.left + width),
+        top: Math.max(0, paneRect.top + (preview.clientTop || 0), panelRect.bottom),
+        bottom: Math.min(view?.innerHeight || paneRect.bottom, paneRect.top + height),
+      };
+      const point = selectionPopupPosition(rects, bounds, popup.getBoundingClientRect());
+      if (!point) {
+        setPos(null);
+        return;
+      }
       setPos({
-        left: rawLeft - panelRect.left,
-        top: rawTop - panelRect.top,
+        left: point.left - panelRect.left - (panel.clientLeft || 0),
+        top: point.top - panelRect.top - (panel.clientTop || 0),
       });
     };
     place();
     doc.addEventListener('selectionchange', place);
     preview.addEventListener('scroll', place, { passive: true });
+    view?.addEventListener('resize', place);
     return () => {
       doc.removeEventListener('selectionchange', place);
       preview.removeEventListener('scroll', place);
+      view?.removeEventListener('resize', place);
     };
   }, [articleRef, previewRef, panelRef, selection]);
 
@@ -202,7 +150,7 @@ function FloatingSelectionBar({ articleRef, previewRef, panelRef, selection, can
       <div
         ref={popupRef}
         role="status"
-        className="dbp-annotation-at-selection dbp-annotation-at-selection-hint"
+        className="dbv-annotation-at-selection dbv-annotation-at-selection-hint"
         style={pos ?? { visibility: 'hidden' }}
       >
         {t(selection.error)}
@@ -213,7 +161,7 @@ function FloatingSelectionBar({ articleRef, previewRef, panelRef, selection, can
   return (
     <div
       ref={popupRef}
-      className="dbp-annotation-at-selection dbv-selection-bar"
+      className="dbv-annotation-at-selection dbv-selection-bar"
       style={pos ?? { visibility: 'hidden' }}
       onPointerDown={keepSelection}
     >
@@ -238,21 +186,78 @@ export function DocAnnotationsBar({
   const [selection, setSelection] = useState({});
   const [editor, setEditor] = useState(null);
   const [hover, setHover] = useState(null);
-  const [statusMsg, setStatusMsg] = useState('');
+  const [statusState, setStatusState] = useState(null);
   const [errorKey, setErrorKey] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+
   const panelRef = useRef(null);
   const wholeButtonRef = useRef(null);
+  const textareaRef = useRef(null);
   const nextIdRef = useRef(1);
+  const prevDocRef = useRef({ path: relativePath, raw: rawMarkdown });
+  const locateTimerRef = useRef(0);
+  const locatedBlockRef = useRef(null);
+  const confirmTimerRef = useRef(0);
 
-  // Reset draft notes when switching documents.
+  const clearLocateHighlight = () => {
+    if (locateTimerRef.current) {
+      clearTimeout(locateTimerRef.current);
+      locateTimerRef.current = 0;
+    }
+    if (locatedBlockRef.current) {
+      locatedBlockRef.current.removeAttribute?.('data-dbp-annotation-located');
+      locatedBlockRef.current = null;
+    }
+  };
+
+  const clearConfirmTimer = () => {
+    if (confirmTimerRef.current) {
+      clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = 0;
+    }
+  };
+
+  useEffect(() => () => {
+    clearLocateHighlight();
+    clearConfirmTimer();
+  }, []);
+
+  // Reset on document switch; revalidate anchors if rawMarkdown changed after in-place Edit.
   useEffect(() => {
-    setEntries([]);
-    setEditor(null);
-    setSelection({});
-    setHover(null);
-    setStatusMsg('');
-    setErrorKey('');
-  }, [relativePath]);
+    const prev = prevDocRef.current;
+    prevDocRef.current = { path: relativePath, raw: rawMarkdown };
+    if (prev.path !== relativePath) {
+      clearLocateHighlight();
+      clearConfirmTimer();
+      setEntries([]);
+      setEditor(null);
+      setSelection({});
+      setHover(null);
+      setStatusState(null);
+      setErrorKey('');
+      setConfirmClear(false);
+      return;
+    }
+    if (prev.raw !== rawMarkdown) {
+      clearLocateHighlight();
+      clearConfirmTimer();
+      setConfirmClear(false);
+      setSelection({});
+      setEditor(null);
+      setEntries(cur => (cur.length === 0 ? cur : cur.filter(item => isAnchorStillValid(item, rawMarkdown))));
+    }
+  }, [relativePath, rawMarkdown]);
+
+  useEffect(() => {
+    if (entries.length < 2 && confirmClear) {
+      clearConfirmTimer();
+      setConfirmClear(false);
+    }
+  }, [entries.length, confirmClear]);
+
+  useEffect(() => {
+    if (editor) textareaRef.current?.focus?.();
+  }, [editor?.anchor, editor?.existing]);
 
   useEffect(() => {
     const article = articleRef.current;
@@ -355,9 +360,14 @@ export function DocAnnotationsBar({
   const openNoteEditor = (anchor, existing) => {
     if (!anchor) return;
     setErrorKey('');
-    setStatusMsg('');
+    setStatusState(null);
     setSelection({});
     setEditor({ anchor, existing, text: existing?.comment ?? '' });
+  };
+
+  const closeNoteEditor = () => {
+    setEditor(null);
+    setErrorKey('');
   };
 
   const saveNote = () => {
@@ -376,44 +386,87 @@ export function DocAnnotationsBar({
   };
 
   const locateEntry = (entry) => {
-    const block = findLocatedBlock(articleRef.current, entry);
+    const block = findLocatedAnnotationBlock(articleRef.current, entry)
+      ?? articleRef.current?.querySelector?.(`[data-dbp-plan-lines="${entry.lineStart}:${entry.lineEnd}"]`);
     const preview = previewRef.current;
     const panel = panelRef.current;
     if (!block || !preview || !panel) return;
+
+    const codeOffsets = entry.target?.codeRange;
+    const codeRange = codeOffsets ? annotationCodeRange(block, codeOffsets) : undefined;
+    const codeRect = [...(codeRange?.getClientRects?.() ?? [])].find(isNonEmptyRect);
     const visibleTop = Math.max(preview.getBoundingClientRect().top, panel.getBoundingClientRect().bottom);
-    preview.scrollTop += block.getBoundingClientRect().top - visibleTop - 10;
+    preview.scrollTop += (codeRect ?? block.getBoundingClientRect()).top - visibleTop - 10;
+
+    clearLocateHighlight();
+    locatedBlockRef.current = block;
     block.setAttribute('data-dbp-annotation-located', '');
-    setTimeout(() => block.removeAttribute('data-dbp-annotation-located'), 1200);
+    locateTimerRef.current = setTimeout(() => {
+      block.removeAttribute('data-dbp-annotation-located');
+      if (locatedBlockRef.current === block) locatedBlockRef.current = null;
+      locateTimerRef.current = 0;
+    }, 1200);
   };
 
   const handleQuoteSelection = () => {
     if (!selection.anchor) return;
-    const ok = onQuoteAnchor?.(selection.anchor);
-    setStatusMsg(ok ? t('insertedFeedback') : '');
+    const anchor = selection.anchor;
     setSelection({});
+    Promise.resolve(onQuoteAnchor?.(anchor)).then((outcome) => {
+      if (outcome === true || outcome === 'inserted') {
+        setStatusState({ tone: 'pass', text: t('insertedFeedback') });
+      } else if (outcome === 'copied') {
+        setStatusState({ tone: 'pass', text: t('copied') });
+      } else {
+        setStatusState({ tone: 'critical', text: t('composerUnavailable') });
+      }
+    });
   };
 
   const handleSubmitBatch = () => {
     if (entries.length === 0) return;
     const text = formatDocReviewBatch(relativePath, entries);
-    const ok = onInsertBatch?.(text);
-    if (ok) {
-      setStatusMsg(t('annotationInserted'));
-      setEntries([]);
-    }
+    Promise.resolve(onInsertBatch?.(text)).then((outcome) => {
+      if (outcome === true || outcome === 'inserted') {
+        setStatusState({ tone: 'pass', text: t('annotationInserted') });
+        setEntries([]);
+        setConfirmClear(false);
+      } else if (outcome === 'copied') {
+        setStatusState({ tone: 'pass', text: t('copied') });
+        setEntries([]);
+        setConfirmClear(false);
+      } else {
+        setStatusState({ tone: 'critical', text: t('composerUnavailable') });
+      }
+    });
   };
 
-  const showExpanded = Boolean(editor || entries.length > 0 || errorKey || statusMsg);
+  const handleClearClick = () => {
+    if (entries.length >= 2 && !confirmClear) {
+      setConfirmClear(true);
+      clearConfirmTimer();
+      confirmTimerRef.current = setTimeout(() => {
+        confirmTimerRef.current = 0;
+        setConfirmClear(false);
+      }, 3000);
+      return;
+    }
+    clearConfirmTimer();
+    setConfirmClear(false);
+    setEntries([]);
+  };
+
+  const showExpanded = Boolean(editor || entries.length > 0 || errorKey || statusState);
 
   return (
-    <section className="dbp-annotations dbv-annotations" ref={panelRef} aria-label={t('annotations')}>
-      <div className="dbp-annotation-toolbar">
+    <section className="dbv-annotations" ref={panelRef} aria-label={t('annotations')}>
+      <div className="dbv-annotation-toolbar">
         <span className="dbv-annotation-summary">
           <strong>{t('annotations')}</strong>
           {entries.length > 0 ? ` (${entries.length})` : <span className="dbv-annotation-subtle"> · {t('annotationHint')}</span>}
         </span>
         <div className="dbv-toolbar-trailing">
-          <div className="dbp-annotation-actions">
+          <div className="dbv-annotation-actions">
             {selection.anchor && (
               <button type="button" onClick={handleQuoteSelection}>{t('quoteSelection')}</button>
             )}
@@ -426,10 +479,16 @@ export function DocAnnotationsBar({
             </button>
             {entries.length > 0 && (
               <>
-                <button type="button" className="dbp-annotation-submit" onClick={handleSubmitBatch}>
+                <button type="button" className="dbv-annotation-submit" onClick={handleSubmitBatch}>
                   {t('annotationInsertComposer')} ({entries.length})
                 </button>
-                <button type="button" onClick={() => setEntries([])}>{t('annotationClear')}</button>
+                <button
+                  type="button"
+                  className={confirmClear ? 'dbv-annotation-clear-confirm' : undefined}
+                  onClick={handleClearClick}
+                >
+                  {confirmClear ? t('annotationClearConfirm') : t('annotationClear')}
+                </button>
               </>
             )}
           </div>
@@ -438,12 +497,22 @@ export function DocAnnotationsBar({
       </div>
 
       {showExpanded && (
-        <div className="dbp-annotation-details">
-          {errorKey && <div className="dbp-annotation-status" data-tone="error" role="status">{t(errorKey)}</div>}
-          {statusMsg && <div className="dbp-annotation-status" role="status">{statusMsg}</div>}
+        <div className="dbv-annotation-details">
+          {errorKey && (
+            <div className="dbv-annotation-status" data-tone="error" role="status">
+              <span className="dsh-sdot" data-tone="critical" aria-hidden="true" />
+              <span>{t(errorKey)}</span>
+            </div>
+          )}
+          {statusState && (
+            <div className="dbv-annotation-status" data-tone={statusState.tone === 'critical' ? 'error' : undefined} role="status">
+              <span className="dsh-sdot" data-tone={statusState.tone} aria-hidden="true" />
+              <span>{statusState.text}</span>
+            </div>
+          )}
           {editor && (
-            <div className="dbp-annotation-editor">
-              <div className="dbp-annotation-quote">
+            <div className="dbv-annotation-editor">
+              <div className="dbv-annotation-quote">
                 <small>
                   {t('annotationLines')} · {formatLineLabel(editor.anchor)}
                   {editor.anchor.target?.kind ? ` · ${t(KIND_LABEL_KEY[editor.anchor.target.kind] || 'annotationParagraph')}` : ''}
@@ -453,34 +522,45 @@ export function DocAnnotationsBar({
               <label>
                 {t('annotationComment')}
                 <textarea
+                  ref={textareaRef}
                   rows={3}
                   value={editor.text}
                   onChange={e => { setEditor(prev => (prev ? { ...prev, text: e.target.value } : null)); setErrorKey(''); }}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      saveNote();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      closeNoteEditor();
+                    }
+                  }}
                 />
               </label>
-              <div className="dbp-annotation-actions">
-                <button type="button" className="dbp-annotation-submit" disabled={!editor.text.trim()} onClick={saveNote}>
+              <div className="dbv-annotation-actions">
+                <button type="button" className="dbv-annotation-submit" disabled={!editor.text.trim()} onClick={saveNote}>
                   {t('annotationSave')}
                 </button>
-                <button type="button" onClick={() => setEditor(null)}>{t('annotationCancel')}</button>
+                <button type="button" onClick={closeNoteEditor}>{t('annotationCancel')}</button>
               </div>
             </div>
           )}
           {entries.length > 0 && (
-            <ol className="dbp-annotation-list">
+            <ol className="dbv-annotation-list">
               {entries.map((entry) => (
                 <li key={entry.id}>
-                  <div className="dbp-annotation-quote">
+                  <div className="dbv-annotation-quote">
                     <small>
                       {t('annotationLines')}{' '}
-                      <button type="button" className="dbp-annotation-location" onClick={() => locateEntry(entry)}>
+                      <button type="button" className="dbv-annotation-location" onClick={() => locateEntry(entry)}>
                         {formatLineLabel(entry)}
                       </button>
                     </small>
                     <blockquote>{entry.quote}</blockquote>
                   </div>
-                  <div className="dbp-annotation-memo">{entry.comment}</div>
-                  <div className="dbp-annotation-actions">
+                  <div className="dbv-annotation-memo">{entry.comment}</div>
+                  <div className="dbv-annotation-actions">
                     <button type="button" onClick={() => openNoteEditor(entry, entry)}>{t('annotationEdit')}</button>
                     <button type="button" onClick={() => setEntries(prev => prev.filter(i => i.id !== entry.id))}>{t('annotationRemove')}</button>
                   </div>
@@ -495,7 +575,7 @@ export function DocAnnotationsBar({
         <button
           ref={wholeButtonRef}
           type="button"
-          className="dbp-annotation-whole"
+          className="dbv-annotation-whole"
           data-tone={hover.tone}
           title={t('annotationAdd')}
           aria-label={t('annotationAdd')}

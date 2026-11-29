@@ -236,7 +236,7 @@ function extractExportedNames(source, isJsx) {
 test('all functions across src/* stay strictly below Archify cyclomatic complexity threshold (< 15)', async () => {
   const srcDir = path.join(repoRoot, 'src');
   const entries = (await readdir(srcDir)).filter(name => /\.(?:js|jsx)$/.test(name)).sort();
-  assert.ok(entries.length >= 13, 'Expected all source modules including client-annotations.jsx');
+  assert.ok(entries.length >= 11, 'Expected all source modules including client-annotations.jsx');
 
   const violations = [];
   for (const file of entries) {

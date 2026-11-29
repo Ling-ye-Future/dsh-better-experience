@@ -6,17 +6,17 @@
 
 ## 快速开始
 
-预览需要已启用的 [Better Sidebar](https://github.com/omdsh-dev/DSH-better-sidebar)。当前源码构建接受 Better Sidebar `0.32.1` 或更高的正式版，且要求提供 `fileIcon` 和 `openFile` 接口。以下安装示例使用已发布的 `v0.1.10`，该版仍只接受 Better Sidebar `0.32.1`。
+预览需要已启用的 [Better Sidebar](https://github.com/omdsh-dev/DSH-better-sidebar)。当前源码构建与 `v0.1.15` 接受 Better Sidebar `0.32.1` 或更高的正式版，且要求提供 `fileIcon` 和 `openFile` 接口。
 
 已记录的实测组合为 DSH `0.2.2-rc.5` 与 Better Sidebar `0.32.1`。DSH 清单范围 `>=0.2.2-rc.5 <0.3.0-0` 不代表整个范围都已实测。
 
-1. 从 [v0.1.10 发布页](https://github.com/Ling-ye-Future/dsh-better-plan/releases/tag/v0.1.10) 下载 `dsh-better-plan-0.1.10.tgz`，核对 SHA-256 后解压。
+1. 从 [v0.1.15 发布页](https://github.com/Ling-ye-Future/dsh-better-plan/releases/tag/v0.1.15) 下载 `dsh-better-plan-0.1.15.tgz`，核对 SHA-256 后解压。
 2. 打开 **插件 → 添加插件**，选择解压后的 `package/` 目录并启用 **计划预览增强**。无需构建。
 3. 输入 `/plan` 并请代理拟定计划。点击待审卡片的 **查看完整计划**，右栏应显示计划文档；若包含 Mermaid 图表，可在 **图形** 和 **源码** 间切换。
 
 
 ```powershell
-dsh plugin --profile desktop add "github:Ling-ye-Future/dsh-better-plan#v0.1.10"
+dsh plugin --profile desktop add "github:Ling-ye-Future/dsh-better-plan#v0.1.15"
 ```
 
 禁用或移除 **计划预览增强** 即可回到原生预览，不影响计划记录。缺少匹配的 Better Sidebar 时也会使用原生预览。
@@ -43,6 +43,6 @@ dsh plugin --profile desktop add "github:Ling-ye-Future/dsh-better-plan#v0.1.10"
 
 ## English summary
 
-DSH Better Plan adds a document view for native plans in the DSH web interface, with Mermaid, KaTeX, code highlighting, and workspace file links. The current source build requires Better Sidebar to be enabled and accepts `0.32.1` or later (excluding prereleases) if `fileIcon` and `openFile` are available. The published `v0.1.10` below still requires exactly `0.32.1`. The recorded test setup uses DSH `0.2.2-rc.5` with Better Sidebar `0.32.1`.
+DSH Better Plan adds a document view for native plans in the DSH web interface, with Mermaid, KaTeX, code highlighting, and workspace file links. Both the current source build and `v0.1.15` require Better Sidebar to be enabled and accept `0.32.1` or later (excluding prereleases) if `fileIcon` and `openFile` are available. The recorded test setup uses DSH `0.2.2-rc.5` with Better Sidebar `0.32.1`.
 
-On Desktop, download and extract the [v0.1.10 release package](https://github.com/Ling-ye-Future/dsh-better-plan/releases/tag/v0.1.10). Under **Plugins → Add plugin**, select the extracted `package/` folder and enable **Better plan preview**. Enter `/plan` and open the full plan from the native card. The plan appears as a document in the right sidebar; approval still uses the native DSH controls.
+On Desktop, download and extract the [v0.1.15 release package](https://github.com/Ling-ye-Future/dsh-better-plan/releases/tag/v0.1.15). Under **Plugins → Add plugin**, select the extracted `package/` folder and enable **Better plan preview**. Enter `/plan` and open the full plan from the native card. The plan appears as a document in the right sidebar; approval still uses the native DSH controls.

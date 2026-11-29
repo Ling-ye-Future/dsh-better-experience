@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react';
 import { BUILTIN_ROLES } from '../roles-presets.js';
-import { decodeRouteValue, encodeRouteValue } from './shared.jsx';
+import {
+  ModelRouteSelect,
+  SessionSubbarHeader,
+  decodeRouteValue,
+  encodeRouteValue,
+} from './shared.jsx';
 
 const BUILTIN_PROMPT_MAP = new Map(BUILTIN_ROLES.map(r => [r.id, r.systemPrompt]));
 
@@ -61,27 +66,17 @@ export function RolePresetsView({
           </div>
 
           <div className="dad-row-nowrap" style={{ flex: 'none' }}>
-            <select
-              className="dad-select dad-select-compact"
+            <ModelRouteSelect
+              compact
               value={curVal}
-              aria-label={role.name}
-              onChange={(e) => {
-                const decoded = decodeRouteValue(e.target.value);
+              ariaLabel={role.name}
+              allModelOptions={allModelOptions}
+              followLabel={t('followMainModel')}
+              onChange={(val) => {
+                const decoded = decodeRouteValue(val);
                 setDraftBindings(prev => ({ ...prev, [role.id]: decoded }));
               }}
-            >
-              <option value="">{t('followMainModel')}</option>
-              {curVal && !allModelOptions.some(g => g.items.some(i => i.value === curVal)) && (
-                <option value={curVal}>{curVal.replace(':::', ' / ')}</option>
-              )}
-              {allModelOptions.map(group => (
-                <optgroup key={group.label} label={group.label}>
-                  {group.items.map(item => (
-                    <option key={item.value} value={item.value}>{item.label}</option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
+            />
 
             <button
               type="button"
@@ -137,26 +132,31 @@ export function RolePresetsView({
 
   return (
     <>
-      <div className="dad-subbar">
-        <div className="dad-row-nowrap">
-          <button type="button" className="dad-btn-ghost dad-btn-xs" onClick={onBack}>
-            {t('backBtn')}
-          </button>
-          <span className="dad-label">{t('presetsTitle')}</span>
-        </div>
-
-        <div className="dad-row-nowrap">
-          {hasUnsavedPresets && <span className="dad-subtle">{t('unsavedHint')}</span>}
-          <button
-            type="button"
-            className="dad-btn dad-btn-xs dad-btn-primary"
-            disabled={busy}
-            onClick={() => void onSavePresets()}
-          >
-            {t('saveBindingsBtn')}
-          </button>
-        </div>
-      </div>
+      <SessionSubbarHeader
+        t={t}
+        busy={busy}
+        leftSlot={(
+          <div className="dad-row-nowrap">
+            <button type="button" className="dad-btn-ghost dad-btn-xs" onClick={onBack}>
+              {t('backBtn')}
+            </button>
+            <span className="dad-label">{t('presetsTitle')}</span>
+          </div>
+        )}
+        actions={(
+          <>
+            {hasUnsavedPresets && <span className="dad-subtle">{t('unsavedHint')}</span>}
+            <button
+              type="button"
+              className="dad-btn dad-btn-xs dad-btn-primary"
+              disabled={busy}
+              onClick={() => void onSavePresets()}
+            >
+              {t('saveBindingsBtn')}
+            </button>
+          </>
+        )}
+      />
 
       <div className="dad-body">
         <div className="dad-subtle">

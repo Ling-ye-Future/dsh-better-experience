@@ -17,6 +17,7 @@ import {
   ancestorPids,
   koffiCandidates,
   processTable,
+  readProcessTableWin32,
   resetProcessTableCache,
   resolveKoffiPath,
   resolveOwnWindow,
@@ -386,4 +387,128 @@ test('a flat-only seat still resolves through the application filter', () => {
   const names = { 1: 'node.exe', 30: 'deepseek harness.exe', 31: 'explorer.exe' }
   const hwnd = resolveOwnWindow({ win32, pids: [1, 30, 31], processName: p => names[p] })
   assert.equal(String(hwnd), '555')
+})
+
+test('resolveKoffiPath checks direct resourcesPath roots lazily without invoking ancestorDirs', () => {
+  let ancestorCalled = 0
+  const expected = path.join('R:\\res', 'app.asar.unpacked', 'dsh', 'node_modules', '@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node')
+  const picked = resolveKoffiPath(
+    {
+      resourcesPath: 'R:\\res',
+      execPath: 'R:\\e.exe',
+      moduleDir: 'M:\\lib',
+      ancestorDirs: () => {
+        ancestorCalled++
+        return ['Q:\\Ancestor']
+      },
+    },
+    candidate => candidate === expected,
+  )
+  assert.equal(picked, expected)
+  assert.equal(ancestorCalled, 0, 'ancestorDirs must not run when resourcesPath already has koffi.node')
+})
+
+test('readProcessTableWin32 decodes x64 Toolhelp snapshot entries and closes every handle', () => {
+  const closed = []
+  const rows = [
+    { pid: 4, parentPid: 0, name: 'System' },
+    { pid: 1200, parentPid: 800, name: 'DeepSeek Harness.exe', execPath: 'D:\\Apps\\DeepSeek Harness\\DeepSeek Harness.exe' },
+    { pid: 2400, parentPid: 1200, name: 'node.exe', execPath: 'D:\\Apps\\DeepSeek Harness\\resources\\node.exe' },
+  ]
+  let cursor = 0
+  const writeEntry = (buf, row) => {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+    assert.equal(view.getUint32(0, true), 568, 'x64 PROCESSENTRY32W dwSize is 568')
+    view.setUint32(8, row.pid, true)
+    view.setUint32(32, row.parentPid, true)
+    buf.write(`${row.name}\0`, 44, 'utf16le')
+  }
+  const fakeKoffi = {
+    load(dll) {
+      assert.equal(dll, 'kernel32.dll')
+      return {
+        func(sig) {
+          if (sig.includes('CreateToolhelp32Snapshot')) return () => 9001
+          if (sig.includes('Process32FirstW')) return (_snap, buf) => { writeEntry(buf, rows[0]); cursor = 1; return 1 }
+          if (sig.includes('Process32NextW')) {
+            return (_snap, buf) => {
+              if (cursor >= rows.length) return 0
+              writeEntry(buf, rows[cursor++])
+              return 1
+            }
+          }
+          if (sig.includes('OpenProcess')) return (_access, _inherit, pid) => pid + 50_000
+          if (sig.includes('QueryFullProcessImageNameW')) {
+            return (hProc, _flags, pathBuf, sizeBuf) => {
+              const row = rows.find(r => r.pid === hProc - 50_000)
+              if (!row?.execPath) return 0
+              for (let i = 0; i < row.execPath.length; i++) pathBuf[i] = row.execPath.charCodeAt(i)
+              sizeBuf[0] = row.execPath.length
+              return 1
+            }
+          }
+          if (sig.includes('CloseHandle')) return (h) => { closed.push(h); return 1 }
+          throw new Error(`unexpected sig: ${sig}`)
+        },
+      }
+    },
+  }
+
+  const table = readProcessTableWin32(fakeKoffi, 'x64')
+  assert.equal(table.size, 3)
+  assert.deepEqual(table.get(1200), {
+    pid: 1200,
+    parentPid: 800,
+    name: 'deepseek harness.exe',
+    execPath: 'D:\\Apps\\DeepSeek Harness\\DeepSeek Harness.exe',
+  })
+  assert.equal(table.get(2400)?.parentPid, 1200)
+  assert.deepEqual(closed, [51200, 52400, 9001], 'both process handles and the snapshot handle are closed')
+})
+
+test('close-to-tray window recreation re-resolves hwnd once when IsWindow returns 0', () => {
+  const warnings = []
+  const flashedHwnds = []
+  const alive = new Set(['100'])
+  let currentHwnd = 100n
+  let resolveCount = 0
+  let foregroundHwnd = 999n
+
+  const seat = {
+    flashwInfoSize: FLASHWINFO_SIZE_X64,
+    asHandle: v => BigInt(v ?? 0),
+    isWindow: hwnd => (alive.has(String(hwnd)) ? 1 : 0),
+    flash: (hwnd, flags) => { flashedHwnds.push({ hwnd: String(hwnd), flags }); return 1 },
+    foreground: () => foregroundHwnd,
+    visibleWindowsOf: () => [currentHwnd],
+    setLastError: () => {},
+    lastError: () => 0,
+  }
+
+  const flasher = new TaskbarFlasher({
+    platform: 'win32',
+    warn: m => warnings.push(m),
+    loadWin32: () => seat,
+    resolveWindow: () => { resolveCount++; return currentHwnd },
+  })
+
+  assert.equal(flasher.start(), true)
+  assert.equal(flasher.hwnd, 100n)
+  assert.equal(resolveCount, 1)
+
+  // Simulate close-to-tray destroying 100n and reopening a new BrowserWindow 200n.
+  alive.delete('100')
+  alive.add('200')
+  currentHwnd = 200n
+  foregroundHwnd = 200n
+
+  assert.equal(flasher.isForeground(), true, 're-resolves 200n and recognizes foreground')
+  assert.equal(flasher.hwnd, 200n)
+  assert.equal(resolveCount, 2)
+
+  foregroundHwnd = 777n
+  assert.equal(flasher.stop(), true)
+  assert.equal(flasher.start(), true, 'flashes the recreated window without failing')
+  assert.equal(warnings.length, 0)
+  assert.equal(flashedHwnds.at(-1)?.hwnd, '200')
 })

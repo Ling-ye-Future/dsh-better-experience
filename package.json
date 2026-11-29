@@ -1,6 +1,6 @@
 {
   "name": "dsh-better-experience-monorepo",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "private": true,
   "description": "Self-contained monorepo for DSH Better Experience suite and all 9 @local/dsh-better-* plugins.",
   "type": "module",
@@ -18,11 +18,13 @@
     "build:ssh": "npm --workspace @local/dsh-better-ssh run build",
     "build:git": "npm --workspace @local/dsh-better-git run build",
     "build:toolkit": "npm --workspace @local/dsh-better-toolkit run build",
-    "build:automation": "node packages/dsh-better-automation/scripts/build.mjs",
+    "build:automation": "npm --workspace @local/dsh-better-automation run build",
     "stage:vendors": "node scripts/stage-vendors.mjs",
     "build:suite": "npm --workspace @local/dsh-better-experience run build",
     "pack:all": "node scripts/pack-all.mjs",
-    "build": "npm run build:grill && npm run build:view && npm run build:plan && npm run build:ssh && npm run build:git && npm run build:toolkit && npm run build:automation && npm run stage:vendors && npm run build:suite && npm run pack:all",
+    "build": "node scripts/build-all.mjs",
+    "install:dsh": "node scripts/install-dsh.mjs",
+    "build:install": "npm run build && npm run install:dsh",
     "test:unit": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/run-tests.mjs --fast",
     "test": "npm run build && npm run test:unit"

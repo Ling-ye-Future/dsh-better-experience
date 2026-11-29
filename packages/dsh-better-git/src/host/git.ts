@@ -44,17 +44,19 @@ import type { GitOutputRing } from './output.js'
 let outputRing: GitOutputRing | undefined
 
 /**
- * Install the diagnostics ring, unless one is already installed.
- *
- * First-writer-wins on purpose: a second `GitScmHost` in the same process — a
- * reload that did not unload the first, or a test driving two Hosts — would
- * otherwise silently steal the hook, and the commands the first Host still runs
- * would be recorded nowhere the first Host can read. Only the first ring is
- * asked for by the view that reports it, so only the first may own it.
+ * Bind the active diagnostics ring, replacing any stale ring on plugin reload.
+ * @param ring - the ring to record into.
+ */
+export function setGitOutputRing(ring: GitOutputRing | undefined): void {
+  outputRing = ring
+}
+
+/**
+ * Install the diagnostics ring (always updates to the latest Host instance on reload).
  * @param ring - the ring to record into.
  */
 export function installOutputRing(ring: GitOutputRing): void {
-  if (outputRing === undefined) outputRing = ring
+  setGitOutputRing(ring)
 }
 
 /** Default ceiling on one command's stdout, in bytes. */

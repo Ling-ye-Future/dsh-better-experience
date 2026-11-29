@@ -260,6 +260,12 @@
     "orchSeatDefaultModel": "Main model",
     "orchEmptyTriggerNode": "+ Add Auto Bot / Patrol",
     "orchEmptyTriggerSub": "Click to configure turn-end bot or timer",
+    "selfRoleLabel": "You",
+    "handoffDeliveredBanner": "Sent conclusions to main chat",
+    "handoffFailedBanner": "Could not deliver to main chat (check active session and retry)",
+    "auditCompletedBanner": "Audit complete: {verdict}",
+    "reopenedEmpiricalBanner": "Re-opened group chat with latest diff and logs",
+    "presetsSavedBanner": "Preset configuration saved",
     "actionFailed": "Action failed"
   }
 }

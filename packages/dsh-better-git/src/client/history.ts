@@ -358,8 +358,7 @@ export const GIT_LOG_DEFAULT_DIRECTION: GitSortDirection = 'desc'
  * @returns whether edges should be drawn.
  */
 export function isGraphOrder(sort: GitLogSort, direction: GitSortDirection): boolean {
-  if (sort === 'topological') return true
-  return sort === 'date' && direction === 'desc'
+  return (sort === 'topological' || sort === 'date') && direction === 'desc'
 }
 
 /** Dictionary key naming one sort option. */

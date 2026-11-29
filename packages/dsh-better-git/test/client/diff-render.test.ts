@@ -1618,3 +1618,34 @@ test('a stretch at the fold threshold is folded, and one under it is not', () =>
   assert.ok(!under.includes('git-scm-diff-gap'), `${String(MIN_GAP - 1)} omitted lines are not`)
 })
 
+test('multi-line modified blocks pair del[i] with add[i] and render added rows in green --add style', () => {
+  const multiModText = [
+    'diff --git a/src/multi.ts b/src/multi.ts',
+    'index 1234567..89abcde 100644',
+    '--- a/src/multi.ts',
+    '+++ b/src/multi.ts',
+    '@@ -1,3 +1,3 @@',
+    '-const alpha = 10;',
+    '-const beta = 20;',
+    '-const gamma = 30;',
+    '+const alpha = 11;',
+    '+const beta = 22;',
+    '+const gamma = 33;',
+  ].join('\n')
+  const html = render(withText(multiModText, 'src/multi.ts'))
+  const parsed = rows(html).slice(-6)
+  assert.deepEqual(parsed, [
+    'mod|1||!|const alpha = 10;',
+    'mod|2||!|const beta = 20;',
+    'mod|3||!|const gamma = 30;',
+    'add||1|+|const alpha = 11;',
+    'add||2|+|const beta = 22;',
+    'add||3|+|const gamma = 33;',
+  ])
+  const inlineMarks = [...html.matchAll(/<span class="git-scm-diff-inline-change">(.*?)<\/span>/g)].map((m) =>
+    stripTags(m[1] ?? ''),
+  )
+  assert.deepEqual(inlineMarks, ['0', '0', '0', '1', '2', '3'])
+  assert.ok(html.includes('class="git-scm-hunk"'), 'hunks are wrapped in .git-scm-hunk for content-visibility')
+})
+

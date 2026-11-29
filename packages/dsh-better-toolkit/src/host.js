@@ -1,5 +1,15 @@
 import z from '@deepseek-ai/schemastery';
 import {
+  buildLlmUserMessage,
+  checkAdmission,
+  readJsonBody,
+  readService,
+  readVolatile,
+  resolveSessionAgent,
+  resolveSessionCwd,
+  sendJson,
+} from '@local/dsh-better-shared/host';
+import {
   applyBoostAssembly,
   boostProjectionDefinition,
   BOOST_PROJECTION_KEY,
@@ -41,6 +51,8 @@ export {
   collectReviewContext,
 };
 
+const MAX_TRACKED_SESSIONS = 256;
+
 export const Config = z.object({
   enableCheckpoints: z.boolean().default(true).volatile()
     .description('Enable non-invasive Git checkpoints (/checkpoint, /rewind, and pre-step auto snapshots).'),
@@ -56,11 +68,6 @@ export const Config = z.object({
     .description('Display the Boost capsule button in the session composer toolbar.'),
 });
 
-function readVolatile(value, fallback) {
-  const resolved = typeof value?.get === 'function' ? value.get() : value;
-  return resolved === undefined ? fallback : resolved;
-}
-
 function readToolkitConfig(rawConfig) {
   return {
     enableCheckpoints: readVolatile(rawConfig?.enableCheckpoints, true) !== false,
@@ -72,99 +79,14 @@ function readToolkitConfig(rawConfig) {
   };
 }
 
-async function buildSteerUserMessage(rawText, attachments = []) {
-  const content = [
-    ...(Array.isArray(attachments) ? attachments : []),
-    ...(rawText ? [{ type: 'text', text: rawText }] : []),
-  ];
-  try {
-    const llmMod = await import('@deepseek-ai/dsh-llm');
-    if (typeof llmMod.createUserMessage === 'function') {
-      return llmMod.createUserMessage({ content, source: { kind: 'user' } });
-    }
-  } catch {
-    // Fallback in standalone unit test environments.
+function setBoundedMap(map, key, value, maxEntries = MAX_TRACKED_SESSIONS) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
   }
-  return {
-    role: 'user',
-    content,
-    source: { kind: 'user' },
-  };
-}
-
-function checkAdmission(connection, req) {
-  if (!connection) return undefined;
-  if (typeof connection.admit === 'function') {
-    const outcome = connection.admit(req);
-    if (outcome && typeof outcome === 'object' && typeof outcome.rejection === 'number') {
-      return outcome.rejection;
-    }
-    return undefined;
-  }
-  if (typeof connection.requestRejection === 'function') {
-    return connection.requestRejection(req);
-  }
-  return undefined;
-}
-
-async function readJsonBody(req, maxBytes = 32_768) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
-    total += buf.byteLength;
-    if (total > maxBytes) throw new Error('Request payload too large');
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? JSON.parse(raw) : {};
-}
-
-function sendJson(res, status, payload) {
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  });
-  res.end(JSON.stringify(payload));
-}
-
-function readService(ctx, name) {
-  try {
-    const direct = ctx?.[name];
-    if (direct !== undefined && direct !== null) return direct;
-  } catch {
-    // Uninjected Cordis service property throws; fall back to passive reflective lookup.
-  }
-  try {
-    if (typeof ctx?.get === 'function') return ctx.get(name, false);
-  } catch {
-    // Service unavailable in this runtime.
-  }
-  return undefined;
-}
-
-async function resolveSessionCwd(ctx, sessionId) {
-  if (typeof sessionId !== 'string' || !sessionId) return '';
-  const liveCwd = readService(ctx, 'sessions')?.get?.(sessionId)?.header?.cwd;
-  if (typeof liveCwd === 'string' && liveCwd) return liveCwd;
-  try {
-    const persistence = readService(ctx, 'sessionPersistence');
-    const stat = await persistence?.stat?.(sessionId);
-    if (typeof stat?.header?.cwd === 'string') return stat.header.cwd;
-  } catch {
-    // Persistence optional in test/minimal profiles.
-  }
-  return '';
-}
-
-async function resolveSessionAgent(ctx, sessionId) {
-  const typert = readService(ctx, 'typert');
-  if (typeof typert?.lookups?.resolve === 'function') {
-    return typert.lookups.resolve('agent', sessionId);
-  }
-  const direct = readService(ctx, 'agents')?.get?.(sessionId);
-  if (direct) return direct;
-  throw new Error(`Unable to resolve live agent for session "${sessionId}"`);
 }
 
 function readBoostSnapshot(ctx, sessionId) {
@@ -182,6 +104,11 @@ export function apply(ctx, rawConfig) {
   if (typeof ctx?.inject !== 'function') return;
 
   const lastAutoSeqBySession = new Map();
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      lastAutoSeqBySession.clear();
+    }, 'dsh-agent-toolkit: clear session sequence cache');
+  }
 
   ctx.inject(['sessionProjections'], (projScope) => {
     projScope.sessionProjections.register(boostProjectionDefinition);
@@ -198,16 +125,24 @@ export function apply(ctx, rawConfig) {
       if (cfg.enableCheckpoints && sessionId && cwd) {
         const seqKey = `${session.seq ?? '0'}`;
         if (lastAutoSeqBySession.get(sessionId) !== seqKey) {
-          lastAutoSeqBySession.set(sessionId, seqKey);
-          await Promise.race([
-            createCheckpoint(cwd, sessionId, {
-              kind: 'auto',
-              label: `Auto snapshot (seq ${seqKey})`,
-              maxCheckpoints: cfg.maxCheckpointsPerSession,
-              dedupeIfUnchanged: true,
-            }).catch(() => {}),
-            new Promise(r => setTimeout(r, 2500)),
-          ]);
+          setBoundedMap(lastAutoSeqBySession, sessionId, seqKey);
+          let timeoutHandle;
+          try {
+            await Promise.race([
+              createCheckpoint(cwd, sessionId, {
+                kind: 'auto',
+                label: `Auto snapshot (seq ${seqKey})`,
+                maxCheckpoints: cfg.maxCheckpointsPerSession,
+                dedupeIfUnchanged: true,
+              }).catch(() => {}),
+              new Promise((resolve) => {
+                timeoutHandle = setTimeout(resolve, 2500);
+                timeoutHandle.unref?.();
+              }),
+            ]);
+          } finally {
+            if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+          }
         }
       }
 
@@ -248,7 +183,7 @@ export function apply(ctx, rawConfig) {
           return { kind: 'success', text: 'Boost mode off.' };
         }
         if ((message !== '' || attachments.length > 0) && typeof agent?.steer === 'function') {
-          agent.steer(await buildSteerUserMessage(message, attachments));
+          agent.steer(await buildLlmUserMessage(message, attachments));
         }
         return { kind: 'success', text: 'Boost deep-reasoning mode on. Use /boost off to leave.' };
       },
@@ -310,7 +245,7 @@ export function apply(ctx, rawConfig) {
         if (!reviewCtx.ok) return { kind: 'error', text: `Cannot collect Git changes: ${reviewCtx.error}` };
         if (reviewCtx.empty) return { kind: 'success', text: `No changes found for ${reviewCtx.title}.` };
         if (typeof agent?.steer !== 'function') return { kind: 'error', text: 'Session agent cannot accept steered messages.' };
-        agent.steer(await buildSteerUserMessage(buildReviewPrompt(reviewCtx)));
+        agent.steer(await buildLlmUserMessage(buildReviewPrompt(reviewCtx)));
         return { kind: 'success', text: `Started structured code review (${reviewCtx.title}).` };
       },
     });
@@ -339,7 +274,7 @@ export function apply(ctx, rawConfig) {
       handler: async ({ agent, rawInput }) => {
         if (!getCfg().enableMemory) return { kind: 'error', text: 'Memory feature is disabled in plugin settings.' };
         if (typeof agent?.steer !== 'function') return { kind: 'error', text: 'Session agent unavailable.' };
-        agent.steer(await buildSteerUserMessage(buildLearnPrompt(String(rawInput ?? '').trim())));
+        agent.steer(await buildLlmUserMessage(buildLearnPrompt(String(rawInput ?? '').trim())));
         return { kind: 'success', text: 'Distilling session lessons into .agents/rules/…' };
       },
     });
@@ -352,7 +287,7 @@ export function apply(ctx, rawConfig) {
         if (!getCfg().enableMemory) return { kind: 'error', text: 'Memory feature is disabled in plugin settings.' };
         if (typeof agent?.steer !== 'function') return { kind: 'error', text: 'Session agent unavailable.' };
         const prompt = await buildInitPrompt(agent?.session?.header?.cwd, String(rawInput ?? '').trim());
-        agent.steer(await buildSteerUserMessage(prompt));
+        agent.steer(await buildLlmUserMessage(prompt));
         return { kind: 'success', text: 'Scanning workspace to initialize AGENTS.md…' };
       },
     });
@@ -374,7 +309,7 @@ export function apply(ctx, rawConfig) {
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
 
         try {
-          const body = await readJsonBody(req);
+          const body = await readJsonBody(req, 32_768);
           const { action, sessionId } = body;
           const cfg = getCfg();
           if (typeof sessionId !== 'string' || !sessionId) {
@@ -460,7 +395,7 @@ export function apply(ctx, rawConfig) {
 
           if (action === 'memory-remove') {
             if (!cfg.enableMemory) return sendJson(res, 400, { ok: false, error: 'memory-disabled' });
-            const out = await removeRememberedRule(cwd, body.index);
+            const out = await removeRememberedRule(cwd, { text: body.text, index: body.index });
             return sendJson(res, out.ok ? 200 : 400, out);
           }
 

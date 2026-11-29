@@ -18,7 +18,8 @@ const internals = ['createApi', 'createRuntime', 'readPage', 'saveDraft', 'draft
   'HostAccessPanel', 'QuickRootGrant', 'createRemoteNativeLauncher', 'parseSshLink', 'parseNativeFileAddress',
   'matchRemotePath', 'canOpenRemoteAddress', 'handleInAppLinkClick', 'placeContextMenu', 'copyTargetPath',
   'renameDestination', 'matchingResourceTabs', 'createPreviewStore', 'createPreviewClient', 'previewFailure',
-  'linkAction', 'previewIssues', 'RemoteTree', 'createRemoteCard', 'stopTakenOverLinkClick'];
+  'linkAction', 'previewIssues', 'RemoteTree', 'createRemoteCard', 'createEditor', 'createInbox',
+  'resolveConfigForm', 'isPreviewablePath', 'stopTakenOverLinkClick'];
 const scoped = { alias: 'dev', root: '/home/dev/work', path: '/home/dev/work/报告 #1.md' };
 const config = {
   available: true, bridgeAvailable: true, desktopLinkPort: 48765,
@@ -1342,5 +1343,160 @@ test('RemoteTree collapses locate and search bars behind icon toggles and dismis
   searchForm.props.onKeyDown({ key: 'Escape', preventDefault() {} });
   view = renderTree();
   assert.equal(find(view, el => el.type === 'form' && el.props?.className === 'brssh-subbar'), undefined);
+});
+
+test('configForms resolves standalone local-dsh-better-ssh, suite exp-better-ssh, and fallback by package name', () => {
+  const { resolveConfigForm } = sandbox();
+  const standaloneForm = { id: 'local', name: '@local/dsh-better-ssh' };
+  const suiteForm = { id: 'suite', name: '@local/dsh-better-ssh' };
+  const namedForm = { id: 'custom-id', name: '@local/dsh-better-ssh' };
+
+  assert.equal(resolveConfigForm(new Map([['local-dsh-better-ssh', standaloneForm], ['exp-better-ssh', suiteForm]])), standaloneForm);
+  assert.equal(resolveConfigForm(new Map([['exp-better-ssh', suiteForm]])), suiteForm);
+  assert.equal(resolveConfigForm(new Map([['other', { name: 'other' }], ['custom', namedForm]])), namedForm);
+  assert.equal(resolveConfigForm(new Map([['other', { name: 'other' }]])), undefined);
+  assert.equal(resolveConfigForm(undefined), undefined);
+});
+
+test('head style deduplication, LinkInbox visibility pause, compact green-dot header, single-click preview, and dirty editor dot', async () => {
+  const headChildren = [];
+  const visibilityListeners = new Set();
+  const docStub = {
+    hidden: true,
+    head: {
+      querySelector: sel => sel.includes('dsh-better-ssh') ? headChildren[0] ?? null : null,
+      appendChild(el) { headChildren.push(el); return el; },
+    },
+    createElement(tag) {
+      return { tagName: tag, attrs: {}, textContent: '', setAttribute(k, v) { this.attrs[k] = v; } };
+    },
+    addEventListener(type, fn) { if (type === 'visibilitychange') visibilityListeners.add(fn); },
+    removeEventListener(type, fn) { if (type === 'visibilitychange') visibilityListeners.delete(fn); },
+  };
+
+  let inboxPolls = 0;
+  let stateIndex = 0;
+  const states = [];
+  const effects = [];
+  const cleanups = [];
+  const react = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useMemo: fn => fn(),
+    useRef: initial => ({ current: initial }),
+    useState: initial => {
+      const idx = stateIndex++;
+      if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial;
+      return [states[idx], value => { states[idx] = typeof value === 'function' ? value(states[idx]) : value; }];
+    },
+    useEffect: fn => { effects.push(fn); },
+    useSyncExternalStore: (_, snap) => snap(),
+  };
+
+  const sessionStorageStub = storageStub();
+  const localStorageStub = storageStub();
+  const env = sandbox(async url => {
+    if (url.includes('/inbox')) {
+      inboxPolls++;
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(config);
+  }, undefined, react, { document: docStub, sessionStorage: sessionStorageStub, localStorage: localStorageStub });
+
+  // 1) CSS injected once into document.head without inline <style> duplicates.
+  const find = (element, predicate) => {
+    if (Array.isArray(element)) {
+      for (const child of element) { const hit = find(child, predicate); if (hit) return hit; }
+    } else if (element && typeof element === 'object') {
+      if (predicate(element)) return element;
+      return find(element.children, predicate);
+    }
+  };
+
+  const runtime = {
+    subscribe: () => () => {},
+    snapshot: () => ({ config }),
+    sessionSnapshot: () => ({ config, loading: false }),
+    editorSnapshot: () => ({ tabs: [scoped], path: env.editorPath(scoped), landing: null }),
+    drafts: new Map([[env.draftKey('s1', scoped), { doc: { text: 'dirty', version: 'v1' } }]]),
+    trash: new Map(),
+    receipts: new Map(),
+    pendingLink: () => null,
+    parseLink: () => null,
+    linkReceipt: () => undefined,
+    loadConfig() {},
+    addEditor() {},
+    selectEditor() {},
+    closeEditor() {},
+    api: { url: path => 'dsh-app://app/prefix/api/dsh-better-ssh/v1/' + path, op: async () => ({ entries: [], truncated: false }) },
+  };
+  const preview = { subscribe: () => () => {}, snapshot: () => ({ busy: 0 }), open: async () => {} };
+
+  // Editor renders dirty '•' dot on modified tab and emits no inline <style> when document.head exists.
+  stateIndex = 0;
+  states.length = 0;
+  effects.length = 0;
+  const Editor = env.createEditor(runtime, k => k);
+  const editorView = Editor({ scope: { sessionId: 's1' }, tab: { path: env.editorPath(scoped) } });
+  assert.equal(headChildren.length, 1);
+  assert.equal(headChildren[0].attrs['data-plugin-css'], 'dsh-better-ssh');
+  assert.equal(find(editorView, el => el.type === 'style'), undefined);
+  const dirtyDot = find(editorView, el => el.props?.className === 'brssh-dirty-dot');
+  assert.ok(dirtyDot);
+  assert.equal(dirtyDot.children[0], '•');
+
+  // 2) Active Host & Root collapse RemoteCard into sleek 1-line compact header with 6.5px green dot and Access toggle.
+  stateIndex = 0;
+  states.length = 0;
+  effects.length = 0;
+  states[0] = { alias: scoped.alias, root: scoped.root, path: scoped.root };
+  const Card = env.createRemoteCard(runtime, { ...service(), getSnapshot: () => ({ sessionId: 's1' }), subscribeState: () => () => {} }, k => k, () => {}, {}, preview);
+  const outerCard = Card({ tab: { id: 't1', path: '' }, scope: { sessionId: 's1' }, visible: true });
+  const cardTree = outerCard.type(outerCard.props);
+  for (const fn of effects.splice(0)) fn();
+  assert.ok(find(cardTree, el => el.props?.className === 'brssh-compact-head'));
+  assert.ok(find(cardTree, el => el.props?.className === 'brssh-dot' && el.props?.['data-open'] === true));
+  assert.equal(find(cardTree, el => el.type === env.HostAccessPanel), undefined);
+  assert.ok(sessionStorageStub.getItem('dsh-better-ssh:choice:s:s1')?.includes(scoped.root));
+
+  // 3) Single-click on previewable file triggers preview, and tree indentation uses 8 + depth * 14 px.
+  let previewed = 0;
+  stateIndex = 0;
+  states.length = 0;
+  effects.length = 0;
+  const fileNode = { name: 'notes.md', kind: 'file', path: scoped.root + '/notes.md', version: 'v1' };
+  states[0] = new Set([scoped.root]);
+  states[1] = { [scoped.root]: { entries: [fileNode], loading: false } };
+  const treeView = env.RemoteTree({
+    runtime, service: service(), t: k => k, config, scope: { sessionId: 's1' }, visible: true,
+    location: { alias: scoped.alias, root: scoped.root, path: scoped.root, located: false },
+    onLocation() {}, onClearTrail() {}, onPreview: async () => { previewed++; },
+  });
+  const cleanupTree = effects[0]();
+  const fileRow = find(treeView, el => el.props?.role === 'treeitem' && el.props?.title === fileNode.path);
+  assert.equal(fileRow.props.style.paddingInlineStart, 'min(22px, 55%)');
+  fileRow.props.onClick({ detail: 1 });
+  await sleep(0);
+  assert.equal(previewed, 1);
+  cleanupTree?.();
+
+  // 4) LinkInbox pauses /inbox long-polling while document.hidden === true and resumes on visibilitychange.
+  stateIndex = 0;
+  states.length = 0;
+  effects.length = 0;
+  const Inbox = env.createInbox(runtime, { ...service(), getSnapshot: () => ({ sessionId: 's1' }), subscribeState: () => () => {} }, k => k);
+  Inbox();
+  for (const fn of effects.splice(0)) { const c = fn(); if (c) cleanups.push(c); }
+  await sleep(10);
+  assert.equal(inboxPolls, 0, 'must not poll /inbox while document.hidden is true');
+
+  docStub.hidden = false;
+  for (const fn of visibilityListeners) fn();
+  stateIndex = 0;
+  Inbox();
+  for (const fn of effects.splice(0)) { const c = fn(); if (c) cleanups.push(c); }
+  await sleep(10);
+  assert.ok(inboxPolls >= 1, 'must resume /inbox polling when document becomes visible');
+  for (const c of cleanups) c();
 });
 

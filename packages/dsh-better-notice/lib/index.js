@@ -44,6 +44,50 @@ export const TASK_BOARD_API_VERSION = 1
 export const TASK_BOARD_SERVICE_NAME = 'taskBoard'
 /** The ask tool whose call means the model is waiting on the user. */
 export const ASK_TOOL_NAME = 'ask_user_question'
+const PTC_ASK_RE = /\b(?:ask_user_question|ask_question)\s*\(/
+
+/**
+ * Whether a `tool/call` event invokes `ask_user_question` directly or via PTC `run_code`.
+ * @param event - session event.
+ * @returns true when the model is asking the user a question.
+ */
+export function isAskToolCall(event) {
+  if (event?.type !== 'tool/call') return false
+  const name = event.data?.name ?? event.data?.toolName
+  if (name === ASK_TOOL_NAME || name === 'ask_question') return true
+  if (name === 'run_code') {
+    const code = String(event.data?.args?.code ?? event.data?.input?.code ?? '')
+    return PTC_ASK_RE.test(code)
+  }
+  return false
+}
+
+function resolveService(scope, name) {
+  try {
+    const direct = scope?.[name]
+    if (direct !== undefined) return direct
+  } catch { /* uninjected property throws in Cordis */ }
+  try {
+    return scope?.get?.(name, false)
+  } catch {
+    return undefined
+  }
+}
+
+function checkAdmission(connection, req) {
+  if (!connection) return undefined
+  if (typeof connection.admit === 'function') {
+    const outcome = connection.admit(req)
+    if (outcome && typeof outcome === 'object' && typeof outcome.rejection === 'number') {
+      return outcome.rejection
+    }
+    return undefined
+  }
+  if (typeof connection.requestRejection === 'function') {
+    return connection.requestRejection(req)
+  }
+  return undefined
+}
 
 /**
  * Resolve the optional task board host face.
@@ -182,15 +226,6 @@ export function apply(ctx) {
   }
 
   /**
-   * Synchronize native attention with the latest notice.
-   *
-   * `FLASHW_TIMERNOFG` stops in Windows when the window gains focus, but that
-   * native transition cannot update our JavaScript state. Therefore every new
-   * background notice explicitly stops and starts again instead of trusting a
-   * cached "already flashing" flag.
-   * @param foreground - whether DSH currently owns the foreground window.
-   */
-  /**
    * Publish one decided notification, if DSH is in the background.
    *
    * When DSH is in the foreground the user is already looking at the answer, so
@@ -235,7 +270,7 @@ export function apply(ctx) {
       // A task-board execution session reports through the card, not per turn.
       if (policy.isBoardSession(sessionId)) return
 
-      if (event?.type === 'tool/call' && event.data?.name === ASK_TOOL_NAME) {
+      if (isAskToolCall(event)) {
         // The ask names its own turn; fall back to the tracked one.
         const turn = Number.isSafeInteger(event.data?.turn) ? event.data.turn : turns.current(sessionId)
         emit(policy.noteAsk(sessionId, turn, policy.titleOf(sessionId, session)))
@@ -338,12 +373,17 @@ export function apply(ctx) {
         kind: 'exact',
         path: NOTICE_PATH,
         handler(req, res) {
+          const connection = resolveService(scope, 'connection') ?? resolveService(ctx, 'connection')
+          const rejection = checkAdmission(connection, req)
+          if (typeof rejection === 'number') {
+            res.writeHead(rejection).end()
+            return
+          }
           if (req.method !== 'GET') {
             res.writeHead(405).end()
             return
           }
-          const release = hub.attach(res, readLastEventId(req))
-          res.on('close', () => { release() })
+          hub.attach(res, readLastEventId(req))
         },
       })
       return typeof disposeRoute === 'function' ? disposeRoute : () => {}

@@ -39,6 +39,7 @@ export const GIT_SCM_CSS = `
 }
 .git-scm-root *, .git-scm-root *::before, .git-scm-root *::after { box-sizing: border-box; }
 .git-scm-main { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.git-scm-main[hidden] { display: none; }
 
 /* ---- title bar ---- */
 .git-scm-titlebar {
@@ -71,10 +72,11 @@ export const GIT_SCM_CSS = `
   color: var(--dsw-alias-label-tertiary);
 }
 .git-scm-live-dot {
-  width: 6px;
-  height: 6px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   background: var(--dsw-alias-state-success-primary);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--dsw-alias-state-success-primary) 24%, transparent);
 }
 .git-scm-auto {
   display: inline-flex;
@@ -375,9 +377,19 @@ export const GIT_SCM_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.git-scm-group-actions { display: none; gap: 2px; flex: none; }
+.git-scm-group-actions {
+  display: inline-flex;
+  gap: 2px;
+  flex: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
 .git-scm-group-header:hover .git-scm-group-actions,
-.git-scm-group-header:focus-within .git-scm-group-actions { display: inline-flex; }
+.git-scm-group-header:focus-within .git-scm-group-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
 .git-scm-group-actions .git-scm-iconbutton { width: 20px; height: 20px; }
 
 .git-scm-row {
@@ -446,9 +458,20 @@ export const GIT_SCM_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.git-scm-row-actions { display: none; gap: 2px; flex: none; padding-right: 2px; }
+.git-scm-row-actions {
+  display: inline-flex;
+  gap: 2px;
+  flex: none;
+  padding-right: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
 .git-scm-row:hover .git-scm-row-actions,
-.git-scm-row:focus-within .git-scm-row-actions { display: inline-flex; }
+.git-scm-row:focus-within .git-scm-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
 .git-scm-row-actions .git-scm-iconbutton { width: 20px; height: 20px; }
 
 /* ---- diff ---- */
@@ -607,6 +630,10 @@ export const GIT_SCM_CSS = `
 .git-scm-diff-gutter > span { padding-right: 0.5ch; text-align: right; }
 .git-scm-diff-marker { text-align: center; user-select: none; }
 .git-scm-diff-content { min-width: 0; }
+.git-scm-hunk {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 20px;
+}
 .git-scm-diff-line--add { background: var(--dsw-alias-file-diff-added-bg); }
 .git-scm-diff-line--add .git-scm-diff-gutter { background: var(--dsw-alias-file-diff-added-gutter); }
 .git-scm-diff-line--add .git-scm-diff-marker { color: var(--dsw-alias-file-diff-added-marker); }
@@ -621,27 +648,26 @@ export const GIT_SCM_CSS = `
 .git-scm-diff-line--meta { color: var(--dsw-alias-label-tertiary); }
 .git-scm-diff-line--mod { background: var(--dsw-alias-file-diff-deleted-bg); }
 .git-scm-diff-line--mod .git-scm-diff-gutter { background: var(--dsw-alias-file-diff-deleted-gutter); }
-.git-scm-diff-line--mod .git-scm-diff-marker { color: var(--dsw-alias-file-diff-added-marker); font-weight: 700; }
+.git-scm-diff-line--mod .git-scm-diff-marker { color: var(--dsw-alias-file-diff-deleted-marker); font-weight: 700; }
 .git-scm-diff-line--mod .git-scm-diff-content--add { background: var(--dsw-alias-file-diff-added-bg); }
 .git-scm-diff-line--mod .git-scm-diff-line-number--add { background: var(--dsw-alias-file-diff-added-gutter); }
 .git-scm-diff-line--mod .git-scm-diff-line-number--del { background: var(--dsw-alias-file-diff-deleted-gutter); }
+.git-scm-diff-line--mod .git-scm-diff-inline-change {
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-deleted-marker) 22%, transparent);
+}
+.git-scm-diff-line--add .git-scm-diff-inline-change {
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-added-marker) 22%, transparent);
+}
 .git-scm-diff-inline-change {
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 26%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent);
   border-radius: 2px;
   padding: 0 1px;
   font-weight: 600;
 }
 .git-scm-tok-comment { color: var(--dsw-alias-label-tertiary); font-style: italic; }
-.git-scm-tok-keyword {
-  color: color-mix(in oklab, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-state-error-primary));
-}
-.git-scm-tok-string {
-  color: color-mix(in oklab, var(--dsw-alias-state-success-primary) 45%, var(--dsw-alias-state-warn-primary));
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 40%, transparent);
-  text-underline-offset: 2px;
-}
-.git-scm-tok-number { color: var(--dsw-alias-state-warn-primary); }
+.git-scm-tok-keyword { color: var(--dsw-alias-brand-primary); font-weight: 500; }
+.git-scm-tok-string { color: var(--dsw-alias-state-success-primary); }
+.git-scm-tok-number { color: var(--dsw-alias-label-secondary); }
 .git-scm-diff-gap {
   display: flex;
   align-items: center;
@@ -1082,6 +1108,35 @@ export const GIT_SCM_CSS = `
   align-items: center;
   gap: 4px;
 }
+.git-scm-toolbar-more {
+  position: relative;
+  display: inline-flex;
+  margin-left: auto;
+}
+.git-scm-toolbar-more-btn {
+  min-width: 26px;
+  padding: 0 6px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.git-scm-toolbar-menu {
+  position: absolute;
+  z-index: 25;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 176px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  background: var(--dsw-alias-bg-overlay);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+  box-shadow: var(--dsw-elevation-panel);
+}
+.git-scm-toolbar-menu[hidden] { display: none; }
+.git-scm-toolbar-menu-action { display: flex; width: 100%; }
+.git-scm-toolbar-menu-item { font-size: 11px; }
 .git-scm-toolbar-group {
   display: inline-flex;
   align-items: center;
@@ -1481,14 +1536,18 @@ export const GIT_SCM_CSS = `
 .git-scm-ref-row-hash { flex: none; color: var(--dsw-alias-label-tertiary); font-family: var(--ds-font-family-code); font-size: 11px; }
 .git-scm-ref-row-actions {
   margin-left: auto;
-  display: none;
+  display: inline-flex;
   align-items: center;
   gap: 2px;
   flex: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
 }
 .git-scm-ref-row:hover .git-scm-ref-row-actions,
 .git-scm-ref-row:focus-within .git-scm-ref-row-actions {
-  display: inline-flex;
+  opacity: 1;
+  pointer-events: auto;
 }
 .git-scm-ref-row-actions .git-scm-iconbutton { width: 20px; height: 20px; }
 .git-scm-mark {

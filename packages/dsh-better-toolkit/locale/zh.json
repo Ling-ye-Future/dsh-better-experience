@@ -25,6 +25,7 @@
     "ckptConfirmRestore": "确认还原",
     "ckptCancel": "取消",
     "ckptNoDiff": "当前工作区文件与该快照完全一致",
+    "ckptDiffTruncated": "差异预览已截断（仅显示前 64 KiB）",
     "ckptCreatedMsg": "已保存工作区快照",
     "ckptRestoredMsg": "已还原工作区（已自动保存回滚前保护备份）",
     "reviewScopeUncommitted": "未提交改动",
@@ -46,6 +47,7 @@
     "memRulesTitle": "已沉淀专题规则 (.agents/rules/)",
     "memRulesEmpty": "暂无专题规则文件，排错后可点击上方“沉淀本轮经验”生成",
     "memRemove": "移除",
+    "memConfirmRemove": "确认移除",
     "memSavedMsg": "已写入 AGENTS.md",
     "memTriggeredMsg": "已向当前会话发送指令，请查看对话流",
     "actionFailed": "操作失败"

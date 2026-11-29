@@ -1,4 +1,4 @@
 import rehypeKatex from 'rehype-katex';
-import mathCss from './doc-math.css';
+import mathCss from './math.css';
 
 export { rehypeKatex, mathCss };

@@ -1,5 +1,15 @@
 import z from '@deepseek-ai/schemastery';
 import {
+  checkAdmission,
+  detectGateToolInEvent,
+  readJsonBody,
+  readService,
+  readVolatile,
+  resolveSessionAgent as sharedResolveSessionAgent,
+  resolveSessionCwd as sharedResolveSessionCwd,
+  sendJson,
+} from '@local/dsh-better-shared/host';
+import {
   buildHandoffExecutionPrompt,
   DebateEngine,
 } from './debate-engine.js';
@@ -7,8 +17,8 @@ import { summarizeMainSessionEvents } from './evidence.js';
 import {
   buildSessionDeliveryMessage,
   listAvailableCatalog,
-  readServiceSafe,
 } from './model-router.js';
+import { summarizeDebateList } from './record-summary.js';
 import {
   DEBATE_TEMPLATES,
   getEffectiveRoles,
@@ -52,11 +62,6 @@ export const Config = z.object({
     .description('Number of mutating/execution tool calls per incremental mid-turn supervisor check.'),
 });
 
-function readVolatile(value, fallback) {
-  const resolved = typeof value?.get === 'function' ? value.get() : value;
-  return resolved === undefined ? fallback : resolved;
-}
-
 function readPluginConfig(rawConfig) {
   return {
     enableDebate: readVolatile(rawConfig?.enableDebate, true) !== false,
@@ -71,7 +76,6 @@ const projectionStateSchema = {
     if (!val || typeof val !== 'object') throw new TypeError('Invalid agentsDebate state');
     return {
       superviseActive: Boolean(val.superviseActive),
-      wanted: val.wanted === null || val.wanted === undefined ? null : Boolean(val.wanted),
     };
   },
 };
@@ -81,7 +85,6 @@ const projectionViewSchema = {
     if (!val || typeof val !== 'object') throw new TypeError('Invalid agentsDebate view');
     return {
       active: Boolean(val.active),
-      pending: Boolean(val.pending),
     };
   },
 };
@@ -92,15 +95,14 @@ export const agentsDebateProjection = {
   stateSchema: projectionStateSchema,
   init: () => ({
     superviseActive: false,
-    wanted: null,
   }),
   apply(state, event) {
     if (!event || typeof event.type !== 'string') return state;
     if (event.type === 'command/run' && event.data?.name === 'supervise') {
       const arg = String(event.data.args ?? '').trim().toLowerCase();
       if (arg === 'audit') return state;
-      const wanted = arg !== 'off';
-      return { ...state, superviseActive: wanted, wanted: null };
+      const superviseActive = arg !== 'off';
+      return superviseActive === state.superviseActive ? state : { superviseActive };
     }
     return state;
   },
@@ -109,134 +111,10 @@ export const agentsDebateProjection = {
     view(state) {
       return {
         active: Boolean(state.superviseActive),
-        pending: state.wanted !== null && state.wanted !== state.superviseActive,
       };
     },
   },
 };
-
-function checkAdmission(connection, req) {
-  if (!connection) return undefined;
-  if (typeof connection.admit === 'function') {
-    const outcome = connection.admit(req);
-    if (outcome && typeof outcome === 'object' && typeof outcome.rejection === 'number') {
-      return outcome.rejection;
-    }
-    return undefined;
-  }
-  if (typeof connection.requestRejection === 'function') {
-    return connection.requestRejection(req);
-  }
-  return undefined;
-}
-
-async function readJsonBody(req, maxBytes = 65_536) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
-    total += buf.byteLength;
-    if (total > maxBytes) throw new Error('Request payload too large');
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? JSON.parse(raw) : {};
-}
-
-function extractRecordMilestones(d) {
-  const milestones = [];
-  for (const m of Array.isArray(d?.messages) ? d.messages : []) {
-    if (!m || m.roleId !== 'system' || !m.text) continue;
-    const text = String(m.text).trim();
-    let kind = '';
-    if (m.linkedDebateId || /派发协作任务/.test(text)) {
-      kind = 'dispatch-group';
-    } else if (/派发下一步任务|自动提醒主对话/.test(text)) {
-      kind = 'dispatch-main';
-    } else if (/自动避让/.test(text)) {
-      kind = 'yield';
-    } else if (/已自动完成|停表/.test(text)) {
-      kind = 'done';
-    } else if (/群聊已建立|实证反馈/.test(text)) {
-      kind = 'group-lifecycle';
-    }
-    if (kind) {
-      milestones.push({
-        id: m.id || `${d.id}_${milestones.length}`,
-        debateId: d.id,
-        topic: d.topic || '',
-        isBot: d.patrol?.trigger === 'turn_end',
-        isPatrol: Boolean(d.patrol),
-        kind,
-        text,
-        linkedDebateId: m.linkedDebateId || '',
-        createdAt: m.createdAt || d.updatedAt || '',
-      });
-    }
-  }
-  if (!d?.patrol && d?.synthesis?.consensus) {
-    milestones.push({
-      id: `${d.id}_synth`,
-      debateId: d.id,
-      topic: d.topic || '',
-      isBot: false,
-      isPatrol: false,
-      kind: 'summary',
-      text: `[群小结] ${String(d.synthesis.consensus).replace(/\s+/g, ' ').slice(0, 96)}`,
-      linkedDebateId: '',
-      createdAt: d.updatedAt || '',
-    });
-  }
-  return milestones.slice(-5).reverse();
-}
-
-function summarizeDebateRecord(d, debateEngine = null) {
-  const liveRec = debateEngine?.patrolRecords?.get?.(d.id) || d;
-  const patrol = liveRec?.patrol || d.patrol || null;
-  const linkedSet = new Set();
-  for (const m of Array.isArray(d.messages) ? d.messages : []) {
-    if (m?.linkedDebateId) linkedSet.add(m.linkedDebateId);
-  }
-  const participantsBrief = (Array.isArray(d.participants) ? d.participants : []).slice(0, 8).map(p => ({
-    id: p.id,
-    name: p.name,
-    badge: p.badge || '',
-    isSkeptic: Boolean(p.isSkeptic),
-    task: String(p.task || p.description || '').replace(/\s+/g, ' ').trim().slice(0, 64),
-    model: d.taskModelOverrides?.[p.id]?.model || '',
-  }));
-
-  return {
-    id: d.id,
-    sessionId: d.sessionId || '',
-    mode: d.mode || 'template',
-    topic: d.topic,
-    phase: liveRec?.phase || d.phase,
-    running: Boolean(debateEngine?.activeRuns?.has?.(d.id)),
-    turnCount: liveRec?.turnCount ?? d.turnCount ?? 0,
-    maxTurns: liveRec?.maxTurns ?? d.maxTurns ?? 6,
-    isPatrol: Boolean(patrol),
-    isBot: patrol?.trigger === 'turn_end',
-    targetChannel: patrol?.targetChannel || 'main',
-    targetDebateId: patrol?.targetDebateId || '',
-    patrolEnabled: Boolean(patrol?.enabled),
-    patrolRunCount: patrol?.runCount ?? 0,
-    patrolMaxRuns: patrol?.maxRuns ?? 0,
-    intervalMinutes: patrol?.intervalMinutes ?? 0,
-    nextRunAt: patrol?.nextRunAt || null,
-    lastVerdict: patrol?.lastVerdict || '',
-    membersCount: (Array.isArray(d.participants) ? d.participants.length : 0) + 1,
-    participantsBrief,
-    linkedDebateIds: [...linkedSet],
-    milestones: extractRecordMilestones(liveRec || d),
-    messageCount: Array.isArray(d.messages) ? d.messages.filter(m => m.roleId !== 'system').length : 0,
-    updatedAt: liveRec?.updatedAt || d.updatedAt,
-  };
-}
-
-function summarizeDebateList(records = [], debateEngine = null) {
-  return records.map(d => summarizeDebateRecord(d, debateEngine));
-}
 
 function extractTitleFromEvents(events = []) {
   for (let i = events.length - 1; i >= 0; i -= 1) {
@@ -246,6 +124,13 @@ function extractTitleFromEvents(events = []) {
     }
   }
   return '';
+}
+
+let lineageEventSeq = 0;
+
+function nextLineageEventId(prefix) {
+  lineageEventSeq = (lineageEventSeq + 1) % 1_000_000_000;
+  return `${prefix}_${Date.now()}_${lineageEventSeq}`;
 }
 
 class SessionLineageTracker {
@@ -345,7 +230,7 @@ class SessionLineageTracker {
       if (isSub && rootSessionId) {
         const label = node.title || node.agentPreset || node.id.slice(0, 8);
         this.#pushRootEvent(rootSessionId, {
-          id: `sub_start_${node.id}_${node.turnCount}_${Date.now()}`,
+          id: nextLineageEventId(`sub_start_${node.id}_${node.turnCount}`),
           kind: 'subagent-start',
           unit: 'subagent',
           subagentId: node.id,
@@ -364,7 +249,7 @@ class SessionLineageTracker {
         const label = node.title || node.agentPreset || node.id.slice(0, 8);
         const abnormal = ['error', 'blocked', 'max-tokens', 'aborted'].includes(node.lastEndReason);
         this.#pushRootEvent(rootSessionId, {
-          id: `sub_end_${node.id}_${node.turnCount}_${Date.now()}`,
+          id: nextLineageEventId(`sub_end_${node.id}_${node.turnCount}`),
           kind: abnormal ? 'subagent-error' : 'subagent-end',
           unit: 'subagent',
           subagentId: node.id,
@@ -387,14 +272,7 @@ class SessionLineageTracker {
       if (toolName) {
         node.recentTools = [...node.recentTools.filter(t => t !== toolName), toolName].slice(-5);
       }
-      const args = event.data?.args ?? event.data?.input ?? event.data?.arguments ?? {};
-      const codeStr = typeof args?.code === 'string' ? args.code : '';
-      const isGateTool = (
-        toolName === 'ask_user_question'
-        || toolName === 'ask_question'
-        || toolName === 'exit_plan_mode'
-        || /\b(?:ask_user_question|exit_plan_mode)\s*\(/.test(codeStr)
-      );
+      const isGateTool = detectGateToolInEvent(event) !== null;
       return { rootSessionId, shouldPublish: isGateTool };
     }
 
@@ -409,7 +287,7 @@ class SessionLineageTracker {
     node.lastHandoff = { debateId, topic, delivered, mode, at: nowIso };
     node.updatedAt = nowIso;
     this.#pushRootEvent(sessionId, {
-      id: `handoff_${debateId || 'latest'}_${Date.now()}`,
+      id: nextLineageEventId(`handoff_${debateId || 'latest'}`),
       kind: 'handoff',
       unit: 'handoff',
       debateId,
@@ -464,7 +342,7 @@ class SessionLineageTracker {
     if (!sessionId) {
       return { main: null, subagents: [], events: [] };
     }
-    const sessionsService = readServiceSafe(ctx, 'sessions');
+    const sessionsService = readService(ctx, 'sessions');
     const liveMain = sessionsService?.get?.(sessionId);
     const mainNode = this.#ensureNode(liveMain || sessionId);
     if (liveMain) {
@@ -472,7 +350,7 @@ class SessionLineageTracker {
     }
     this.#scanLiveSubagents(sessionId, sessionsService);
 
-    const projections = readServiceSafe(ctx, 'sessionProjections');
+    const projections = readService(ctx, 'sessionProjections');
     const projPlanActive = liveMain
       ? Boolean(projections?.snapshot?.(liveMain, ['plan'])?.values?.plan?.active)
       : false;
@@ -528,14 +406,6 @@ class SessionLineageTracker {
   }
 }
 
-function sendJson(res, status, payload) {
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  });
-  res.end(JSON.stringify(payload));
-}
-
 class LiveSseHub {
   constructor() {
     /** sessionId -> Set<res> */
@@ -586,32 +456,21 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
   const lineageTracker = new SessionLineageTracker();
 
   const resolveSessionCwd = async (sessionId) => {
-    if (typeof sessionId !== 'string' || !sessionId) return '';
-    const liveCwd = readServiceSafe(ctx, 'sessions')?.get?.(sessionId)?.header?.cwd;
-    if (typeof liveCwd === 'string' && liveCwd) return liveCwd;
-    try {
-      const persistence = readServiceSafe(ctx, 'sessionPersistence');
-      const st = await persistence?.stat?.(sessionId);
-      if (typeof st?.header?.cwd === 'string') return st.header.cwd;
-    } catch {
-      // Optional service in minimal environments.
-    }
-    return '';
+    const resolved = await sharedResolveSessionCwd(ctx, sessionId);
+    return resolved || '';
   };
 
   const resolveSessionAgent = async (sessionId) => {
-    const typert = readServiceSafe(ctx, 'typert');
-    if (typeof typert?.lookups?.resolve === 'function') {
-      return typert.lookups.resolve('agent', sessionId);
+    try {
+      return await sharedResolveSessionAgent(ctx, sessionId);
+    } catch {
+      return null;
     }
-    const direct = readServiceSafe(ctx, 'agents')?.get?.(sessionId);
-    if (direct) return direct;
-    return null;
   };
 
   const isSessionTurnBusy = (sessionId) => {
     if (!sessionId) return false;
-    const events = readServiceSafe(ctx, 'sessions')?.get?.(sessionId)?.snapshotEvents?.() ?? [];
+    const events = readService(ctx, 'sessions')?.get?.(sessionId)?.snapshotEvents?.() ?? [];
     return summarizeMainSessionEvents(events).isTurnActive;
   };
 
@@ -677,6 +536,27 @@ export function createHostRuntime(ctx, { globalDir } = {}) {
     },
   });
 
+  // Best-effort startup scan of already-open main sessions so timer patrols re-arm immediately on Host boot.
+  try {
+    const sessionsSvc = readService(ctx, 'sessions');
+    const iter = typeof sessionsSvc?.values === 'function'
+      ? sessionsSvc.values()
+      : (typeof sessionsSvc?.list === 'function' ? sessionsSvc.list() : null);
+    if (iter && typeof iter[Symbol.iterator] === 'function') {
+      for (const item of iter) {
+        const sess = Array.isArray(item) ? item[1] : item;
+        if (sess?.header?.origin === 'subagent') continue;
+        const sid = sess?.header?.id;
+        const scwd = sess?.header?.cwd;
+        if (scwd) {
+          void debateEngine.rehydrateWorkspacePatrols(scwd, sid).catch(() => {});
+        }
+      }
+    }
+  } catch {
+    // Ignore optional startup scan failure.
+  }
+
   const supervisorEngine = new SupervisorEngine({
     ctx,
     globalDir,
@@ -738,14 +618,14 @@ export function apply(ctx, rawConfig) {
   if (typeof ctx.on === 'function') {
     const offEvent = ctx.on('session/event', (session, event) => {
       const cfg = getCfg();
-      const observed = lineageTracker.observe(session, event, readServiceSafe(ctx, 'sessions'));
+      const observed = lineageTracker.observe(session, event, readService(ctx, 'sessions'));
       if (cfg.enableSupervisor) {
         void supervisorEngine.handleSessionEvent(session, event).catch(() => {});
       }
       if (cfg.enableDebate) {
         debateEngine.observeSessionEvent(session, event, {
           isPlanMode: () => {
-            const projections = readServiceSafe(ctx, 'sessionProjections');
+            const projections = readService(ctx, 'sessionProjections');
             const snap = projections?.snapshot?.(session, ['plan']);
             return Boolean(snap?.values?.plan?.active);
           },
@@ -763,6 +643,8 @@ export function apply(ctx, rawConfig) {
       ctx.effect(() => () => {
         offEvent();
         debateEngine.disposeAll();
+        supervisorEngine.disposeAll();
+        lineageTracker.nodes.clear();
         sseHub.closeAll();
       }, 'dsh-agents-debate: session event listener');
     }
@@ -928,7 +810,7 @@ export function apply(ctx, rawConfig) {
       kind: 'exact',
       path: RPC_PATH,
       handler: async (req, res) => {
-        const rejection = checkAdmission(readServiceSafe(webScope, 'connection'), req);
+        const rejection = checkAdmission(readService(webScope, 'connection'), req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
 
@@ -939,6 +821,9 @@ export function apply(ctx, rawConfig) {
           const cwd = sessionId ? await resolveSessionCwd(sessionId) : '';
 
           if (action === 'capsule-state') {
+            if (cwd) {
+              await debateEngine.rehydrateWorkspacePatrols(cwd, sessionId);
+            }
             return sendJson(res, 200, {
               ok: true,
               config: cfg,
@@ -952,6 +837,9 @@ export function apply(ctx, rawConfig) {
               debateEngine.getSessionDebateSnapshot(cwd, sessionId, body.debateId || ''),
               cwd ? listDebateRecords(cwd, 15) : [],
             ]);
+            if (cwd) {
+              await debateEngine.rehydrateWorkspacePatrols(cwd, sessionId, recentDebates);
+            }
             return sendJson(res, 200, {
               ok: true,
               activeDebate,
@@ -971,6 +859,9 @@ export function apply(ctx, rawConfig) {
               cwd && sessionId ? readAuditRecords(cwd, sessionId, 25) : [],
               cwd ? readLedgerEntries(cwd, 30) : [],
             ]);
+            if (cwd) {
+              await debateEngine.rehydrateWorkspacePatrols(cwd, sessionId, recentDebates);
+            }
 
             return sendJson(res, 200, {
               ok: true,
@@ -1210,7 +1101,7 @@ export function apply(ctx, rawConfig) {
       kind: 'exact',
       path: STREAM_PATH,
       handler: (req, res) => {
-        const rejection = checkAdmission(readServiceSafe(webScope, 'connection'), req);
+        const rejection = checkAdmission(readService(webScope, 'connection'), req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
 

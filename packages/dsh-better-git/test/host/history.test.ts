@@ -289,3 +289,32 @@ test('default log returns full multi-branch graph while HEAD sentinel narrows to
   )
   assert.ok(headResult.value.commits.every((c) => c.onCurrentBranch === true))
 })
+
+test('unfiltered desc log pages with limit + 1 and --skip instead of --max-count=2001, and reload updates output ring', async () => {
+  const repo = makeRepo('log-fast-page')
+  for (let i = 1; i <= 5; i += 1) {
+    git(repo, ['commit', '--quiet', '--allow-empty', '-m', `c${i}`])
+  }
+  const first = await host(repo)
+  const page1 = await envelope<GitLogValue>(await first.call(GIT_SCM_ROUTES.log, request({ limit: 2, skip: 1 })))
+  assert.equal(page1.ok, true)
+  if (!page1.ok) return
+  assert.deepEqual(page1.value.commits.map((c) => c.subject), ['c4', 'c3'])
+  assert.equal(page1.value.truncated, true)
+  assert.equal(page1.value.nextSkip, 3)
+
+  const logCmd = first.commands.find((cmd) => cmd.argv[1] === 'log' && !cmd.argv.includes('--no-walk=unsorted'))
+  assert.ok(logCmd, 'expected primary git log invocation')
+  assert.ok(logCmd.argv.includes('--skip=1'), `expected --skip=1 in ${JSON.stringify(logCmd.argv)}`)
+  assert.ok(logCmd.argv.includes('--max-count=3'), `expected --max-count=3 in ${JSON.stringify(logCmd.argv)}`)
+
+  // Reloading a second Host instance must rebind outputRing so its output route sees new git commands.
+  const second = await host(repo)
+  await second.call(GIT_SCM_ROUTES.refresh, request())
+  const outputRes = await envelope<{ readonly entries: readonly { args: readonly string[] }[] }>(
+    await second.call(GIT_SCM_ROUTES.output, request()),
+  )
+  assert.equal(outputRes.ok, true)
+  if (!outputRes.ok) return
+  assert.ok(outputRes.value.entries.length > 0, 'reloaded Host output ring must record subsequent git invocations')
+})

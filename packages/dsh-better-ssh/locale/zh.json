@@ -114,6 +114,7 @@
   "error_cross_device": "不支持跨远程设备移动。",
   "error_unsupported": "主机不支持对这一项执行该操作。",
   "hostAccessTitle": "SSH 主机锁定",
+  "accessManage": "授权管理",
   "hostsLockedSummary": "当前会话未开放任何 SSH 主机（默认零开放）。",
   "hostsOpenPrefix": "当前会话已开放 SSH 主机：",
   "noConfiguredHosts": "原 SSH 插件尚未配置任何 SSH 主机。",

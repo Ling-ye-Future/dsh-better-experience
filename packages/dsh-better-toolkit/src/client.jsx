@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  buildRemoteCommandExecutor,
+  ensureStyles,
+  getComposerHubActive,
+  resolveHostApiUrl,
+  subscribeComposerHubActive,
+} from '@local/dsh-better-shared/client';
+import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
 import css from './toolkit.css';
@@ -6,34 +14,34 @@ import css from './toolkit.css';
 const PLUGIN_ID = '@local/dsh-better-toolkit';
 const LOCALE_NS = 'agentToolkit';
 const SLOT_INPUT_RIGHT = 'conversation.input.right';
+const RPC_ROUTE = 'agent-toolkit/api/rpc';
 export const TOOLKIT_TAB_ID = 'agent-toolkit:panel';
 
 export const inject = ['slots', 'locale'];
 
-function ensureStyles() {
-  if (typeof document === 'undefined' || !document.head) return;
-  const selector = `style[data-plugin-css=${JSON.stringify(PLUGIN_ID)}]`;
-  if (document.head.querySelector(selector)) return;
-  const tag = document.createElement('style');
-  tag.dataset.plugin = PLUGIN_ID;
-  tag.dataset.pluginCss = PLUGIN_ID;
-  tag.textContent = css;
-  document.head.appendChild(tag);
+const COMBINED_CSS = `${minimalistCss}\n${css}`;
+
+function injectStyles() {
+  ensureStyles(PLUGIN_ID, COMBINED_CSS);
 }
 
-function resolveRpcUrl() {
-  if (typeof window !== 'undefined' && window.location?.href) {
-    try {
-      return new URL('agent-toolkit/api/rpc', window.location.href).href;
-    } catch {
-      // Fallback below
-    }
+function isChineseEnvironment() {
+  const docLang = typeof document !== 'undefined' ? String(document.documentElement?.lang || '') : '';
+  if (docLang) return /^zh\b/i.test(docLang);
+  const navLang = typeof navigator !== 'undefined' ? String(navigator.language || '') : '';
+  return /^zh\b/i.test(navLang);
+}
+
+function fallbackTranslate(key) {
+  if (isChineseEnvironment()) {
+    return zh.ui[key] ?? en.ui[key] ?? key;
   }
-  return '/agent-toolkit/api/rpc';
+  return en.ui[key] ?? zh.ui[key] ?? key;
 }
 
-async function callToolkitRpc(payload) {
-  const res = await fetch(resolveRpcUrl(), {
+async function callToolkitRpc(payload, rpcUrl) {
+  const endpoint = rpcUrl || resolveHostApiUrl(undefined, RPC_ROUTE);
+  const res = await fetch(endpoint, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
@@ -74,21 +82,8 @@ function ToolkitTabIcon({ size = 16 }) {
   );
 }
 
-const COMPOSER_HUB_FLAG = '__DSH_EXPERIENCE_COMPOSER_HUB__';
-const COMPOSER_HUB_EVENT = 'dsh-experience-composer-hub';
-
 function useComposerHubActive() {
-  const [hubActive, setHubActive] = useState(
-    () => typeof window !== 'undefined' && Boolean(window[COMPOSER_HUB_FLAG]),
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
-    const sync = () => setHubActive(Boolean(window[COMPOSER_HUB_FLAG]));
-    sync();
-    window.addEventListener(COMPOSER_HUB_EVENT, sync);
-    return () => window.removeEventListener(COMPOSER_HUB_EVENT, sync);
-  }, []);
-  return hubActive;
+  return useSyncExternalStore(subscribeComposerHubActive, getComposerHubActive, getComposerHubActive);
 }
 
 export function BoostCapsuleControl(props) {
@@ -96,14 +91,15 @@ export function BoostCapsuleControl(props) {
     sessionId: injectedSessionId,
     useProjection,
     executeCommand,
+    rpcUrl,
     t: rawT,
     locked = false,
   } = props;
   const sessionId = injectedSessionId ?? props.session?.id;
-  const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
+  const t = typeof rawT === 'function' ? rawT : fallbackTranslate;
   const hubActive = useComposerHubActive();
 
-  useEffect(ensureStyles, []);
+  useEffect(injectStyles, []);
 
   const projectedBoost = typeof useProjection === 'function' ? useProjection('boost') : undefined;
   const hasLiveProjection = projectedBoost !== undefined;
@@ -116,7 +112,7 @@ export function BoostCapsuleControl(props) {
   const refreshState = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
     try {
-      const data = await callToolkitRpc({ action: 'boost-state', sessionId });
+      const data = await callToolkitRpc({ action: 'boost-state', sessionId }, rpcUrl);
       if (data.config) {
         if (typeof data.config.enableBoost === 'boolean') {
           setEnabledInConfig(data.config.enableBoost);
@@ -129,7 +125,7 @@ export function BoostCapsuleControl(props) {
     } catch {
       // Ignore transient poll errors.
     }
-  }, [sessionId]);
+  }, [sessionId, rpcUrl]);
 
   useEffect(() => {
     if (!sessionId || hubActive) return undefined;
@@ -138,7 +134,7 @@ export function BoostCapsuleControl(props) {
       return undefined;
     }
     const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      if (typeof document === 'undefined' || (!document.hidden && document.visibilityState === 'visible')) {
         void refreshState();
       }
     }, 3500);
@@ -160,7 +156,7 @@ export function BoostCapsuleControl(props) {
         if (err) throw new Error(err);
         if (!hasLiveProjection) await refreshState();
       } else if (typeof fetch === 'function') {
-        const data = await callToolkitRpc({ action: 'boost-toggle', sessionId, active: desired });
+        const data = await callToolkitRpc({ action: 'boost-toggle', sessionId, active: desired }, rpcUrl);
         if (data.boost) setFallbackBoost(data.boost);
       }
     } catch {
@@ -184,6 +180,12 @@ export function BoostCapsuleControl(props) {
         onMouseDown={(e) => { if (e.button === 0) e.preventDefault(); }}
         onClick={() => { void onToggle(); }}
       >
+        <span
+          className="dsh-sdot"
+          data-tone={boostOn ? 'warn' : undefined}
+          data-pending={boostView?.pending ? 'true' : undefined}
+          aria-hidden="true"
+        />
         <RocketIcon />
         <span>{t('boostLabel')}</span>
       </button>
@@ -200,11 +202,11 @@ function formatShortTime(ts) {
   }
 }
 
-export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSidebar, executeCommand, t: rawT }) {
+export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSidebar, executeCommand, rpcUrl, t: rawT }) {
   const sessionId = propSessionId ?? scope?.sessionId;
-  const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
+  const t = typeof rawT === 'function' ? rawT : fallbackTranslate;
 
-  useEffect(ensureStyles, []);
+  useEffect(injectStyles, []);
 
   const [section, setSection] = useState('checkpoints');
   const [config, setConfig] = useState({
@@ -217,6 +219,7 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
   const [noteInput, setNoteInput] = useState('');
   const [expandedDiff, setExpandedDiff] = useState(null);
   const [confirmingId, setConfirmingId] = useState('');
+  const [confirmingRule, setConfirmingRule] = useState('');
   const [reviewScope, setReviewScope] = useState('uncommitted');
   const [reviewTarget, setReviewTarget] = useState('');
   const [reviewFocus, setReviewFocus] = useState('');
@@ -224,6 +227,7 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
   const mountedRef = useRef(true);
+  const diffReqSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -233,7 +237,7 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
   const loadOverview = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
     try {
-      const data = await callToolkitRpc({ action: 'overview', sessionId });
+      const data = await callToolkitRpc({ action: 'overview', sessionId }, rpcUrl);
       if (!mountedRef.current) return;
       if (data.config) setConfig(prev => ({ ...prev, ...data.config }));
       if (data.checkpoints) setCkptState(data.checkpoints);
@@ -243,13 +247,39 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
         setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
       }
     }
-  }, [sessionId, t]);
+  }, [sessionId, rpcUrl, t]);
 
   useEffect(() => {
+    diffReqSeqRef.current += 1;
     setExpandedDiff(null);
     setConfirmingId('');
+    setConfirmingRule('');
     setBanner(null);
     void loadOverview();
+  }, [sessionId, loadOverview]);
+
+  useEffect(() => {
+    if (!sessionId) return undefined;
+    const onFocus = () => { void loadOverview(); };
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden && document.visibilityState === 'visible') {
+        void loadOverview();
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', onFocus);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', onFocus);
+      }
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
   }, [sessionId, loadOverview]);
 
   const dispatchSlash = async (commandLine, successText) => {
@@ -261,7 +291,7 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
         const err = await executeCommand(commandLine);
         if (err) throw new Error(err);
       } else {
-        await callToolkitRpc({ action: 'run-command', sessionId, commandLine });
+        await callToolkitRpc({ action: 'run-command', sessionId, commandLine }, rpcUrl);
       }
       if (mountedRef.current) setBanner({ error: false, text: successText });
     } catch (err) {
@@ -276,7 +306,7 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
     setBusy(true);
     setBanner(null);
     try {
-      await callToolkitRpc({ action: 'checkpoint-create', sessionId, label: noteInput.trim() });
+      await callToolkitRpc({ action: 'checkpoint-create', sessionId, label: noteInput.trim() }, rpcUrl);
       setNoteInput('');
       await loadOverview();
       if (mountedRef.current) setBanner({ error: false, text: t('ckptCreatedMsg') });
@@ -289,14 +319,20 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
 
   const handleToggleDiff = async (id) => {
     if (expandedDiff?.id === id) {
+      diffReqSeqRef.current += 1;
       setExpandedDiff(null);
       return;
     }
+    const reqId = ++diffReqSeqRef.current;
     try {
-      const data = await callToolkitRpc({ action: 'checkpoint-diff', sessionId, target: id });
-      if (mountedRef.current) setExpandedDiff({ id, ...data });
+      const data = await callToolkitRpc({ action: 'checkpoint-diff', sessionId, target: id }, rpcUrl);
+      if (mountedRef.current && diffReqSeqRef.current === reqId) {
+        setExpandedDiff({ id, ...data });
+      }
     } catch (err) {
-      if (mountedRef.current) setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
+      if (mountedRef.current && diffReqSeqRef.current === reqId) {
+        setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
+      }
     }
   };
 
@@ -305,8 +341,9 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
     setBusy(true);
     setBanner(null);
     try {
-      await callToolkitRpc({ action: 'checkpoint-restore', sessionId, target: id });
+      await callToolkitRpc({ action: 'checkpoint-restore', sessionId, target: id }, rpcUrl);
       setConfirmingId('');
+      diffReqSeqRef.current += 1;
       setExpandedDiff(null);
       await loadOverview();
       if (mountedRef.current) setBanner({ error: false, text: t('ckptRestoredMsg') });
@@ -329,7 +366,7 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
     setBusy(true);
     setBanner(null);
     try {
-      const res = await callToolkitRpc({ action: 'memory-add', sessionId, text: memInput.trim() });
+      const res = await callToolkitRpc({ action: 'memory-add', sessionId, text: memInput.trim() }, rpcUrl);
       setMemInput('');
       setMemoryState(res);
       if (mountedRef.current) setBanner({ error: false, text: t('memSavedMsg') });
@@ -340,11 +377,16 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
     }
   };
 
-  const handleRemoveMemory = async (idx) => {
+  const handleRemoveMemory = async (pref) => {
     if (!sessionId || busy) return;
     setBusy(true);
+    setBanner(null);
     try {
-      const res = await callToolkitRpc({ action: 'memory-remove', sessionId, index: idx });
+      const res = await callToolkitRpc(
+        { action: 'memory-remove', sessionId, text: pref.text, index: pref.index },
+        rpcUrl,
+      );
+      setConfirmingRule('');
       if (mountedRef.current) setMemoryState(res);
     } catch (err) {
       if (mountedRef.current) setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
@@ -365,20 +407,41 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
 
   return (
     <div className="dat-panel" data-plugin={PLUGIN_ID}>
-      <div className="dat-topbar">
-        <div className="dat-tabs" role="tablist">
+      <div className="dsh-topbar">
+        <div className="dsh-tabs" role="tablist">
           {config.enableCheckpoints && (
-            <button type="button" className="dat-tab" data-active={String(section === 'checkpoints')} onClick={() => setSection('checkpoints')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'checkpoints'}
+              className="dsh-tab"
+              data-active={String(section === 'checkpoints')}
+              onClick={() => setSection('checkpoints')}
+            >
               {t('secCheckpoints')}
             </button>
           )}
           {config.enableReview && (
-            <button type="button" className="dat-tab" data-active={String(section === 'review')} onClick={() => setSection('review')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'review'}
+              className="dsh-tab"
+              data-active={String(section === 'review')}
+              onClick={() => setSection('review')}
+            >
               {t('secReview')}
             </button>
           )}
           {config.enableMemory && (
-            <button type="button" className="dat-tab" data-active={String(section === 'memory')} onClick={() => setSection('memory')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'memory'}
+              className="dsh-tab"
+              data-active={String(section === 'memory')}
+              onClick={() => setSection('memory')}
+            >
               {t('secMemory')}
             </button>
           )}
@@ -389,7 +452,8 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
       <div className="dat-body">
         {banner && (
           <div className="dat-status" data-error={String(Boolean(banner.error))} role="status">
-            {banner.text}
+            <span className="dsh-sdot" data-tone={banner.error ? 'critical' : 'active'} aria-hidden="true" />
+            <span>{banner.text}</span>
           </div>
         )}
 
@@ -421,13 +485,21 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
                       : item.kind === 'auto'
                         ? t('ckptKindAuto')
                         : t('ckptKindManual');
+                    const dotTone = item.kind === 'safety'
+                      ? 'warn'
+                      : item.kind === 'manual'
+                        ? 'active'
+                        : undefined;
                     const diffShown = expandedDiff?.id === item.id;
                     const confirming = confirmingId === item.id;
                     return (
                       <li key={item.refName} className="dat-card">
                         <div className="dat-card-head">
                           <div className="dat-row">
-                            <span className="dat-pill" data-kind={item.kind}>{kindLabel}</span>
+                            <span className="dat-pill" data-kind={item.kind}>
+                              <span className="dsh-sdot" data-tone={dotTone} aria-hidden="true" />
+                              <span>{kindLabel}</span>
+                            </span>
                             <strong>{item.label || item.id}</strong>
                           </div>
                           <span className="dat-meta">
@@ -452,9 +524,19 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
                           )}
                         </div>
                         {diffShown && (
-                          expandedDiff.workingTreeMatches
-                            ? <div className="dat-meta">{t('ckptNoDiff')}</div>
-                            : <pre className="dat-diff">{expandedDiff.diff || expandedDiff.files?.map(f => `${f.status}\t${f.path}`).join('\n')}</pre>
+                          expandedDiff.workingTreeMatches ? (
+                            <div className="dat-meta">{t('ckptNoDiff')}</div>
+                          ) : (
+                            <>
+                              {expandedDiff.truncated && (
+                                <div className="dat-trunc-note">
+                                  <span className="dsh-sdot" data-tone="warn" aria-hidden="true" />
+                                  <span>{t('ckptDiffTruncated')}</span>
+                                </div>
+                              )}
+                              <pre className="dat-diff">{expandedDiff.diff || expandedDiff.files?.map(f => `${f.status}\t${f.path}`).join('\n')}</pre>
+                            </>
+                          )
                         )}
                       </li>
                     );
@@ -467,18 +549,22 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
 
         {section === 'review' && (
           <>
-            <div className="dat-tabs" role="radiogroup">
-              {['uncommitted', 'branch', 'commit'].map((sc) => (
-                <button
-                  key={sc}
-                  type="button"
-                  className="dat-tab"
-                  data-active={String(reviewScope === sc)}
-                  onClick={() => setReviewScope(sc)}
-                >
-                  {sc === 'uncommitted' ? t('reviewScopeUncommitted') : sc === 'branch' ? t('reviewScopeBranch') : t('reviewScopeCommit')}
-                </button>
-              ))}
+            <div className="dsh-seg" role="radiogroup">
+              {['uncommitted', 'branch', 'commit'].map((sc) => {
+                const checked = reviewScope === sc;
+                return (
+                  <button
+                    key={sc}
+                    type="button"
+                    role="radio"
+                    aria-checked={checked}
+                    data-active={String(checked)}
+                    onClick={() => setReviewScope(sc)}
+                  >
+                    {sc === 'uncommitted' ? t('reviewScopeUncommitted') : sc === 'branch' ? t('reviewScopeBranch') : t('reviewScopeCommit')}
+                  </button>
+                );
+              })}
             </div>
             {reviewScope !== 'uncommitted' && (
               <input
@@ -538,16 +624,42 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
               <div className="dat-empty">{t('memPrefsEmpty')}</div>
             ) : (
               <ul className="dat-list">
-                {memoryState.preferences.map(pref => (
-                  <li key={pref.index} className="dat-card">
-                    <div className="dat-card-head">
-                      <span>{pref.text}</span>
-                      <button type="button" className="dat-btn dat-btn-danger" disabled={busy} onClick={() => { void handleRemoveMemory(pref.index); }}>
-                        {t('memRemove')}
-                      </button>
-                    </div>
-                  </li>
-                ))}
+                {memoryState.preferences.map((pref) => {
+                  const confirming = confirmingRule === pref.text;
+                  return (
+                    <li key={pref.text} className="dat-card">
+                      <div className="dat-card-head">
+                        <span>{pref.text}</span>
+                        <div className="dat-row">
+                          {confirming ? (
+                            <>
+                              <button
+                                type="button"
+                                className="dat-btn dat-btn-danger"
+                                disabled={busy}
+                                onClick={() => { void handleRemoveMemory(pref); }}
+                              >
+                                {t('memConfirmRemove')}
+                              </button>
+                              <button type="button" className="dat-btn" onClick={() => setConfirmingRule('')}>
+                                {t('ckptCancel')}
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="dat-btn dat-btn-danger"
+                              disabled={busy}
+                              onClick={() => setConfirmingRule(pref.text)}
+                            >
+                              {t('memRemove')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
 
@@ -576,28 +688,10 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
   );
 }
 
-function buildRemoteCommandExecutor(ctx, sessionId) {
-  try {
-    const remoteCommands = ctx.get?.('remote.commands', false);
-    if (typeof remoteCommands?.execute === 'function') {
-      return async (commandLine) => {
-        const result = await remoteCommands.execute(sessionId, commandLine, []);
-        if (!result?.ok) {
-          return `${result?.error?.message ?? 'Command failed'}${result?.error?.code ? ` (${result.error.code})` : ''}`;
-        }
-        if (result.value === undefined) return `Unknown command: ${commandLine}`;
-        return null;
-      };
-    }
-  } catch {
-    // Optional service not mounted.
-  }
-  return undefined;
-}
-
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(LOCALE_NS, { en: en.ui, zh: zh.ui }), 'dsh-agent-toolkit: dictionaries');
   const t = ctx.locale.bind(LOCALE_NS);
+  const rpcUrl = resolveHostApiUrl(ctx, RPC_ROUTE);
 
   ctx.slots.inject(SLOT_INPUT_RIGHT, () => ctx.slots.register({
     name: SLOT_INPUT_RIGHT,
@@ -608,6 +702,7 @@ export function apply(ctx) {
       const executeCommand = buildRemoteCommandExecutor(ctx, sessionId);
       return {
         sessionId,
+        rpcUrl,
         t,
         ...(executeCommand ? { executeCommand } : {}),
       };
@@ -616,6 +711,7 @@ export function apply(ctx) {
 
   const registerSidebarTab = (betterSidebar) => {
     if (!betterSidebar || typeof betterSidebar.registerTab !== 'function') return undefined;
+    const sidebarRpcUrl = resolveHostApiUrl({ betterSidebar }, RPC_ROUTE);
     return betterSidebar.registerTab({
       id: TOOLKIT_TAB_ID,
       kind: TOOLKIT_TAB_ID,
@@ -633,6 +729,7 @@ export function apply(ctx) {
             sessionId={sid}
             betterSidebar={betterSidebar}
             executeCommand={executeCommand}
+            rpcUrl={sidebarRpcUrl}
             t={t}
           />
         );

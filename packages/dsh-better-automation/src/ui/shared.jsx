@@ -1,4 +1,16 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ACTIVE_DEBATE_PHASES,
+  extractRecordMilestones,
+  isDebatePhaseRunning,
+  summarizeDebateRecord,
+} from '../record-summary.js';
+
+export {
+  ACTIVE_DEBATE_PHASES,
+  extractRecordMilestones,
+  isDebatePhaseRunning,
+};
 
 export const GUARDRAIL_ORDER = [
   'eval_integrity',
@@ -13,6 +25,21 @@ export const GUARDRAIL_LABEL_KEYS = {
   paper_fidelity: 'guardFidelity',
   anti_thrashing_ledger: 'guardThrash',
 };
+
+export function isDebatePhaseControllable(phase) {
+  return isDebatePhaseRunning(phase) || phase === 'paused';
+}
+
+export function getDebatePhaseLabel(phase, t) {
+  if (phase === 'blind_round') return t('phaseBlind');
+  if (phase === 'free_debate') return t('phaseFree');
+  if (phase === 'synthesizing') return t('phaseSynth');
+  if (phase === 'paused') return t('phasePaused');
+  if (phase === 'completed') return t('phaseCompleted');
+  if (phase === 'aborted') return t('phaseAborted');
+  if (phase === 'error') return t('phaseError');
+  return phase || '';
+}
 
 export function encodeRouteValue(route) {
   if (!route || !route.provider || !route.model) return '';
@@ -40,12 +67,50 @@ export function formatShortTime(iso) {
   return iso.slice(0, 16);
 }
 
-export function formatCountdown(nextIso, nowMs) {
+export function formatCountdown(nextIso, nowMs = Date.now()) {
   if (!nextIso) return '--:--';
-  const diffSec = Math.max(0, Math.ceil((Date.parse(nextIso) - nowMs) / 1000));
+  const targetMs = Date.parse(nextIso);
+  if (!Number.isFinite(targetMs)) return '--:--';
+  const diffSec = Math.max(0, Math.ceil((targetMs - nowMs) / 1000));
   const mins = String(Math.floor(diffSec / 60)).padStart(2, '0');
   const secs = String(diffSec % 60).padStart(2, '0');
   return `${mins}:${secs}`;
+}
+
+/**
+ * Localized 1Hz countdown badge so ticking timers never re-render parent panels or canvas graphs.
+ */
+export function CountdownBadge({ targetAt, format }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!targetAt || typeof window === 'undefined' || typeof window.setInterval !== 'function') {
+      return undefined;
+    }
+    const isHidden = () => (
+      typeof document !== 'undefined'
+      && (document.hidden === true || (document.visibilityState && document.visibilityState !== 'visible'))
+    );
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      if (!isHidden()) setNowMs(Date.now());
+    }, 1000);
+    const onVis = () => {
+      if (!isHidden()) setNowMs(Date.now());
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVis);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVis);
+      }
+    };
+  }, [targetAt]);
+
+  const text = formatCountdown(targetAt, nowMs);
+  return typeof format === 'function' ? format(text) : text;
 }
 
 export function parsePositiveInt(raw, fallback, min = 1) {
@@ -70,78 +135,7 @@ export function formatAuditTrigger(trigger, t) {
 }
 
 export function summarizeClientRecord(rec, prevItem = null) {
-  const linkedSet = new Set(prevItem?.linkedDebateIds || []);
-  const milestones = [];
-  for (const m of rec.messages || []) {
-    if (m?.linkedDebateId) linkedSet.add(m.linkedDebateId);
-    if (!m || m.roleId !== 'system' || !m.text) continue;
-    const text = String(m.text).trim();
-    let kind = '';
-    if (m.linkedDebateId || /派发协作任务/.test(text)) kind = 'dispatch-group';
-    else if (/派发下一步任务|自动提醒主对话/.test(text)) kind = 'dispatch-main';
-    else if (/自动避让/.test(text)) kind = 'yield';
-    else if (/已自动完成|停表/.test(text)) kind = 'done';
-    else if (/群聊已建立|实证反馈/.test(text)) kind = 'group-lifecycle';
-    if (kind) {
-      milestones.push({
-        id: m.id || `${rec.id}_${milestones.length}`,
-        debateId: rec.id,
-        topic: rec.topic || '',
-        isBot: rec.patrol?.trigger === 'turn_end',
-        isPatrol: Boolean(rec.patrol),
-        kind,
-        text,
-        linkedDebateId: m.linkedDebateId || '',
-        createdAt: m.createdAt || rec.updatedAt || '',
-      });
-    }
-  }
-  if (!rec.patrol && rec.synthesis?.consensus) {
-    milestones.push({
-      id: `${rec.id}_synth`,
-      debateId: rec.id,
-      topic: rec.topic || '',
-      isBot: false,
-      isPatrol: false,
-      kind: 'summary',
-      text: `${String(rec.synthesis.consensus).replace(/\s+/g, ' ').slice(0, 96)}`,
-      linkedDebateId: '',
-      createdAt: rec.updatedAt || '',
-    });
-  }
-  return {
-    id: rec.id,
-    sessionId: rec.sessionId || prevItem?.sessionId || '',
-    mode: rec.mode || 'template',
-    topic: rec.topic,
-    phase: rec.phase,
-    running: ['blind_round', 'free_debate', 'synthesizing'].includes(rec.phase),
-    turnCount: rec.turnCount ?? 0,
-    maxTurns: rec.maxTurns ?? 6,
-    isPatrol: Boolean(rec.patrol),
-    isBot: rec.patrol?.trigger === 'turn_end',
-    targetChannel: rec.patrol?.targetChannel || 'main',
-    targetDebateId: rec.patrol?.targetDebateId || '',
-    patrolEnabled: Boolean(rec.patrol?.enabled),
-    patrolRunCount: rec.patrol?.runCount ?? 0,
-    patrolMaxRuns: rec.patrol?.maxRuns ?? 0,
-    intervalMinutes: rec.patrol?.intervalMinutes ?? prevItem?.intervalMinutes ?? 0,
-    nextRunAt: rec.patrol?.nextRunAt || null,
-    lastVerdict: rec.patrol?.lastVerdict || '',
-    membersCount: (rec.participants?.length || 0) + 1,
-    participantsBrief: (rec.participants || []).slice(0, 8).map(p => ({
-      id: p.id,
-      name: p.name,
-      badge: p.badge || '',
-      isSkeptic: Boolean(p.isSkeptic),
-      task: String(p.task || p.description || '').replace(/\s+/g, ' ').trim().slice(0, 64),
-      model: rec.taskModelOverrides?.[p.id]?.model || '',
-    })),
-    linkedDebateIds: [...linkedSet],
-    milestones: milestones.slice(-5).reverse(),
-    messageCount: (rec.messages || []).filter(m => m.roleId !== 'system').length,
-    updatedAt: rec.updatedAt,
-  };
+  return summarizeDebateRecord(rec, { prevItem });
 }
 
 export function useDismissiblePopover(open, setOpen, containerRef) {
@@ -162,6 +156,240 @@ export function useDismissiblePopover(open, setOpen, containerRef) {
       document.removeEventListener('keydown', onKey);
     };
   }, [open, setOpen, containerRef]);
+}
+
+/**
+ * Shared model route `<select>` preserving stale custom routes across Collaboration, Automation, and Role Presets.
+ */
+export function ModelRouteSelect({
+  value = '',
+  onChange,
+  allModelOptions = [],
+  followLabel,
+  compact = false,
+  ariaLabel,
+  disabled = false,
+}) {
+  const hasCurrentInCatalog = useMemo(
+    () => !value || allModelOptions.some(g => g.items.some(i => i.value === value)),
+    [value, allModelOptions],
+  );
+
+  return (
+    <select
+      className={compact ? 'dad-select dad-select-compact' : 'dad-select'}
+      value={value}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onChange={e => onChange?.(e.target.value)}
+    >
+      <option value="">{followLabel}</option>
+      {!hasCurrentInCatalog && (
+        <option value={value}>{value.replace(':::', ' / ')}</option>
+      )}
+      {allModelOptions.map(group => (
+        <optgroup key={group.label} label={group.label}>
+          {group.items.map(item => (
+            <option key={item.value} value={item.value}>{item.label}</option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
+  );
+}
+
+/**
+ * Shared secondary subbar header with session switcher popover, right actions, and overflow menu.
+ */
+export function SessionSubbarHeader({
+  t,
+  busy = false,
+  dotTone = '',
+  showDot = false,
+  title = '',
+  titleAttr = '',
+  metaBadge = null,
+  items = null,
+  activeId = '',
+  emptyText = '',
+  onSelectItem,
+  renderItemDotTone,
+  renderItemRight,
+  leftSlot = null,
+  actions = null,
+  onNew,
+  openMinutesPath = '',
+  hasFileOpener = false,
+  openWorkspaceFile,
+  renderMoreExtra,
+  onDelete,
+}) {
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
+  const subbarRef = useRef(null);
+
+  useDismissiblePopover(sessionMenuOpen, setSessionMenuOpen, subbarRef);
+  useDismissiblePopover(moreMenuOpen, setMoreMenuOpen, subbarRef);
+
+  const hasOverflow = Boolean(
+    renderMoreExtra
+    || (hasFileOpener && openMinutesPath)
+    || typeof onDelete === 'function',
+  );
+
+  const closeMoreMenu = () => {
+    setMoreMenuOpen(false);
+    setConfirmDeleteId('');
+  };
+
+  return (
+    <div ref={subbarRef} className="dad-subbar">
+      {leftSlot || (
+        <button
+          type="button"
+          className="dad-btn-ghost dad-session-trigger"
+          onClick={() => {
+            setMoreMenuOpen(false);
+            setSessionMenuOpen(v => !v);
+          }}
+        >
+          {showDot && <span className="dad-sdot" data-tone={dotTone || 'idle'} />}
+          <span className="dad-label dad-truncate" title={titleAttr || title}>{title}</span>
+          {metaBadge !== null && metaBadge !== '' && (
+            <span className="dad-subtle dad-code">{metaBadge}</span>
+          )}
+          <span className="dad-subtle">▾</span>
+        </button>
+      )}
+
+      <div className="dad-row-nowrap" style={{ flex: 'none' }}>
+        {actions}
+
+        {typeof onNew === 'function' && (
+          <button
+            type="button"
+            className="dad-btn-ghost dad-btn-xs"
+            onClick={() => {
+              setSessionMenuOpen(false);
+              setMoreMenuOpen(false);
+              onNew();
+            }}
+          >
+            {t('newBtn')}
+          </button>
+        )}
+
+        {hasOverflow && (
+          <button
+            type="button"
+            className="dad-icon-btn"
+            title={t('moreActionsTitle')}
+            aria-label={t('moreActionsTitle')}
+            data-active={String(moreMenuOpen)}
+            onClick={() => {
+              setSessionMenuOpen(false);
+              setConfirmDeleteId('');
+              setMoreMenuOpen(v => !v);
+            }}
+          >
+            <MoreHorizontalIcon size={14} />
+          </button>
+        )}
+      </div>
+
+      {sessionMenuOpen && Array.isArray(items) && (
+        <div className="dad-popover dad-popover-left" role="menu">
+          {items.length === 0 ? (
+            <div className="dad-subtle" style={{ padding: '6px 8px' }}>{emptyText}</div>
+          ) : (
+            items.map((item) => {
+              const isCurrent = item.id === activeId;
+              const itemDot = typeof renderItemDotTone === 'function' ? renderItemDotTone(item) : '';
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="dad-popover-item"
+                  data-current={String(isCurrent)}
+                  onClick={() => {
+                    setSessionMenuOpen(false);
+                    onSelectItem?.(item.id);
+                  }}
+                >
+                  <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
+                    {itemDot && <span className="dad-sdot" data-tone={itemDot} />}
+                    <span className="dad-truncate">{item.topic}</span>
+                  </div>
+                  {typeof renderItemRight === 'function' && (
+                    <span className="dad-subtle dad-code">{renderItemRight(item)}</span>
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {moreMenuOpen && hasOverflow && (
+        <div className="dad-popover dad-popover-right" role="menu">
+          {typeof renderMoreExtra === 'function' && renderMoreExtra({ closeMoreMenu })}
+
+          {hasFileOpener && openMinutesPath && (
+            <button
+              type="button"
+              className="dad-popover-item"
+              onClick={() => {
+                closeMoreMenu();
+                openWorkspaceFile?.(openMinutesPath);
+              }}
+            >
+              <span>{t('openMinutesBtn')}</span>
+            </button>
+          )}
+
+          {typeof onDelete === 'function' && activeId && (
+            <>
+              {(Boolean(renderMoreExtra) || (hasFileOpener && Boolean(openMinutesPath))) && (
+                <div className="dad-popover-sep" />
+              )}
+              {confirmDeleteId === activeId ? (
+                <div className="dad-space-between" style={{ padding: '4px 8px' }}>
+                  <button
+                    type="button"
+                    className="dad-btn dad-btn-xs dad-btn-danger"
+                    disabled={busy}
+                    onClick={() => {
+                      closeMoreMenu();
+                      void onDelete(activeId);
+                    }}
+                  >
+                    {t('confirmShortBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    className="dad-btn-ghost dad-btn-xs"
+                    onClick={() => setConfirmDeleteId('')}
+                  >
+                    {t('cancelBtn')}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="dad-popover-item"
+                  data-danger="true"
+                  onClick={() => setConfirmDeleteId(activeId)}
+                >
+                  <span>{t('deleteGroupBtn')}</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function AlarmClockIcon({ size = 16 }) {
@@ -223,6 +451,159 @@ function normalizeMiniAvatarText(rawAvatar, fallbackName) {
   return String(fallbackName || 'A').trim().slice(0, 1) || 'A';
 }
 
+const HAS_STRUCTURED_SYNTAX_RE = /(?:^|\n)\s*(?:#{1,4}\s+|```|[-*]\s+|\d+\.\s+)|\*\*[^*\n]+\*\*|`[^`\n]+`|\[(?:Hypothesis|Stance-Shift(?:\s*:[^\]]*)?)\]/i;
+const INLINE_TOKEN_RE = /(\[Hypothesis\]|\[Stance-Shift(?:\s*:\s*([^\]]+))?\]|`([^`\n]+)`|\*\*([^*\n]+)\*\*)/gi;
+
+function renderInlineMarkdown(text, keyPrefix = 'inl') {
+  const str = String(text ?? '');
+  if (!str) return '';
+  INLINE_TOKEN_RE.lastIndex = 0;
+  const nodes = [];
+  let lastIdx = 0;
+  let match;
+  let seq = 0;
+
+  while ((match = INLINE_TOKEN_RE.exec(str)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(str.slice(lastIdx, match.index));
+    }
+    const full = match[0];
+    if (/^\[Hypothesis\]$/i.test(full)) {
+      nodes.push(
+        <span key={`${keyPrefix}_${seq++}`} className="dad-inline-tag">
+          <span className="dad-sdot" data-tone="accent" />
+          <span>Hypothesis</span>
+        </span>,
+      );
+    } else if (/^\[Stance-Shift/i.test(full)) {
+      const detail = String(match[2] ?? '').trim();
+      nodes.push(
+        <span key={`${keyPrefix}_${seq++}`} className="dad-inline-tag">
+          <span className="dad-sdot" data-tone="warn" />
+          <span>{detail ? `Stance-Shift: ${detail}` : 'Stance-Shift'}</span>
+        </span>,
+      );
+    } else if (match[3] !== undefined) {
+      nodes.push(
+        <code key={`${keyPrefix}_${seq++}`} className="dad-md-inline-code">{match[3]}</code>,
+      );
+    } else if (match[4] !== undefined) {
+      nodes.push(
+        <strong key={`${keyPrefix}_${seq++}`}>{match[4]}</strong>,
+      );
+    } else {
+      nodes.push(full);
+    }
+    lastIdx = match.index + full.length;
+  }
+
+  if (lastIdx === 0) return str;
+  if (lastIdx < str.length) nodes.push(str.slice(lastIdx));
+  return nodes;
+}
+
+export function renderStructuredMessageText(rawText) {
+  const text = String(rawText ?? '');
+  if (!text || !HAS_STRUCTURED_SYNTAX_RE.test(text)) {
+    return text;
+  }
+
+  const lines = text.split(/\r?\n/);
+  const blocks = [];
+  let i = 0;
+  let bIdx = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s*```([\w.-]*)\s*$/);
+    if (fenceMatch) {
+      const lang = fenceMatch[1] || '';
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      blocks.push(
+        <pre key={`blk_${bIdx++}`} className="dad-md-codeblock">
+          {lang && <span className="dad-md-codelang">{lang}</span>}
+          <code>{codeLines.join('\n')}</code>
+        </pre>,
+      );
+      continue;
+    }
+
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    const headingMatch = line.match(/^\s*(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const content = headingMatch[2];
+      blocks.push(
+        <div key={`blk_${bIdx++}`} className="dad-md-h" data-level={String(level)}>
+          {renderInlineMarkdown(content, `h_${bIdx}`)}
+        </div>,
+      );
+      i += 1;
+      continue;
+    }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*]\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ul key={`blk_${bIdx++}`} className="dad-md-list">
+          {items.map((item, idx) => (
+            <li key={`ul_${idx}`}>{renderInlineMarkdown(item, `ul_${bIdx}_${idx}`)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ol key={`blk_${bIdx++}`} className="dad-md-list">
+          {items.map((item, idx) => (
+            <li key={`ol_${idx}`}>{renderInlineMarkdown(item, `ol_${bIdx}_${idx}`)}</li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
+    const paraLines = [];
+    while (
+      i < lines.length
+      && lines[i].trim()
+      && !/^\s*(?:```|#{1,4}\s+|[-*]\s+|\d+\.\s+)/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    const joined = paraLines.join('\n');
+    blocks.push(
+      <div key={`blk_${bIdx++}`} className="dad-md-p">
+        {renderInlineMarkdown(joined, `p_${bIdx}`)}
+      </div>,
+    );
+  }
+
+  return blocks.length > 0 ? blocks : text;
+}
+
 /**
  * Shared minimalist editorial message thread used by BOTH CollaborationView and AutomationConsoleView.
  */
@@ -274,9 +655,7 @@ export function MessageThreadFeed({
       if (m.roleId !== 'system') return true;
       const txt = String(m.text ?? '').trim();
       if (!txt) return false;
-      // Skip redundant pre-round divider ("── 第 N 次自动推进 · 10:20:42 ──")
       if (/^[─—-]{2,}\s*第\s*\d+\s*次/.test(txt)) return false;
-      // When an older patrol round is folded, hide its routine post-tick status line unless it's a yield/anomaly/link
       if (
         m.patrolRound
         && m.patrolRound < latestAutoRound
@@ -331,10 +710,10 @@ export function MessageThreadFeed({
           return (
             <div key={msg.id} className="dad-thread-self">
               <div className="dad-space-between dad-subtle">
-                <strong className="dad-label">{msg.roleName || '我'}</strong>
+                <strong className="dad-label">{msg.roleName || t('selfRoleLabel')}</strong>
                 {msg.createdAt && <span className="dad-code">{formatShortTime(msg.createdAt)}</span>}
               </div>
-              <div className="dad-msg-text">{msg.text}</div>
+              <div className="dad-msg-text">{renderStructuredMessageText(msg.text)}</div>
             </div>
           );
         }
@@ -389,7 +768,7 @@ export function MessageThreadFeed({
               {folded ? (
                 <div className="dad-msg-folded">{msg.text}</div>
               ) : (
-                <div className="dad-msg-text">{msg.text}</div>
+                <div className="dad-msg-text">{renderStructuredMessageText(msg.text)}</div>
               )}
 
               {!folded && ((msg.verifiedCitations?.length > 0) || (msg.unverifiedClaims?.length > 0)) && (
@@ -435,7 +814,7 @@ export function MessageThreadFeed({
               </div>
             </div>
             <div className="dad-thread-body">
-              <div className="dad-msg-text">{stream.text}</div>
+              <div className="dad-msg-text">{renderStructuredMessageText(stream.text)}</div>
             </div>
           </div>
         );
@@ -451,7 +830,7 @@ export function MessageThreadFeed({
 }
 
 /**
- * Shared minimalist bottom composer used by BOTH CollaborationView and AutomationConsoleView.
+ * Shared minimalist bottom composer (1-to-4 row auto-resizing textarea + consistent @mention insertion).
  */
 export function ThreadComposer({
   participants = [],
@@ -465,43 +844,94 @@ export function ThreadComposer({
 }) {
   const inputRef = useRef(null);
 
-  const appendMention = (roleId) => {
-    onChange((prev) => {
-      const prefix = prev && !prev.endsWith(' ') ? `${prev} ` : prev;
-      return `${prefix}@${roleId} `;
-    });
-    inputRef.current?.focus?.();
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || typeof window === 'undefined') return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(92, Math.max(30, el.scrollHeight || 30));
+    el.style.height = `${nextHeight}px`;
+  }, [value]);
+
+  const formatMentionToken = (participant) => {
+    const compactName = String(participant?.name || '').replace(/\s+/g, '');
+    return compactName || String(participant?.id || '').trim();
+  };
+
+  const insertMention = (participant) => {
+    const token = formatMentionToken(participant);
+    if (!token) return;
+    const mentionStr = `@${token}`;
+    const cur = String(value ?? '');
+    const el = inputRef.current;
+    const selStart = typeof el?.selectionStart === 'number' ? el.selectionStart : cur.length;
+    const selEnd = typeof el?.selectionEnd === 'number' ? el.selectionEnd : cur.length;
+
+    const before = cur.slice(0, selStart);
+    const after = cur.slice(selEnd);
+    const trimmedBefore = before.trimEnd();
+    if (trimmedBefore.endsWith(mentionStr)) {
+      el?.focus?.();
+      return;
+    }
+
+    const lead = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+    const trail = after.length > 0 && /^\s/.test(after) ? '' : ' ';
+    const inserted = `${lead}${mentionStr}${trail}`;
+    const nextValue = `${before}${inserted}${after}`;
+    const nextCursor = before.length + inserted.length;
+
+    onChange?.(nextValue);
+    if (el && typeof el.focus === 'function') {
+      el.focus();
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          try {
+            el.setSelectionRange(nextCursor, nextCursor);
+          } catch {
+            // Ignore selection errors in detached nodes.
+          }
+        });
+      }
+    }
   };
 
   return (
     <div className="dad-chat-composer">
       {showMentions && participants.length > 1 && (
         <div className="dad-mention-bar">
-          {participants.map(p => (
-            <button
-              key={p.id}
-              type="button"
-              className="dad-mention-btn"
-              onClick={() => appendMention(p.id)}
-              title={p.task || p.description || p.name}
-            >
-              @{p.name || p.id}
-            </button>
-          ))}
+          {participants.map((p) => {
+            const token = formatMentionToken(p);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className="dad-mention-btn"
+                onClick={() => insertMention(p)}
+                title={p.task || p.description || p.name}
+              >
+                @{token}
+              </button>
+            );
+          })}
         </div>
       )}
 
       <div className="dad-composer-row">
-        <input
+        <textarea
           ref={inputRef}
-          type="text"
-          className="dad-input"
-          style={{ flex: 1 }}
+          rows={1}
+          className="dad-input dad-composer-textarea"
           placeholder={placeholder}
           value={value}
-          onChange={e => onChange(e.target.value)}
+          onChange={e => onChange?.(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !disabled && value.trim()) {
+            if (
+              e.key === 'Enter'
+              && !e.shiftKey
+              && !e.nativeEvent?.isComposing
+              && !disabled
+              && String(value ?? '').trim()
+            ) {
               e.preventDefault();
               onSubmit();
             }
@@ -510,7 +940,7 @@ export function ThreadComposer({
         <button
           type="button"
           className="dad-btn dad-btn-primary"
-          disabled={disabled || !value.trim()}
+          disabled={disabled || !String(value ?? '').trim()}
           onClick={onSubmit}
         >
           {submitLabel}

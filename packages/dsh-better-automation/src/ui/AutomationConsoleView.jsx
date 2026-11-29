@@ -1,17 +1,16 @@
-import { useRef, useState } from 'react';
 import {
   AlarmClockMiniIcon,
+  CountdownBadge,
   MessageThreadFeed,
-  MoreHorizontalIcon,
+  ModelRouteSelect,
+  SessionSubbarHeader,
   ThreadComposer,
-  formatCountdown,
+  isDebatePhaseRunning,
   parsePositiveInt,
-  useDismissiblePopover,
 } from './shared.jsx';
 
 export function AutomationConsoleView({
   t,
-  nowMs,
   busy,
   activeAuto,
   autoItems,
@@ -54,14 +53,6 @@ export function AutomationConsoleView({
   onOpenCollab,
   hasFileOpener,
 }) {
-  const [taskMenuOpen, setTaskMenuOpen] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState('');
-
-  const subbarRef = useRef(null);
-  useDismissiblePopover(taskMenuOpen, setTaskMenuOpen, subbarRef);
-  useDismissiblePopover(moreMenuOpen, setMoreMenuOpen, subbarRef);
-
   const showSetup = !activeAuto || setupOpen;
   const mode = autoSetupMode === 'patrol' ? 'patrol' : 'bot';
   const patrolIntervalMin = parsePositiveInt(patrolIntervalInput, 60, 1);
@@ -134,20 +125,13 @@ export function AutomationConsoleView({
             />
 
             {autoGoalRow.showModel && (
-              <select
-                className="dad-select"
+              <ModelRouteSelect
                 value={autoGoalRow.route}
-                onChange={e => onUpdateAutoGoalRow({ route: e.target.value })}
-              >
-                <option value="">{t('followMainModel')}</option>
-                {allModelOptions.map(group => (
-                  <optgroup key={group.label} label={group.label}>
-                    {group.items.map(item => (
-                      <option key={item.value} value={item.value}>{item.label}</option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
+                onChange={val => onUpdateAutoGoalRow({ route: val })}
+                allModelOptions={allModelOptions}
+                followLabel={t('followMainModel')}
+                ariaLabel={mode === 'bot' ? t('botAgentName') : t('patrolAgentName')}
+              />
             )}
           </div>
 
@@ -280,156 +264,59 @@ export function AutomationConsoleView({
   }
 
   const isBot = activeAuto.patrol?.trigger === 'turn_end';
-  const isRunning = ['blind_round', 'free_debate', 'synthesizing'].includes(activeAuto.phase);
+  const isRunning = isDebatePhaseRunning(activeAuto.phase);
   const enabled = Boolean(activeAuto.patrol?.enabled);
   const runCount = activeAuto.patrol?.runCount ?? 0;
   const maxRuns = activeAuto.patrol?.maxRuns || (isBot ? 10 : 15);
   const pct = Math.min(100, Math.round((runCount / Math.max(1, maxRuns)) * 100));
   const goalTitle = activeAuto.participants?.[0]?.task || activeAuto.topic;
 
-  const statusSummary = isRunning
-    ? t(isBot ? 'phaseBotRunning' : 'phasePatrolRunning')
-    : activeAuto.patrol?.lastVerdict === 'DONE'
-      ? t('orchDoneTag')
-      : enabled
-        ? (isBot
-          ? t('botListeningBadge').replace('{count}', String(runCount)).replace('{max}', String(maxRuns))
-          : t('patrolActiveBadge')
-            .replace('{next}', formatCountdown(activeAuto.patrol?.nextRunAt, nowMs))
+  const renderStatusSummary = () => {
+    if (isRunning) return t(isBot ? 'phaseBotRunning' : 'phasePatrolRunning');
+    if (activeAuto.patrol?.lastVerdict === 'DONE') return t('orchDoneTag');
+    if (!enabled) return t(isBot ? 'phaseBotIdle' : 'phasePatrolIdle');
+    if (isBot) {
+      return t('botListeningBadge').replace('{count}', String(runCount)).replace('{max}', String(maxRuns));
+    }
+    return (
+      <CountdownBadge
+        targetAt={activeAuto.patrol?.nextRunAt}
+        format={nextStr => (
+          t('patrolActiveBadge')
+            .replace('{next}', nextStr)
             .replace('{count}', String(runCount))
-            .replace('{max}', String(maxRuns)))
-        : t(isBot ? 'phaseBotIdle' : 'phasePatrolIdle');
+            .replace('{max}', String(maxRuns))
+        )}
+      />
+    );
+  };
 
   return (
     <div className="dad-chat-shell">
-      <div ref={subbarRef} className="dad-subbar">
-        <button
-          type="button"
-          className="dad-btn-ghost"
-          style={{ paddingInlineStart: 2, minInlineSize: 0, flex: '1 1 auto', justifyContent: 'flex-start' }}
-          onClick={() => {
-            setMoreMenuOpen(false);
-            setTaskMenuOpen(v => !v);
-          }}
-        >
-          <span className="dad-sdot" data-tone={(isRunning || enabled) ? 'pass' : 'idle'} />
-          <span className="dad-label dad-truncate">
-            {isBot ? t('botAgentName') : t('patrolAgentName')} · {activeAuto.topic}
-          </span>
-          <span className="dad-subtle">▾</span>
-        </button>
-
-        <div className="dad-row-nowrap" style={{ flex: 'none' }}>
-          <button
-            type="button"
-            className="dad-btn-ghost dad-btn-xs"
-            onClick={() => {
-              setTaskMenuOpen(false);
-              setMoreMenuOpen(false);
-              setSetupOpen(true);
-            }}
-          >
-            {t('newBtn')}
-          </button>
-
-          <button
-            type="button"
-            className="dad-icon-btn"
-            title={t('moreActionsTitle')}
-            aria-label={t('moreActionsTitle')}
-            data-active={String(moreMenuOpen)}
-            onClick={() => {
-              setTaskMenuOpen(false);
-              setConfirmDeleteId('');
-              setMoreMenuOpen(v => !v);
-            }}
-          >
-            <MoreHorizontalIcon size={14} />
-          </button>
-        </div>
-
-        {taskMenuOpen && (
-          <div className="dad-popover dad-popover-left" role="menu">
-            {autoItems.map((item) => {
-              const live = Boolean(item.running || item.patrolEnabled);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="dad-popover-item"
-                  data-current={String(item.id === activeAuto.id)}
-                  onClick={() => {
-                    setTaskMenuOpen(false);
-                    onSelectAuto(item.id);
-                  }}
-                >
-                  <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-                    <span className="dad-sdot" data-tone={live ? 'pass' : 'idle'} />
-                    <span className="dad-truncate">{item.topic}</span>
-                  </div>
-                  <span className="dad-subtle dad-code">
-                    {item.isBot
-                      ? `${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
-                      : formatCountdown(item.nextRunAt, nowMs)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+      <SessionSubbarHeader
+        t={t}
+        busy={busy}
+        showDot
+        dotTone={(isRunning || enabled) ? 'pass' : 'idle'}
+        title={`${isBot ? t('botAgentName') : t('patrolAgentName')} · ${activeAuto.topic}`}
+        titleAttr={activeAuto.topic}
+        items={autoItems}
+        activeId={activeAuto.id}
+        emptyText={t('autoEmpty')}
+        onSelectItem={onSelectAuto}
+        renderItemDotTone={item => ((item.running || item.patrolEnabled) ? 'pass' : 'idle')}
+        renderItemRight={item => (
+          item.isBot
+            ? `${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
+            : <CountdownBadge targetAt={item.nextRunAt} />
         )}
+        onNew={() => setSetupOpen(true)}
+        hasFileOpener={hasFileOpener}
+        openMinutesPath={`.agents/debate/debates/${activeAuto.id}.md`}
+        openWorkspaceFile={openWorkspaceFile}
+        onDelete={onDeleteDebate}
+      />
 
-        {moreMenuOpen && (
-          <div className="dad-popover dad-popover-right" role="menu">
-            {hasFileOpener && (
-              <button
-                type="button"
-                className="dad-popover-item"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  openWorkspaceFile(`.agents/debate/debates/${activeAuto.id}.md`);
-                }}
-              >
-                <span>{t('openMinutesBtn')}</span>
-              </button>
-            )}
-
-            {confirmDeleteId === activeAuto.id ? (
-              <div className="dad-space-between" style={{ padding: '4px 8px' }}>
-                <button
-                  type="button"
-                  className="dad-btn dad-btn-xs dad-btn-danger"
-                  disabled={busy}
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    setConfirmDeleteId('');
-                    void onDeleteDebate(activeAuto.id);
-                  }}
-                >
-                  {t('confirmShortBtn')}
-                </button>
-                <button
-                  type="button"
-                  className="dad-btn-ghost dad-btn-xs"
-                  onClick={() => setConfirmDeleteId('')}
-                >
-                  {t('cancelBtn')}
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="dad-popover-item"
-                data-danger="true"
-                onClick={() => setConfirmDeleteId(activeAuto.id)}
-              >
-                <span>{t('deleteGroupBtn')}</span>
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Flat Status Header + 2px Thin Progress Line */}
       <div className="dad-flat-header">
         <div className="dad-space-between">
           <span className="dad-label dad-truncate" title={goalTitle}>{goalTitle}</span>
@@ -446,7 +333,7 @@ export function AutomationConsoleView({
 
         <div className="dad-space-between">
           <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-            <span className="dad-subtle dad-truncate">{statusSummary}</span>
+            <span className="dad-subtle dad-truncate">{renderStatusSummary()}</span>
             {isBot && (
               <select
                 className="dad-select dad-select-compact"
@@ -502,7 +389,6 @@ export function AutomationConsoleView({
         </div>
       </div>
 
-      {/* Reused Shared Editorial Message Thread */}
       <MessageThreadFeed
         t={t}
         introText={t(isBot ? 'sysBotCreated' : 'sysPatrolCreated').replace('{goal}', goalTitle)}
@@ -518,7 +404,6 @@ export function AutomationConsoleView({
         openWorkspaceFile={openWorkspaceFile}
       />
 
-      {/* Reused Shared Bottom Composer */}
       <ThreadComposer
         placeholder={isBot ? t('botInterjectPlaceholder') : t('patrolInterjectPlaceholder')}
         value={interjectInput}

@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-ssh",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -11,7 +11,7 @@
   },
   "icon": "./icon.svg",
   "exports": {
-    ".": "./index.js",
+    ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
@@ -19,22 +19,19 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "index.js",
-    "desktop-link.js",
-    "link-codec.js",
-    "host",
-    "remote/*.js",
-    "remote/*.py",
+    "lib/index.js",
     "lib/client.js",
+    "remote/*.py",
     "locale/*.json",
     "icon.svg",
     "cordis.patch.yml",
     "README.md",
-    "LICENSE",
-    "fixtures"
+    "LICENSE"
   ],
   "dependencies": {
-    "@deepseek-ai/schemastery": "~3.19.0",
+    "@deepseek-ai/schemastery": "~3.19.0"
+  },
+  "devDependencies": {
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",
     "mdast-util-to-markdown": "^2.2.3",

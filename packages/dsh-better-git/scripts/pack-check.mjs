@@ -55,6 +55,7 @@ const FORBIDDEN_PREFIXES = [
   '.dsh-probe',
   'node_modules/',
   'pnpm-lock.yaml',
+  'lib/client/',
 ]
 
 /**

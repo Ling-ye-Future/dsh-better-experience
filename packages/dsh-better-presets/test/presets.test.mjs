@@ -10,6 +10,7 @@ const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 test('dsh-better-presets cordis.patch.yml parses cleanly and defines collaboration-prompt preset', async () => {
   const pkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@local/dsh-better-presets');
+  assert.equal(pkg.version, '1.0.1');
 
   const raw = await readFile(path.join(pkgRoot, 'cordis.patch.yml'), 'utf8');
   const doc = YAML.parseDocument(raw);
@@ -19,4 +20,10 @@ test('dsh-better-presets cordis.patch.yml parses cleanly and defines collaborati
   assert.ok(row, 'Expected top-level insert sequence');
   assert.equal(row.get('name'), '@deepseek-ai/dsh-agent-preset');
   assert.equal(row.getIn(['config', 'id']), 'collaboration-prompt');
+
+  const plugins = row.getIn(['config', 'plugins'])?.items ?? [];
+  const personaPrefix = plugins[0]?.getIn?.(['config', 'prefix']);
+  assert.equal(typeof personaPrefix, 'string');
+  assert.match(personaPrefix, /未挂载 `dispatch_ledger`/);
+  assert.match(personaPrefix, /不得因未挂载账本工具而拒绝委派/);
 });

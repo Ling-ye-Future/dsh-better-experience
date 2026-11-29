@@ -36,7 +36,7 @@
  * one shape for every outcome instead of guessing at two.
  * @module @local/dsh-git-scm/host/service
  */
-import { realpath } from 'node:fs/promises'
+import { open as openFile, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -114,9 +114,9 @@ import {
   type GitSyncRequest,
 } from '../shared/index.js'
 import { assertCloneFolder, assertCloneUrl, assertRemoteUrl, assertSafeName } from './branch-names.js'
-import { discoverRepositories, type DiscoveredRepository } from './discover.js'
+import { discoverRepositories, type DiscoveredRepository, type DiscoveryResult } from './discover.js'
 import { GitScmError, errorMessage, toFailure } from './errors.js'
-import { GitExecutable, cancelledError, installOutputRing, pathspecArgs, runGit, runGitHead, type GitRunResult } from './git.js'
+import { GitExecutable, cancelledError, pathspecArgs, runGit, runGitHead, setGitOutputRing, type GitRunResult } from './git.js'
 import {
   assertCommitIdentity,
   assertIdentityId,
@@ -132,7 +132,12 @@ import { GitOutputRing } from './output.js'
 import { assertRepoId, assertRepoPath, assertRepoPaths, isWithinRoot } from './paths.js'
 import { hostServices, type HostServiceView } from './services.js'
 import { readRepositorySnapshot } from './status.js'
-import { generateCommitMessage } from './commit-message.js'
+import {
+  COMMIT_GENERATION_LIMITS,
+  commitGenerationKey,
+  generateCommitMessage,
+  type CommitGenerationChange,
+} from './commit-message.js'
 
 /**
  * Deployment policy for this plugin, read from the `git-scm` row's `config`.
@@ -202,6 +207,11 @@ export class MutationChains {
   /** Number of keys with an unsettled chain. Read by tests. */
   get pending(): number {
     return this.tails.size
+  }
+
+  /** Whether a chain is currently unsettled for a key. */
+  has(key: string): boolean {
+    return this.tails.has(key)
   }
 }
 
@@ -370,6 +380,7 @@ function envelopeResponse(value: unknown): Response {
  * directly by tests with a stand-in context.
  */
 export class GitScmHost {
+  private static readonly DISCOVERY_TTL_MS = 3_000
   private readonly services: HostServiceView
   private readonly executable: GitExecutable
   private readonly chains = new MutationChains()
@@ -377,6 +388,8 @@ export class GitScmHost {
   private readonly deadlineMs: number | undefined
   /** The diagnostics ring, shared by every git command this Host runs. */
   private readonly outputRing: GitOutputRing
+  /** Short-lived per-workspace discovery cache (invalidated on mutations/init/clone). */
+  private readonly discoveryCache = new Map<string, { readonly expiresAt: number; readonly result: DiscoveryResult }>()
 
   /**
    * @param ctx - the plugin's own Host context.
@@ -389,7 +402,30 @@ export class GitScmHost {
     this.maxDiffBytes = Math.max(1, Math.min(configured, GIT_SCM_MAX_DIFF_BYTES))
     this.deadlineMs = config.deadlineMs
     this.outputRing = new GitOutputRing()
-    installOutputRing(this.outputRing)
+    setGitOutputRing(this.outputRing)
+  }
+
+  private invalidateDiscovery(workspaceRoot?: string): void {
+    if (workspaceRoot === undefined) {
+      this.discoveryCache.clear()
+      return
+    }
+    this.discoveryCache.delete(workspaceRoot)
+  }
+
+  private async runDiscovery(workspaceRoot: string, signal?: AbortSignal, forceFresh = false): Promise<DiscoveryResult> {
+    if (!forceFresh) {
+      const cached = this.discoveryCache.get(workspaceRoot)
+      if (cached !== undefined && cached.expiresAt > Date.now()) {
+        return cached.result
+      }
+    }
+    const result = await discoverRepositories(this.executable, this.services, workspaceRoot, signal)
+    this.discoveryCache.set(workspaceRoot, {
+      expiresAt: Date.now() + GitScmHost.DISCOVERY_TTL_MS,
+      result,
+    })
+    return result
   }
 
   /** The configured diff ceiling, in bytes. Read by tests. */
@@ -477,8 +513,13 @@ export class GitScmHost {
     signal?: AbortSignal,
   ): Promise<{ workspaceRoot: string; repository: DiscoveredRepository }> {
     const workspaceRoot = await this.workspace(sessionId, signal)
-    const discovery = await discoverRepositories(this.executable, this.services, workspaceRoot, signal)
-    const repository = discovery.repositories.find((candidate) => candidate.repoId === repoId)
+    let discovery = await this.runDiscovery(workspaceRoot, signal, false)
+    let repository = discovery.repositories.find((candidate) => candidate.repoId === repoId)
+    if (repository !== undefined) return { workspaceRoot, repository }
+
+    // Re-check without cache on a miss in case a repository was just created externally.
+    discovery = await this.runDiscovery(workspaceRoot, signal, true)
+    repository = discovery.repositories.find((candidate) => candidate.repoId === repoId)
     if (repository !== undefined) return { workspaceRoot, repository }
 
     if (discovery.repositories.length === 0) {
@@ -514,7 +555,7 @@ export class GitScmHost {
   async discover(request: GitSessionRequest, signal?: AbortSignal): Promise<GitDiscoverValue> {
     const sessionId = requireString(request as unknown as Record<string, unknown>, 'sessionId')
     const workspaceRoot = await this.workspace(sessionId, signal)
-    const discovery = await discoverRepositories(this.executable, this.services, workspaceRoot, signal)
+    const discovery = await this.runDiscovery(workspaceRoot, signal, true)
 
     // Snapshots are read concurrently but with a small ceiling: each one is a
     // `git status`, and 32 simultaneous git processes is not a kindness to a
@@ -620,6 +661,138 @@ export class GitScmHost {
       `could not diff the untracked path ${JSON.stringify(path)} against an empty side`,
       diagnostic,
     )
+  }
+
+  /**
+   * Read diffs for commit-message generation in one aggregated pass per area
+   * instead of spawning up to 100 sequential `host.diff()` + `git ls-files` calls.
+   */
+  async diffBatch(
+    sessionId: string,
+    repoId: string,
+    changes: readonly CommitGenerationChange[],
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, GitDiffValue>> {
+    const out = new Map<string, GitDiffValue>()
+    if (changes.length === 0) return out
+    const { repository } = await this.repository(sessionId, repoId, signal)
+
+    const validChanges = changes.filter((entry) => {
+      const path = assertRepoPath(entry.path, 'path')
+      const absolute = join(repository.root, path)
+      if (!isWithinRoot(repository.root, absolute)) {
+        throw new GitScmError('git-scm/path-outside-repository', `path ${JSON.stringify(path)} escapes its repository root`)
+      }
+      return true
+    })
+
+    const stagedPaths = Array.from(
+      new Set(validChanges.filter((entry) => entry.area === 'staged').map((entry) => entry.path)),
+    )
+    const worktreeTrackedPaths = Array.from(
+      new Set(
+        validChanges
+          .filter((entry) => entry.area === 'worktree' && entry.status !== 'untracked')
+          .map((entry) => entry.path),
+      ),
+    )
+    const untrackedPaths = Array.from(
+      new Set(
+        validChanges
+          .filter((entry) => entry.area === 'worktree' && entry.status === 'untracked')
+          .map((entry) => entry.path),
+      ),
+    )
+
+    const headChars = Math.max(this.maxDiffBytes, COMMIT_GENERATION_LIMITS.inputBytes * 2)
+    const runBatchDiff = async (area: 'staged' | 'worktree', paths: readonly string[]): Promise<void> => {
+      if (paths.length === 0) return
+      const args =
+        area === 'staged'
+          ? ['-c', 'core.quotePath=false', 'diff', '--cached', '--no-renames', ...DIFF_FLAGS, ...pathspecArgs(paths)]
+          : ['-c', 'core.quotePath=false', 'diff', '--no-renames', ...DIFF_FLAGS, ...pathspecArgs(paths)]
+      const result = await runGitHead(this.executable, this.services, {
+        cwd: repository.root,
+        args,
+        headChars,
+        readOnly: true,
+        ...(signal === undefined ? {} : { signal }),
+        ...(this.deadlineMs === undefined ? {} : { deadlineMs: this.deadlineMs }),
+      })
+      const patches = splitAggregatedDiff(result.text, new Set(paths), result.truncated)
+      for (const path of paths) {
+        const patch = patches.get(path)
+        out.set(commitGenerationKey(area, path), {
+          path,
+          area,
+          text: patch?.text ?? '',
+          truncated: patch?.truncated ?? result.truncated,
+          binary: patch?.binary ?? false,
+        })
+      }
+    }
+
+    await runBatchDiff('staged', stagedPaths)
+    await runBatchDiff('worktree', worktreeTrackedPaths)
+
+    const maxReadBytes = COMMIT_GENERATION_LIMITS.diffBytes + 1
+    for (const path of untrackedPaths) {
+      signal?.throwIfAborted()
+      const absolute = join(repository.root, path)
+      try {
+        const handle = await openFile(absolute, 'r')
+        try {
+          const buffer = Buffer.allocUnsafe(maxReadBytes)
+          let offset = 0
+          while (offset < maxReadBytes) {
+            const { bytesRead } = await handle.read(buffer, offset, maxReadBytes - offset, offset)
+            if (bytesRead <= 0) break
+            offset += bytesRead
+          }
+          const slice = buffer.subarray(0, offset)
+          const probeEnd = Math.min(slice.length, 8192)
+          let binary = false
+          for (let i = 0; i < probeEnd; i += 1) {
+            if (slice[i] === 0) {
+              binary = true
+              break
+            }
+          }
+          if (binary) {
+            out.set(commitGenerationKey('worktree', path), {
+              path,
+              area: 'worktree',
+              text: `Binary files /dev/null and b/${path} differ\n`,
+              truncated: false,
+              binary: true,
+            })
+          } else {
+            const clipped = slice.length > COMMIT_GENERATION_LIMITS.diffBytes
+            const raw = (clipped ? slice.subarray(0, COMMIT_GENERATION_LIMITS.diffBytes) : slice).toString('utf8')
+            const lines = raw === '' ? [] : (raw.endsWith('\n') ? raw.slice(0, -1).split('\n') : raw.split('\n'))
+            const patch =
+              lines.length === 0
+                ? `--- /dev/null\n+++ b/${path}\n`
+                : `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}`).join('\n')}\n`
+            out.set(commitGenerationKey('worktree', path), {
+              path,
+              area: 'worktree',
+              text: patch,
+              truncated: clipped,
+              binary: false,
+            })
+          }
+        } finally {
+          await handle.close()
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error
+        // Fallback to standard single-file diff if file vanished or was a directory/submodule.
+        out.set(commitGenerationKey('worktree', path), await this.diff({ sessionId, repoId, path, area: 'worktree' }, signal))
+      }
+    }
+
+    return out
   }
 
   /**
@@ -1312,11 +1485,38 @@ export class GitScmHost {
           ? ['HEAD']
           : ['--branches', '--remotes', '--tags', ...(hasHeadCommit ? ['HEAD'] : [])]
 
-    // Read the bounded search window without potentially large commit bodies.
-    const result = await readLog([
-      'log', order, '-z', '--pretty=tformat:%H%x00%h%x00%P%x00%an%x00%ae%x00%at%x00%s',
-      `--max-count=${maxCount + 1}`, ...revArgs, '--',
-    ], true)
+    const ascending = normalizeText(body['direction']) === 'asc'
+    const unfilteredDesc = search === undefined && author === undefined && !ascending
+
+    if (unfilteredDesc && skip >= maxCount) {
+      const probe = await readLog([
+        'log', order, '-z', '--pretty=tformat:%H', `--skip=${maxCount}`, '--max-count=1', ...revArgs, '--',
+      ], true)
+      if (probe.exitCode !== 0) {
+        const snapshot = await readRepositorySnapshot(this.executable, this.services, repository, signal)
+        if (snapshot.unborn === true && branch === undefined) {
+          return { commits: [], truncated: false, nextSkip: null }
+        }
+        throw new GitScmError('git-scm/git-failed', 'git log failed', probe.stderr)
+      }
+      return { commits: [], nextSkip: null, truncated: probe.stdout.trim() !== '' }
+    }
+
+    const pageLimit = unfilteredDesc ? Math.min(limit, maxCount - skip) : limit
+    const logArgs = unfilteredDesc
+      ? [
+          'log', order, '-z', '--pretty=tformat:%H%x00%h%x00%P%x00%an%x00%ae%x00%at%x00%s',
+          ...(skip > 0 ? [`--skip=${skip}`] : []),
+          `--max-count=${pageLimit + 1}`,
+          ...revArgs, '--',
+        ]
+      : [
+          'log', order, '-z', '--pretty=tformat:%H%x00%h%x00%P%x00%an%x00%ae%x00%at%x00%s',
+          `--max-count=${maxCount + 1}`, ...revArgs, '--',
+        ]
+
+    // Read the bounded window (or exact single page when unfiltered) without large commit bodies.
+    const result = await readLog(logArgs, true)
     if (result.exitCode !== 0) {
       // A machine-readable status distinguishes unborn HEAD from a failed log.
       const snapshot = await readRepositorySnapshot(this.executable, this.services, repository, signal)
@@ -1327,13 +1527,27 @@ export class GitScmHost {
     }
 
     const index = parseLog(logFields(result, 7))
-    const matches = index.slice(0, maxCount).filter((commit) => {
-      if (search !== undefined && !matchesAny(commit, search)) return false
-      if (author !== undefined && !matchesAuthor(commit, author)) return false
-      return true
-    })
-    if (normalizeText(body['direction']) === 'asc') matches.reverse()
-    const page = matches.slice(skip, skip + limit)
+    let page: GitLogCommit[]
+    let nextSkip: number | null
+    let truncated: boolean
+    if (unfilteredDesc && index.length <= pageLimit + 1) {
+      const hasMore = index.length > pageLimit
+      page = index.slice(0, pageLimit)
+      const end = skip + page.length
+      nextSkip = hasMore && end < maxCount ? end : null
+      truncated = hasMore
+    } else {
+      const matches = index.slice(0, maxCount).filter((commit) => {
+        if (search !== undefined && !matchesAny(commit, search)) return false
+        if (author !== undefined && !matchesAuthor(commit, author)) return false
+        return true
+      })
+      if (ascending) matches.reverse()
+      page = matches.slice(skip, skip + limit)
+      const end = skip + page.length
+      nextSkip = end < matches.length ? end : null
+      truncated = nextSkip !== null || index.length > maxCount
+    }
     let headReachable: ReadonlySet<string> | null = null
     if (page.length > 0 && hasHeadCommit && !headOnly) {
       const revList = await readLog(['rev-list', order, `--max-count=${maxCount + 1}`, 'HEAD', '--'], true)
@@ -1363,9 +1577,7 @@ export class GitScmHost {
       })))
     }
     attachRefs(commits, knownRefs.refs)
-    const end = skip + page.length
-    const nextSkip = end < matches.length ? end : null
-    return { commits, nextSkip, truncated: nextSkip !== null || index.length > maxCount }
+    return { commits, nextSkip, truncated }
   }
 
   /**
@@ -2054,7 +2266,8 @@ export class GitScmHost {
       return undefined
     })
 
-    const discovery = await discoverRepositories(this.executable, this.services, workspaceRoot, signal)
+    this.invalidateDiscovery()
+    const discovery = await this.runDiscovery(workspaceRoot, signal, true)
     const repositories = await mapLimit(discovery.repositories, 4, (candidate) =>
       readRepositorySnapshot(this.executable, this.services, candidate, signal),
     )
@@ -2127,7 +2340,8 @@ export class GitScmHost {
       },
     )
     const { workspaceRoot } = initialized
-    const discovery = await discoverRepositories(this.executable, this.services, workspaceRoot, signal)
+    this.invalidateDiscovery()
+    const discovery = await this.runDiscovery(workspaceRoot, signal, true)
     const repositories = await mapLimit(discovery.repositories, 4, (candidate) =>
       readRepositorySnapshot(this.executable, this.services, candidate, signal),
     )
@@ -2601,17 +2815,82 @@ export class GitScmHost {
       if (signal?.aborted) throw cancelledError()
     }
     checkCancelled()
-    const key = await worktree(await locate())
-    return this.chains.run(`worktree\u0000${key}`, async () => {
+    const target = await locate()
+    const key = await worktree(target)
+    const chainKey = `worktree\u0000${key}`
+    const waited = this.chains.has(chainKey)
+    return this.chains.run(chainKey, async () => {
       checkCancelled()
-      const target = await locate()
-      if (await worktree(target) !== key) {
+      if (waited && await worktree(target) !== key) {
         throw new GitScmError('git-scm/repository-unavailable', 'the repository worktree changed while waiting')
       }
       checkCancelled()
-      return operation(target)
+      try {
+        return await operation(target)
+      } finally {
+        this.invalidateDiscovery()
+      }
     })
   }
+}
+
+/** Split an aggregated `git diff` body into per-file patches keyed by repo path. */
+function splitAggregatedDiff(
+  text: string,
+  knownPaths: ReadonlySet<string>,
+  streamTruncated: boolean,
+): ReadonlyMap<string, { readonly text: string; readonly binary: boolean; readonly truncated: boolean }> {
+  const out = new Map<string, { readonly text: string; readonly binary: boolean; readonly truncated: boolean }>()
+  if (text === '') return out
+  const starts: number[] = []
+  if (text.startsWith('diff --git ')) starts.push(0)
+  let searchFrom = 0
+  for (;;) {
+    const found = text.indexOf('\ndiff --git ', searchFrom)
+    if (found === -1) break
+    starts.push(found + 1)
+    searchFrom = found + 12
+  }
+  for (let i = 0; i < starts.length; i += 1) {
+    const start = starts[i]!
+    const end = i + 1 < starts.length ? starts[i + 1]! : text.length
+    const patch = text.slice(start, end)
+    const lineEnd = patch.indexOf('\n')
+    const headerLine = (lineEnd === -1 ? patch : patch.slice(0, lineEnd)).replace(/\r$/, '')
+    const rest = headerLine.slice('diff --git '.length)
+    let matchedPath: string | undefined
+    if (rest.startsWith('a/') && rest.length >= 7 && (rest.length - 5) % 2 === 0) {
+      const len = (rest.length - 5) / 2
+      const left = rest.slice(2, 2 + len)
+      const sep = rest.slice(2 + len, 5 + len)
+      const right = rest.slice(5 + len)
+      if (sep === ' b/' && left === right && knownPaths.has(right)) {
+        matchedPath = right
+      }
+    }
+    if (matchedPath === undefined) {
+      for (const candidate of knownPaths) {
+        if (
+          patch.includes(`\n+++ b/${candidate}\n`) ||
+          patch.includes(`\n--- a/${candidate}\n`) ||
+          rest.endsWith(` b/${candidate}`) ||
+          rest.endsWith(` "b/${candidate.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+        ) {
+          matchedPath = candidate
+          break
+        }
+      }
+    }
+    if (matchedPath !== undefined) {
+      const isLast = i === starts.length - 1
+      out.set(matchedPath, {
+        text: patch,
+        binary: BINARY_MARKER.test(patch),
+        truncated: isLast && streamTruncated,
+      })
+    }
+  }
+  return out
 }
 
 /** Flags every diff command carries, so the output is deterministic and inert. */
@@ -3138,6 +3417,7 @@ export function registerGitScmRoutes(ctx: Context, config: Config = {}): void {
           root: async (abort) => (await host.repository(sessionId, repoId, abort)).repository.root,
           snapshot: (abort) => host.refresh(sessionId, repoId, abort),
           diff: (path, area, abort) => host.diff({ sessionId, repoId, path, area }, abort),
+          diffBatch: (changes, abort) => host.diffBatch(sessionId, repoId, changes, abort),
         }, signal)
       },
     },

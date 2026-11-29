@@ -6,12 +6,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import React from 'react';
+import * as JsxRuntime from 'react/jsx-runtime';
 import ReactDOM from 'react-dom';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { classifyDocument, splitCarouselSlides } from '../src/doc-classifier.js';
 import { extractTocItems } from '../src/markdown-plugins.js';
 import { resolveDocImageSrc, resolveDocLink } from '../src/workspace-media.js';
-import { inspectCompanionDirs } from '../src/host.js';
+import { Config as HostConfig, apply as applyHost, inspectCompanionDirs } from '../src/host.js';
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -353,6 +354,19 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
         s.deps = deps;
       }
     },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      const s = nextSlot('ses');
+      const val = getSnapshot();
+      s.val = val;
+      mockReact.useEffect(() => subscribe(() => {
+        const next = getSnapshot();
+        if (!Object.is(next, s.val)) {
+          s.val = next;
+          rerenderNeeded = true;
+        }
+      }), [subscribe, getSnapshot]);
+      return val;
+    },
   };
   const statefulExports = captured.factory((modName) => {
     if (modName === 'react') return mockReact;
@@ -402,7 +416,7 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
         const tree = renderOn(rootFiber, () => Component(curProps));
         const kids = React.Children.toArray(tree.props.children);
         const codeEl = kids.find(el => el?.type === StatefulCodeViewer);
-        lastSection = kids.find(el => el?.type === 'section' || typeof el?.type === 'function' && el.type !== StatefulCodeViewer);
+        lastSection = kids.find(el => el?.type === 'section' || (typeof el?.type === 'function' && el.type !== StatefulCodeViewer && !el.props?.styleId));
         hasCode = Boolean(codeEl);
         if (codeEl) renderOn(codeFiber, () => StatefulCodeViewer(codeEl.props));
         else if (codeFiber.mounted) {
@@ -414,7 +428,12 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
       } while (rerenderNeeded);
     };
     flush();
-    return { flush, isPreviewHidden: () => Boolean(lastSection?.props?.hidden), isCodeMounted: () => hasCode };
+    return {
+      flush,
+      isPreviewHidden: () => !lastSection || Boolean(lastSection?.props?.hidden),
+      isPreviewMounted: () => Boolean(lastSection),
+      isCodeMounted: () => hasCode,
+    };
   };
 
   let toolbarState = null;
@@ -509,6 +528,8 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
   assert.match(augmented, /sidebar\/file\?.*docs%2Fassets%2Fdiagram\.png/);
   assert.match(augmented, /stroke="var\(--border\)" fill="none"/);
   assert.match(augmented, /par\.style\.maxWidth=vw\+'px'/);
+  assert.doesNotMatch(augmented, /MutationObserver/);
+  assert.doesNotMatch(augmented, /querySelectorAll\([^)]*div/);
 
   const htmlPreviewMarkup = renderToStaticMarkup(registeredHtmlViewer.component({
     ctx: mockScope,
@@ -519,7 +540,7 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
     content: sampleHtml,
     toolbar: 'host',
   }));
-  assert.match(htmlPreviewMarkup, /class="dbp-preview dbv-html-preview"/);
+  assert.match(htmlPreviewMarkup, /class="dbv-preview dbv-html-preview"/);
   assert.match(htmlPreviewMarkup, /sandbox="allow-scripts"/);
 
   const htmlSession = runMount({
@@ -531,15 +552,18 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
   }, statefulExports.BetterHtmlViewer);
   assert.equal(toolbarState.mode, 'preview');
   assert.equal(htmlSession.isPreviewHidden(), false);
+  assert.equal(htmlSession.isPreviewMounted(), true);
   toolbarControls.setMode('edit');
   htmlSession.flush();
   assert.equal(toolbarState.mode, 'edit');
   assert.equal(htmlSession.isPreviewHidden(), true);
+  assert.equal(htmlSession.isPreviewMounted(), false, 'HtmlPreviewSurface iframe must unmount in edit mode');
   assert.equal(htmlSession.isCodeMounted(), true);
   toolbarControls.setMode('preview');
   htmlSession.flush();
   assert.equal(toolbarState.mode, 'preview');
   assert.equal(htmlSession.isPreviewHidden(), false);
+  assert.equal(htmlSession.isPreviewMounted(), true);
 });
 
 test('whole-block hover resolver covers all block kinds, elevates table/carousel children, and stays inside 40px gutter', async () => {
@@ -660,9 +684,418 @@ test('lazy math and mermaid chunks load cleanly via __ModuleLoader__', async () 
       assert.equal(typeof mod.rehypeKatex, 'function');
       assert.equal(typeof mod.mathCss, 'string');
       assert.match(mod.mathCss, /data:font\/woff2;base64,/);
+      assert.match(mod.mathCss, /\.dbv-preview\{counter-reset:katexEqnNo mmlEqnNo\}/);
     } else {
       assert.equal(typeof mod.MermaidBlock, 'function');
       assert.equal(typeof mod.mermaidCss, 'string');
     }
   }
+});
+
+test('TOC heading IDs stay synchronized with rendered headings across 4-backtick carousel + inner fence + h5', async () => {
+  const md = [
+    '# Intro Overview',
+    '',
+    '````carousel',
+    '### Slide Inner Heading',
+    '```bash',
+    '# shell comment inside inner 3-backtick fence',
+    'echo ok',
+    '```',
+    '<!-- slide: Two -->',
+    '## Slide Two Heading',
+    '````',
+    '',
+    '##### Deep H5 Note',
+    '',
+    '## [MODIFY] Final Verification',
+  ].join('\n');
+
+  const toc = extractTocItems(md, 'dbv-sync-');
+  // h1 (# Intro Overview) = seq 1; h5 (##### Deep H5 Note) increments seq to 2 without entering h1..h4 TOC;
+  // h2 (## [MODIFY] Final Verification) = seq 3! Carousel fenced block is ignored as a code node in MDAST.
+  assert.deepEqual(toc, [
+    { id: 'dbv-sync-h-1', slug: 'intro-overview', depth: 1, text: 'Intro Overview' },
+    { id: 'dbv-sync-h-3', slug: 'modify-final-verification', depth: 2, text: 'Final Verification' },
+  ]);
+
+  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  let captured;
+  vm.runInNewContext(clientCode, {
+    window: { __ModuleLoader__: { load(spec) { captured = spec; } } },
+    console,
+    URL,
+    URLSearchParams,
+  });
+  const mod = captured.factory((modName) => {
+    if (modName === 'react') return React;
+    if (modName === 'react-dom') return ReactDOM;
+    if (modName === 'react/jsx-runtime') {
+      return {
+        jsx: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        jsxs: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        Fragment: React.Fragment,
+      };
+    }
+    throw new Error(`Unexpected module require: ${modName}`);
+  });
+
+  const html = renderToStaticMarkup(React.createElement(mod.BetterDocViewer, {
+    betterSidebar: {
+      version: '0.33.0',
+      fileIcon: () => null,
+      openFile: () => {},
+      getSnapshot: () => ({ prefs: { pluginSettings: { 'better-view:markdown': { defaultShowToc: true } } } }),
+    },
+    scope: { sessionId: 's1', cwd: 'D:/repo' },
+    path: 'D:/repo/docs/guide.md',
+    content: md,
+    toolbar: 'host',
+  }));
+
+  // Extract actual rendered h1 and h2 ids in the main document and ensure TOC buttons target those exact ids!
+  const h1Id = /<h1[^>]*\bid="([^"]+)"/.exec(html)?.[1];
+  const h5Id = /<h5[^>]*\bid="([^"]+)"/.exec(html)?.[1];
+  const h2Matches = [...html.matchAll(/<h2[^>]*\bid="([^"]+)"/g)].map(m => m[1]);
+  assert.ok(h1Id?.endsWith('-h-1'), `Expected h1 id ending with -h-1, got ${h1Id}`);
+  assert.ok(h5Id?.endsWith('-h-2'), `Expected h5 id ending with -h-2, got ${h5Id}`);
+  assert.equal(h2Matches.length, 1);
+  assert.ok(h2Matches[0].endsWith('-h-3'), `Expected h2 id ending with -h-3, got ${h2Matches[0]}`);
+  // Carousel accessibility checks: tabIndex=0 on .dbv-carousel and role="tab" + aria-selected on dots
+  assert.match(html, /class="dbv-carousel"[^>]*tabindex="0"/);
+  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*class="dbv-carousel-dot"/);
+});
+
+test('host doc-meta endpoint wires all 4 volatile Config flags and BetterDocViewer reacts to hostConfig + betterSidebar updates', async () => {
+  const defaults = HostConfig();
+  assert.equal(defaults.enableAgentDocCards.get(), true);
+  assert.equal(defaults.enableCarousel.get(), true);
+  assert.equal(defaults.enableAnnotations.get(), true);
+  assert.equal(defaults.defaultShowToc.get(), false);
+
+  let registeredRoute;
+  const liveFlags = {
+    enableAgentDocCards: false,
+    enableCarousel: false,
+    enableAnnotations: false,
+    defaultShowToc: true,
+  };
+  applyHost({
+    inject(deps, cb) {
+      assert.deepEqual(deps, ['webServer']);
+      cb({
+        webServer: {
+          register(route) {
+            registeredRoute = route;
+            return () => {};
+          },
+        },
+        effect: fn => fn(),
+      });
+    },
+  }, {
+    enableAgentDocCards: { get: () => liveFlags.enableAgentDocCards },
+    enableCarousel: { get: () => liveFlags.enableCarousel },
+    enableAnnotations: { get: () => liveFlags.enableAnnotations },
+    defaultShowToc: { get: () => liveFlags.defaultShowToc },
+  });
+  assert.equal(registeredRoute?.path, '/better-view/api/doc-meta');
+
+  const callRoute = async (method, bodyObj) => {
+    let status = 0;
+    let rawBody = '';
+    const req = {
+      method,
+      async *[Symbol.asyncIterator]() {
+        if (bodyObj !== undefined) yield Buffer.from(JSON.stringify(bodyObj), 'utf8');
+      },
+    };
+    const res = {
+      writeHead(code) { status = code; },
+      end(str) { rawBody = str; },
+    };
+    await registeredRoute.handler(req, res);
+    return { status, json: JSON.parse(rawBody) };
+  };
+
+  const getRes = await callRoute('GET');
+  assert.equal(getRes.status, 200);
+  assert.deepEqual(getRes.json.config, liveFlags);
+
+  const postMarkdownRes = await callRoute('POST', { sessionId: 's1', path: 'D:/repo/README.md', cwd: 'D:/repo', kind: 'markdown' });
+  assert.equal(postMarkdownRes.status, 200);
+  assert.deepEqual(postMarkdownRes.json.config, liveFlags);
+  assert.deepEqual(postMarkdownRes.json.companions, []);
+
+  // Verify client BetterDocViewer applies all 4 host configs fetched from /better-view/api/doc-meta
+  // AND updates reactively when betterSidebar store preferences change via useSyncExternalStore!
+  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  let captured;
+  const vmSandbox = {
+    get window() { return globalThis.window; },
+    get document() { return globalThis.document; },
+    get navigator() { return globalThis.navigator; },
+    fetch: (...args) => globalThis.fetch(...args),
+    setTimeout,
+    clearTimeout,
+    console,
+    URL,
+    URLSearchParams,
+  };
+  globalThis.window = { __ModuleLoader__: { load(spec) { captured = spec; } } };
+  vm.runInNewContext(clientCode, vmSandbox);
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react-dom/test-utils');
+
+  const mod = captured.factory((modName) => {
+    if (modName === 'react') return React;
+    if (modName === 'react-dom') return ReactDOM;
+    if (modName === 'react/jsx-runtime') return JsxRuntime;
+    throw new Error(`Unexpected module require: ${modName}`);
+  });
+
+  // Minimal DOM with document.head to verify both reactive config wiring AND singleton <head> style injection!
+  class MiniNode extends EventTarget {
+    constructor(nodeType, doc) {
+      super();
+      this.nodeType = nodeType;
+      this.ownerDocument = doc;
+      this.childNodes = [];
+      this.parentNode = null;
+    }
+    get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+    get firstChild() { return this.childNodes[0] ?? null; }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.childNodes.indexOf(this);
+      return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null;
+    }
+    appendChild(c) {
+      if (c.parentNode) c.parentNode.removeChild(c);
+      c.parentNode = this;
+      this.childNodes.push(c);
+      return c;
+    }
+    insertBefore(c, ref) {
+      if (!ref) return this.appendChild(c);
+      if (c.parentNode) c.parentNode.removeChild(c);
+      const i = this.childNodes.indexOf(ref);
+      c.parentNode = this;
+      this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, c);
+      return c;
+    }
+    removeChild(c) {
+      const i = this.childNodes.indexOf(c);
+      if (i >= 0) this.childNodes.splice(i, 1);
+      c.parentNode = null;
+      return c;
+    }
+    contains(n) {
+      for (let cur = n; cur; cur = cur.parentNode) if (cur === this) return true;
+      return false;
+    }
+  }
+  class MiniText extends MiniNode {
+    constructor(v, doc) { super(3, doc); this.nodeValue = String(v); }
+    get textContent() { return this.nodeValue; }
+  }
+  class MiniEl extends MiniNode {
+    constructor(tag, doc) {
+      super(1, doc);
+      this.tagName = tag.toUpperCase();
+      this.nodeName = this.tagName;
+      this.localName = tag.toLowerCase();
+      this.attrs = new Map();
+      this.style = {};
+      this.dataset = {};
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k.startsWith('data-')) {
+        this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+      }
+    }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    set className(v) { this.setAttribute('class', v); }
+    get className() { return this.getAttribute('class') ?? ''; }
+    set textContent(v) {
+      this.childNodes = v ? [new MiniText(v, this.ownerDocument)] : [];
+      if (this.childNodes[0]) this.childNodes[0].parentNode = this;
+    }
+    get textContent() { return this.childNodes.map(c => c.textContent ?? '').join(''); }
+    querySelectorAll(sel) {
+      const out = [];
+      const matchEl = (el) => {
+        const attrM = /^style\[data-plugin-css="([^"]+)"\]$/.exec(sel);
+        if (attrM) return el.localName === 'style' && el.getAttribute('data-plugin-css') === attrM[1];
+        if (sel === 'style') return el.localName === 'style';
+        if (sel.startsWith('.')) return el.className.split(/\s+/).includes(sel.slice(1));
+        return el.localName === sel.toLowerCase();
+      };
+      const walk = (n) => {
+        for (const c of n.childNodes) {
+          if (c.nodeType === 1) { if (matchEl(c)) out.push(c); walk(c); }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+    getBoundingClientRect() { return { left: 0, top: 0, right: 600, bottom: 500, width: 600, height: 500 }; }
+    focus() {}
+  }
+  class MiniDoc extends EventTarget {
+    constructor() {
+      super();
+      this.nodeType = 9;
+      this.defaultView = new EventTarget();
+      this.defaultView.document = this;
+      this.defaultView.Node = MiniNode;
+      this.defaultView.Element = MiniEl;
+      this.defaultView.HTMLElement = MiniEl;
+      this.defaultView.HTMLIFrameElement = class HTMLIFrameElement extends MiniEl {};
+      this.head = new MiniEl('head', this);
+      this.body = new MiniEl('body', this);
+      this.head.parentNode = this;
+      this.body.parentNode = this;
+      this.childNodes = [this.head, this.body];
+    }
+    createElement(tag) { return new MiniEl(tag, this); }
+    createElementNS(_ns, tag) { return new MiniEl(tag, this); }
+    createTextNode(t) { return new MiniText(t, this); }
+    getSelection() { return null; }
+  }
+
+  const doc = new MiniDoc();
+  const prevGlobals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    fetch: globalThis.fetch,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = doc.defaultView;
+  globalThis.document = doc;
+
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, json: async () => ({ ok: true, config: liveFlags, companions: [] }) };
+  };
+
+  let sidebarSettings = {};
+  const sidebarListeners = new Set();
+  const reactiveSidebar = {
+    version: '0.33.0',
+    fileIcon: () => null,
+    openFile: () => {},
+    hostRouteUrl: p => `http://127.0.0.1:4399/${p}`,
+    subscribe(fn) { sidebarListeners.add(fn); return () => sidebarListeners.delete(fn); },
+    getSnapshot: () => ({ prefs: { pluginSettings: { 'better-view:markdown': sidebarSettings } } }),
+  };
+
+  const ruleWithCarousel = [
+    '---',
+    'trigger: always_on',
+    '---',
+    '# Workspace Rule',
+    '',
+    '````carousel',
+    'Slide A',
+    '<!-- slide -->',
+    'Slide B',
+    '````',
+    '',
+    '## Enforcement',
+  ].join('\n');
+
+  try {
+    const tab1 = doc.body.appendChild(doc.createElement('div'));
+    const tab2 = doc.body.appendChild(doc.createElement('div'));
+    const root1 = createRoot(tab1);
+    const root2 = createRoot(tab2);
+
+    await act(async () => {
+      root1.render(React.createElement(mod.BetterDocViewer, {
+        betterSidebar: reactiveSidebar,
+        scope: { sessionId: 's1', cwd: 'D:/repo' },
+        path: 'D:/repo/AGENTS.md',
+        content: ruleWithCarousel,
+        toolbar: 'host',
+      }));
+      root2.render(React.createElement(mod.BetterDocViewer, {
+        betterSidebar: reactiveSidebar,
+        scope: { sessionId: 's1', cwd: 'D:/repo' },
+        path: 'D:/repo/README.md',
+        content: '# Doc Two\n\n## Section Two',
+        toolbar: 'host',
+      }));
+    });
+
+    // Both rule and markdown documents fetch host config from /better-view/api/doc-meta
+    assert.equal(fetchCalls.length, 2);
+    assert.deepEqual(fetchCalls.map(c => c.body.kind).sort(), ['markdown', 'rule']);
+
+    // Singleton <head> injection: only 1 style[data-plugin-css="dsh-better-view"] in <head>, 0 <style> inside tabs!
+    assert.equal(doc.head.querySelectorAll('style[data-plugin-css="dsh-better-view"]').length, 1);
+    assert.equal(tab1.querySelectorAll('style').length, 0);
+    assert.equal(tab2.querySelectorAll('style').length, 0);
+
+    // Verify all 4 hostConfig flags applied on tab1:
+    // enableAgentDocCards=false -> no .dbv-meta-card
+    // enableCarousel=false -> carousel falls back to .dbp-code-block (no .dbv-carousel)
+    // enableAnnotations=false -> .dbv-toc-only-bar instead of DocAnnotationsBar
+    // defaultShowToc=true -> .dbv-toc-popover is open
+    assert.equal(tab1.querySelector('.dbv-meta-card'), null);
+    assert.equal(tab1.querySelector('.dbv-carousel'), null);
+    assert.ok(tab1.querySelector('.dbp-code-block'));
+    assert.ok(tab1.querySelector('.dbv-toc-only-bar'));
+    assert.ok(tab1.querySelector('.dbv-toc-popover'));
+
+    // Now flip betterSidebar preferences live and notify subscribers -> useSyncExternalStore updates immediately!
+    await act(async () => {
+      sidebarSettings = { enableAgentDocCards: true, enableCarousel: true, enableAnnotations: true, defaultShowToc: false };
+      for (const fn of [...sidebarListeners]) fn();
+    });
+    assert.ok(tab1.querySelector('.dbv-meta-card'));
+    assert.ok(tab1.querySelector('.dbv-carousel'));
+    assert.equal(tab1.querySelector('.dbv-toc-only-bar'), null);
+    assert.equal(tab1.querySelector('.dbv-toc-popover'), null);
+
+    await act(async () => {
+      root1.unmount();
+      root2.unmount();
+    });
+  } finally {
+    for (const [k, v] of Object.entries(prevGlobals)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+});
+
+test('CSS scope isolation prevents plan.css and better-view.css from colliding across .dbp-preview and .dbv-preview', async () => {
+  const viewCss = await readFile(path.join(pkgRoot, 'src', 'better-view.css'), 'utf8');
+  const planCss = await readFile(path.join(pkgRoot, '..', 'dsh-better-plan', 'src', 'plan.css'), 'utf8');
+
+  // better-view.css must never define .dbp-preview, unscoped .dbp-document, or .dbp-annotation-*
+  assert.doesNotMatch(viewCss, /\.dbp-preview\b/);
+  assert.doesNotMatch(viewCss, /\.dbp-document\b/);
+  assert.doesNotMatch(viewCss, /\.dbp-annotations?\b/);
+  assert.doesNotMatch(viewCss, /\.dbp-annotation-/);
+  assert.match(viewCss, /\.dbv-preview\b/);
+  assert.match(viewCss, /\.dbv-preview\s+\.dbv-document\b/);
+  assert.match(viewCss, /:focus-visible/);
+
+  // Minimalist Restrained Palette checks: no rainbow workflow/skill/rule card borders, no action-badge per-action hues
+  assert.doesNotMatch(viewCss, /\.dbv-meta-card\[data-doc-kind=/);
+  assert.doesNotMatch(viewCss, /\.dbp-action-badge\[data-action=/);
+  assert.doesNotMatch(planCss, /\.dbp-action-badge\[data-action=/);
+
+  // plan.css scopes all .dbp-document and .dbp-annotation-* rules under .dbp-preview
+  assert.match(planCss, /\.dbp-preview\s+\.dbp-document\b/);
+  assert.doesNotMatch(planCss, /(?:^|\})\s*\.dbp-document\s*\{/);
+  assert.doesNotMatch(planCss, /(?:^|\})\s*\.dbp-annotation-at-selection\s*\{/);
 });

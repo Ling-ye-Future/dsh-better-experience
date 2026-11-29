@@ -82,6 +82,8 @@ export interface GitDiffRow {
   readonly oldLine: number | null
   readonly newLine: number | null
   readonly text: string
+  readonly modSide?: 'del' | 'add'
+  readonly partnerIndex?: number
 }
 
 /** One run of characters inside a modified line. */
@@ -179,15 +181,17 @@ export function pairMods(rows: readonly GitDiffLine[]): readonly GitDiffRow[] {
     while (index < out.length && out[index]?.kind === 'add') index += 1
     const pairs = Math.min(addStart - delStart, index - addStart)
     for (let offset = 0; offset < pairs; offset += 1) {
-      const removed = out[delStart + offset]
-      const added = out[addStart + offset]
+      const removedIndex = delStart + offset
+      const addedIndex = addStart + offset
+      const removed = out[removedIndex]
+      const added = out[addedIndex]
       // Both rows are known to exist: `pairs` is bounded by the two run lengths.
       // The guards keep the compiler's `noUncheckedIndexedAccess` honest without
       // an assertion, and a missing row simply ends the pairing loop early rather
       // than throwing on the render path.
       if (removed === undefined || added === undefined) break
-      out[delStart + offset] = { ...removed, kind: 'mod' }
-      out[addStart + offset] = { ...added, kind: 'mod' }
+      out[removedIndex] = { ...removed, kind: 'mod', modSide: 'del', partnerIndex: addedIndex }
+      out[addedIndex] = { ...added, kind: 'mod', modSide: 'add', partnerIndex: removedIndex }
     }
   }
 
@@ -591,7 +595,29 @@ const KEYWORDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
     'yaml',
     new Set(['false', 'no', 'null', 'true', 'yes']),
   ],
+  [
+    'html',
+    new Set([
+      'doctype', 'html', 'head', 'body', 'meta', 'link', 'title', 'script', 'style', 'svg', 'path',
+      'g', 'circle', 'rect', 'line', 'div', 'span', 'section', 'article', 'header', 'footer', 'main',
+      'nav', 'button', 'input', 'form', 'label', 'select', 'option', 'textarea', 'table', 'thead',
+      'tbody', 'tr', 'th', 'td', 'ul', 'ol', 'li', 'a', 'p', 'pre', 'code', 'img', 'canvas', 'iframe',
+      'template', 'dialog', 'details', 'summary',
+    ]),
+  ],
+  [
+    'md',
+    new Set<string>(),
+  ],
 ])
+
+/** Precomputed lowercase keyword sets for case-insensitive languages (SQL, YAML, HTML). */
+const KEYWORDS_LOWER: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  [...KEYWORDS.entries()].map(([lang, words]) => [
+    lang,
+    new Set([...words].map((word) => word.toLowerCase())),
+  ]),
+)
 
 /** The token classes lightweight coloring distinguishes. */
 export type GitTokenType = 'plain' | 'comment' | 'string' | 'number' | 'keyword'
@@ -701,6 +727,11 @@ export function langOfPath(path: string): string | undefined {
   return EXTENSION_LANGUAGE.get(name.slice(dot + 1).toLowerCase())
 }
 
+const COMMENT_HASH = { line: ['#'] as readonly string[], block: false } as const
+const COMMENT_SQL = { line: ['--'] as readonly string[], block: true } as const
+const COMMENT_MARKUP = { line: [] as readonly string[], block: false } as const
+const COMMENT_C = { line: ['//'] as readonly string[], block: true } as const
+
 /**
  * The comment markers and string quotes one family uses.
  * @param family - the language's family.
@@ -709,15 +740,13 @@ export function langOfPath(path: string): string | undefined {
 function commentsOf(family: LangFamily): { readonly line: readonly string[]; readonly block: boolean } {
   switch (family) {
     case 'hash':
-      return { line: ['#'], block: false }
+      return COMMENT_HASH
     case 'sql':
-      return { line: ['--'], block: true }
+      return COMMENT_SQL
     case 'markup':
-      // Markup has no line comment; `<!-- -->` is not handled, and its absence
-      // means an HTML file colours strings and numbers only.
-      return { line: [], block: false }
+      return COMMENT_MARKUP
     default:
-      return { line: ['//'], block: true }
+      return COMMENT_C
   }
 }
 
@@ -768,13 +797,29 @@ export function tokenizeLine(line: string, lang: string | undefined): readonly G
 
     const family = LANGUAGE_FAMILY.get(lang) ?? 'c'
     const comments = commentsOf(family)
-    const keywords = KEYWORDS.get(lang)
-    const caseInsensitive = lang === 'sql' || lang === 'yaml'
+    const caseInsensitive = lang === 'sql' || lang === 'yaml' || lang === 'html'
+    const keywords = caseInsensitive ? KEYWORDS_LOWER.get(lang) : KEYWORDS.get(lang)
     const tokens: GitCodeToken[] = []
+    let plainStart = -1
+
+    /** Flush any accumulated plain slice before pushing a non-plain token or finishing. */
+    const flushPlain = (end: number): void => {
+      if (plainStart < 0) return
+      const text = line.slice(plainStart, end)
+      plainStart = -1
+      if (text === '') return
+      const last = tokens[tokens.length - 1]
+      if (last !== undefined && last.type === 'plain') {
+        tokens[tokens.length - 1] = { text: last.text + text, type: 'plain' }
+      } else {
+        tokens.push({ text, type: 'plain' })
+      }
+    }
 
     /** Append one token, merging with the previous when the type is the same. */
-    const push = (text: string, type: GitTokenType): void => {
+    const push = (text: string, type: GitTokenType, at: number): void => {
       if (text === '') return
+      flushPlain(at)
       const last = tokens[tokens.length - 1]
       if (last !== undefined && last.type === type) {
         tokens[tokens.length - 1] = { text: last.text + text, type }
@@ -785,22 +830,33 @@ export function tokenizeLine(line: string, lang: string | undefined): readonly G
 
     let index = 0
     while (index < line.length) {
-      const rest = line.slice(index)
-
       // Comments first: inside a comment nothing else applies, which is the
       // whole reason comment colouring is worth having.
-      const marker = comments.line.find((candidate) => rest.startsWith(candidate))
-      if (marker !== undefined) {
-        push(rest, 'comment')
-        break
+      let matchedLineComment = false
+      for (const candidate of comments.line) {
+        if (line.startsWith(candidate, index)) {
+          push(line.slice(index), 'comment', index)
+          matchedLineComment = true
+          break
+        }
       }
-      if (comments.block && rest.startsWith('/*')) {
+      if (matchedLineComment) break
+
+      if (comments.block && line.startsWith('/*', index)) {
         const close = line.indexOf('*/', index + 2)
         // An unclosed opener runs to the end of the line. No state crosses into
         // the next line (module doc), so a subsequent line inside the same
         // comment is tokenized on its own and usually comes back plain.
         const end = close === -1 ? line.length : close + 2
-        push(line.slice(index, end), 'comment')
+        push(line.slice(index, end), 'comment', index)
+        index = end
+        continue
+      }
+
+      if (family === 'markup' && line.startsWith('<!--', index)) {
+        const close = line.indexOf('-->', index + 4)
+        const end = close === -1 ? line.length : close + 3
+        push(line.slice(index, end), 'comment', index)
         index = end
         continue
       }
@@ -811,8 +867,6 @@ export function tokenizeLine(line: string, lang: string | undefined): readonly G
         while (cursor < line.length) {
           const inner = line[cursor]
           if (inner === '\\') {
-            // Skip the escaped character so `\"` does not close the string. One
-            // past the end is fine: the loop condition ends it.
             cursor += 2
             continue
           }
@@ -822,46 +876,42 @@ export function tokenizeLine(line: string, lang: string | undefined): readonly G
           }
           cursor += 1
         }
-        // The unterminated case ends at the line's end, which is what makes a
-        // truncated body still colour rather than throw or loop.
-        push(line.slice(index, Math.min(cursor, line.length)), 'string')
-        index = Math.min(cursor, line.length)
+        const end = Math.min(cursor, line.length)
+        push(line.slice(index, end), 'string', index)
+        index = end
         continue
       }
 
-      // A number, including a leading-dot form (`.5`) and a hex/binary/exponent
-      // shape. The digits after the first are taken greedily; a trailing letter
-      // that is not part of the literal (`1px`) is taken with it, which is
-      // deliberate — CSS sizes read better as one unit than as a number followed
-      // by a stray identifier.
       if (isDigit(character) || (character === '.' && isDigit(line[index + 1] ?? ''))) {
         let cursor = index
         while (cursor < line.length && isNumberCharacter(line[cursor] ?? '')) cursor += 1
-        push(line.slice(index, cursor), 'number')
+        push(line.slice(index, cursor), 'number', index)
         index = cursor
         continue
       }
 
-      // An identifier: the keyword test applies to whole words only, so `classy`
-      // is not `class` followed by `y`.
       if (isIdentifierStart(character)) {
         let cursor = index
         while (cursor < line.length && isIdentifierPart(line[cursor] ?? '')) cursor += 1
         const word = line.slice(index, cursor)
-        const lookup = caseInsensitive ? word.toLowerCase() : word
         const matches =
           keywords !== undefined &&
-          (caseInsensitive
-            ? [...keywords].some((keyword) => keyword.toLowerCase() === lookup)
-            : keywords.has(word))
-        push(word, matches ? 'keyword' : 'plain')
+          keywords.size > 0 &&
+          keywords.has(caseInsensitive ? word.toLowerCase() : word)
+        if (matches) {
+          push(word, 'keyword', index)
+        } else if (plainStart < 0) {
+          plainStart = index
+        }
         index = cursor
         continue
       }
 
-      push(character, 'plain')
+      if (plainStart < 0) plainStart = index
       index += 1
     }
+
+    flushPlain(line.length)
 
     // Every character was consumed by exactly one token, so the tokens rebuild
     // the line. An empty result is impossible for a non-empty line; the guard

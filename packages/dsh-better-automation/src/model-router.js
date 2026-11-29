@@ -1,28 +1,19 @@
+import {
+  buildLlmUserMessage,
+  readService,
+} from '@local/dsh-better-shared/host';
 import { PLUGIN_SOURCE_KIND } from './roles-presets.js';
 
 const PROVIDER_LIMIT = 40;
 const MODEL_LIMIT = 120;
+
+export const readServiceSafe = readService;
 
 function firstNonEmptyString(...values) {
   for (const val of values) {
     if (typeof val === 'string' && val.trim() !== '') return val.trim();
   }
   return '';
-}
-
-export function readServiceSafe(ctx, name) {
-  try {
-    const direct = ctx?.[name];
-    if (direct !== undefined && direct !== null) return direct;
-  } catch {
-    // Uninjected Cordis property access throws; fall back to reflective ctx.get.
-  }
-  try {
-    if (typeof ctx?.get === 'function') return ctx.get(name, false);
-  } catch {
-    // Service absent in this profile.
-  }
-  return undefined;
 }
 
 function normalizeProviderEntry(entry) {
@@ -66,7 +57,7 @@ export function collectSessionModelRoutes(events = [], limit = 20) {
 }
 
 export function resolveMainSessionRoute(ctx, sessionId) {
-  const sessions = readServiceSafe(ctx, 'sessions');
+  const sessions = readService(ctx, 'sessions');
   if (sessionId && sessions?.get) {
     const session = sessions.get(sessionId);
     const events = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : [];
@@ -76,7 +67,7 @@ export function resolveMainSessionRoute(ctx, sessionId) {
     }
   }
 
-  const defaultModelSvc = readServiceSafe(ctx, 'agentDefaultModel');
+  const defaultModelSvc = readService(ctx, 'agentDefaultModel');
   const sel = typeof defaultModelSvc?.currentSelection === 'function'
     ? defaultModelSvc.currentSelection()
     : undefined;
@@ -111,7 +102,7 @@ export function resolveRoleModelRoute(ctx, sessionId, roleId, settings = {}) {
 }
 
 export async function listAvailableCatalog(ctx, sessionId = '') {
-  const llm = readServiceSafe(ctx, 'llm');
+  const llm = readService(ctx, 'llm');
   const providers = [];
 
   if (llm && typeof llm.listProviders === 'function') {
@@ -147,7 +138,7 @@ export async function listAvailableCatalog(ctx, sessionId = '') {
     }
   }
 
-  const sessions = readServiceSafe(ctx, 'sessions');
+  const sessions = readService(ctx, 'sessions');
   const events = sessionId && sessions?.get
     ? (sessions.get(sessionId)?.snapshotEvents?.() ?? [])
     : [];
@@ -162,7 +153,12 @@ export async function listAvailableCatalog(ctx, sessionId = '') {
   };
 }
 
+let routerMsgSeq = 0;
+
 async function buildPluginUserMessage(text, sourceKind = PLUGIN_SOURCE_KIND) {
+  if (sourceKind === 'user') {
+    return buildLlmUserMessage(String(text ?? ''));
+  }
   const content = [{ type: 'text', text: String(text ?? '') }];
   try {
     const llmMod = await import('@deepseek-ai/dsh-llm');
@@ -176,7 +172,7 @@ async function buildPluginUserMessage(text, sourceKind = PLUGIN_SOURCE_KIND) {
     // Standalone Node unit-test fallback.
   }
   return {
-    id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: `msg_${Date.now()}_${++routerMsgSeq}`,
     role: 'user',
     content,
     source: { kind: sourceKind },
@@ -214,7 +210,7 @@ export async function streamRoleLlm(ctx, {
   signal: externalSignal,
   onDelta,
 } = {}) {
-  const llm = readServiceSafe(ctx, 'llm');
+  const llm = readService(ctx, 'llm');
   if (!llm || typeof llm.stream !== 'function') {
     throw new Error('DSH LLM runtime service (ctx.llm.stream) is unavailable.');
   }
@@ -281,6 +277,8 @@ export async function streamRoleLlm(ctx, {
 }
 
 export async function buildSessionDeliveryMessage(text, { wake = true } = {}) {
-  const sourceKind = wake ? 'user' : PLUGIN_SOURCE_KIND;
-  return buildPluginUserMessage(text, sourceKind);
+  if (wake) {
+    return buildLlmUserMessage(String(text ?? ''));
+  }
+  return buildPluginUserMessage(text, PLUGIN_SOURCE_KIND);
 }

@@ -407,8 +407,8 @@ test('Scheduled Patrol runs streamlined single-agent check (2 LLM calls/tick), a
     assert.equal(engine.patrolTimers.has(hugePatrol.debateId), true);
   } finally {
     engine.disposeAll();
-    await rm(globalDir, { recursive: true, force: true });
-    await rm(cwd, { recursive: true, force: true });
+    await rm(globalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -597,7 +597,129 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
     assert.equal(engine.getLiveSessionSummary('sess-bot').patrolActive, false);
   } finally {
     engine.disposeAll();
-    await rm(globalDir, { recursive: true, force: true });
-    await rm(cwd, { recursive: true, force: true });
+    await rm(globalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('DebateEngine guards synchronous re-entrancy, re-hydrates overdue timer patrols, and preserves patrol enabled state on empty/transient LLM errors', async () => {
+  const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-reent-global-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'dad-reent-ws-'));
+
+  let mode = 'EMPTY';
+  let slowSpeechDelayMs = 0;
+
+  const mockCtx = {
+    sessions: {
+      get: () => ({
+        header: { id: 'sess-reent', cwd },
+        snapshotEvents: () => [],
+      }),
+    },
+    agentDefaultModel: {
+      currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+    },
+    llm: {
+      async *stream({ system }) {
+        if (system.includes('只读取证规划器')) {
+          yield { delta: '{"queries": []}' };
+          return;
+        }
+        if (slowSpeechDelayMs > 0) {
+          await new Promise(r => setTimeout(r, slowSpeechDelayMs));
+        }
+        if (mode === 'EMPTY') {
+          yield { delta: '   ' };
+          return;
+        }
+        if (mode === 'THROW') {
+          throw new Error('Upstream 503 overloaded');
+        }
+        yield {
+          delta: '核查正常推进。\n```json\n{"verdict":"PROGRESSING","notifyMain":false,"messageToMain":""}\n```',
+        };
+      },
+    },
+  };
+
+  let engine = new DebateEngine({ ctx: mockCtx, globalDir });
+  try {
+    // 1. Empty patrol LLM output treats tick as warning without burning `runCount` or marking `PROGRESSING`
+    const started = await engine.startDebate({
+      sessionId: 'sess-reent',
+      cwd,
+      topic: '核查瞬时抖动恢复',
+      patrol: { enabled: true, trigger: 'timer', intervalMinutes: 5, maxRuns: 1 },
+      runImmediately: true,
+    });
+    const rEmpty = await started.completion;
+    assert.equal(rEmpty.patrol.runCount, 0);
+    assert.equal(rEmpty.patrol.enabled, true);
+    assert.notEqual(rEmpty.patrol.lastVerdict, 'PROGRESSING');
+
+    // 2. Transient LLM failure on the final allowed run (`maxRuns: 1`) MUST NOT permanently disable `patrol.enabled`!
+    mode = 'THROW';
+    const tickErr = await engine.continueDebate({
+      cwd,
+      sessionId: 'sess-reent',
+      debateId: started.debateId,
+      extraTurns: 1,
+      isPatrolTick: true,
+    });
+    await assert.rejects(() => tickErr.completion, /Upstream 503/);
+    const rErr = await engine.getSessionDebateSnapshot(cwd, 'sess-reent', started.debateId);
+    assert.equal(rErr.phase, 'error');
+    assert.equal(rErr.patrol.runCount, 0);
+    assert.equal(rErr.patrol.enabled, true);
+
+    // 3. Synchronous TOCTOU `pendingLocks` coalesces duplicate patrol ticks (`skippedBusy: true`) and rejects concurrent user `continueDebate`
+    mode = 'OK';
+    slowSpeechDelayMs = 40;
+    const [tickA, tickB] = await Promise.all([
+      engine.continueDebate({ cwd, sessionId: 'sess-reent', debateId: started.debateId, extraTurns: 1, isPatrolTick: true }),
+      engine.continueDebate({ cwd, sessionId: 'sess-reent', debateId: started.debateId, extraTurns: 1, isPatrolTick: true }),
+    ]);
+    assert.equal([tickA, tickB].filter(r => r.skippedBusy).length, 1);
+    await tickA.completion;
+    await tickB.completion;
+
+    const grpForLock = await engine.startDebate({
+      sessionId: 'sess-reent',
+      cwd,
+      mode: 'tasks',
+      agentTasks: [{ task: '检查并发重入锁' }],
+      maxTurns: 1,
+    });
+    await grpForLock.completion;
+    const [contA, contB] = await Promise.allSettled([
+      engine.continueDebate({ cwd, sessionId: 'sess-reent', debateId: grpForLock.debateId, extraTurns: 1, isPatrolTick: false }),
+      engine.continueDebate({ cwd, sessionId: 'sess-reent', debateId: grpForLock.debateId, extraTurns: 1, isPatrolTick: false }),
+    ]);
+    assert.equal([contA, contB].filter(r => r.status === 'fulfilled').length, 1);
+    assert.equal([contA, contB].filter(r => r.status === 'rejected').length, 1);
+    for (const r of [contA, contB]) {
+      if (r.status === 'fulfilled') await r.value.completion;
+    }
+    slowSpeechDelayMs = 0;
+
+    // 4. Re-hydration after Host restart re-arms active timer patrols from disk
+    const persisted = await engine.startDebate({
+      sessionId: 'sess-reent',
+      cwd,
+      topic: '重启后恢复定时巡检',
+      patrol: { enabled: true, trigger: 'timer', intervalMinutes: 15, maxRuns: 5 },
+      runImmediately: false,
+    });
+    assert.equal(engine.patrolTimers.has(persisted.debateId), true);
+    engine.disposeAll();
+    assert.equal(engine.patrolTimers.size, 0);
+
+    engine = new DebateEngine({ ctx: mockCtx, globalDir });
+    await engine.rehydrateWorkspacePatrols(cwd, 'sess-reent');
+    assert.equal(engine.patrolTimers.has(persisted.debateId), true);
+  } finally {
+    engine.disposeAll();
+    await rm(globalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

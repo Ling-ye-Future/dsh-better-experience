@@ -1,4 +1,5 @@
 import z from '@deepseek-ai/schemastery';
+import { readVolatile } from '@local/dsh-better-shared/host';
 import { applyPlanGuidance } from './plan-guidance.js';
 
 export const Config = z.object({
@@ -7,11 +8,6 @@ export const Config = z.object({
   customGuidance: z.string().max(4000).default('').volatile()
     .description('Optional extra plan-structure instructions appended while Plan Mode is active.'),
 });
-
-function readVolatile(value, fallback) {
-  const resolved = typeof value?.get === 'function' ? value.get() : value;
-  return resolved === undefined ? fallback : resolved;
-}
 
 export function apply(ctx, rawConfig) {
   const guidanceRef = rawConfig?.planGuidance;

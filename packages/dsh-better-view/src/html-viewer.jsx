@@ -128,9 +128,10 @@ function buildBridgeScript(channelId, initialDark) {
     var d=ev&&ev.data;
     if(d&&d.type==='dbv-html-theme'&&d.channel===CHANNEL){setTheme(d.dark,true);}
   });
-  var minDesignW=0,lastSentW=0,lastSentH=0,raf=0;
+  var lastSentW=0,lastSentH=0,raf=0,throttleTimer=0;
   function measure(){
     raf=0;
+    throttleTimer=0;
     var docEl=document.documentElement,body=document.body;
     if(!docEl)return;
     var winW=window.innerWidth||docEl.clientWidth||0;
@@ -165,50 +166,33 @@ function buildBridgeScript(channelId, initialDark) {
         if(vw+pad>detected)detected=Math.ceil(vw+pad);
       }
     }
-    var minX=0,maxX=0,maxY=0;
-    if(docEl.scrollWidth>winW+2)maxX=Math.max(maxX,docEl.scrollWidth);
-    if(body&&body.scrollWidth>winW+2)maxX=Math.max(maxX,body.scrollWidth);
-    var nodes=body?body.querySelectorAll('svg,table,pre,canvas,header,footer,section,main,div'):[];
-    for(var j=0;j<nodes.length;j++){
-      var el=nodes[j],r=el.getBoundingClientRect();
-      if(r.width>0&&r.height>0){
-        if(r.left<-1&&r.left<minX)minX=r.left;
-        if(r.right>winW+1&&r.right>maxX)maxX=r.right;
-        if(r.bottom+(window.scrollY||0)>maxY)maxY=r.bottom+(window.scrollY||0);
-      }
-      var cs=null;
-      try{cs=window.getComputedStyle(el);}catch(_){}
-      if(cs){
-        if(el.scrollWidth>el.clientWidth+2&&cs.overflowX!=='auto'&&cs.overflowX!=='scroll'&&el.scrollWidth>maxX){
-          maxX=el.scrollWidth;
-        }
-        if(cs.display==='grid'&&cs.gridTemplateColumns){
-          var cols=cs.gridTemplateColumns.trim().split(/\\s+/).length;
-          if(cols>=4&&r.width>0&&r.width/cols<195&&cols*225>detected)detected=cols*225;
-        }
-      }
-    }
-    var spanW=Math.ceil(maxX-minX);
-    if(spanW>detected)detected=spanW;
-    if(detected>minDesignW)minDesignW=Math.min(2400,detected);
-    var natH=Math.ceil(maxY>0?maxY+12:(body?body.offsetHeight:0));
-    if((minDesignW>0&&minDesignW!==lastSentW)||(natH>0&&Math.abs(natH-lastSentH)>4)){
-      lastSentW=minDesignW;
+    var scrollW=Math.max(docEl.scrollWidth||0,body?body.scrollWidth||0:0);
+    if(scrollW>winW+2&&scrollW>detected)detected=scrollW;
+    var natW=detected>0?Math.min(2400,Math.ceil(detected)):Math.ceil(scrollW||winW||0);
+    var rawH=Math.max(docEl.scrollHeight||0,body?Math.max(body.scrollHeight||0,body.offsetHeight||0):0);
+    var natH=Math.ceil(rawH>0?rawH:0);
+    if((natW>0&&Math.abs(natW-lastSentW)>1)||(natH>0&&Math.abs(natH-lastSentH)>4)){
+      lastSentW=natW;
       lastSentH=natH;
-      try{window.parent.postMessage({type:'dbv-html-metrics',channel:CHANNEL,naturalWidth:minDesignW,naturalHeight:natH},'*');}catch(_){}
+      try{window.parent.postMessage({type:'dbv-html-metrics',channel:CHANNEL,naturalWidth:natW,naturalHeight:natH},'*');}catch(_){}
     }
   }
-  function schedule(){if(!raf)raf=requestAnimationFrame(measure);}
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',schedule);
-  else schedule();
-  window.addEventListener('load',schedule);
+  function schedule(){
+    if(raf||throttleTimer)return;
+    throttleTimer=setTimeout(function(){
+      throttleTimer=0;
+      raf=requestAnimationFrame(measure);
+    },50);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',measure);
+  else raf=requestAnimationFrame(measure);
+  window.addEventListener('load',measure);
+  window.addEventListener('resize',schedule);
   if(typeof ResizeObserver==='function'){
     var ro=new ResizeObserver(schedule);
     ro.observe(root);
-    document.addEventListener('DOMContentLoaded',function(){if(document.body)ro.observe(document.body);});
-  }
-  if(typeof MutationObserver==='function'){
-    new MutationObserver(schedule).observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['style','class','viewBox']});
+    if(document.body)ro.observe(document.body);
+    else document.addEventListener('DOMContentLoaded',function(){if(document.body)ro.observe(document.body);});
   }
 })();`.replace(/<\/script/gi, '\\x3C/script');
 }
@@ -245,16 +229,35 @@ export function buildAugmentedHtmlDocument(rawHtml, { dark = false, channelId = 
   return `<!doctype html><html><head><meta charset="utf-8">${injection}</head><body>${source}</body></html>`;
 }
 
+function trapHtmlModalTabFocus(event, modal) {
+  if (!modal) return;
+  const controls = [...modal.querySelectorAll('button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')];
+  if (controls.length === 0) return;
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  const outside = !modal.contains(active);
+  if (event.shiftKey && (active === first || outside)) {
+    event.preventDefault();
+    last.focus?.({ preventScroll: true });
+  } else if (!event.shiftKey && (active === last || outside)) {
+    event.preventDefault();
+    first.focus?.({ preventScroll: true });
+  }
+}
+
 function HtmlSandboxedStage({ htmlSource, dark, filePath, scope, betterSidebar, scaleMode, allowUpscale = false, className }) {
   const channelId = 'dbv-html-' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const stageRef = useRef(null);
   const iframeRef = useRef(null);
-  const initialDarkRef = useRef(dark);
+  const darkRef = useRef(dark);
+  darkRef.current = dark;
+
   const [metrics, setMetrics] = useState({ width: 0, height: 0 });
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
 
   const augmentedHtml = useMemo(() => buildAugmentedHtmlDocument(htmlSource, {
-    dark: initialDarkRef.current,
+    dark: darkRef.current,
     channelId,
     filePath,
     scope,
@@ -264,6 +267,13 @@ function HtmlSandboxedStage({ htmlSource, dark, filePath, scope, betterSidebar, 
   useEffect(() => {
     setMetrics({ width: 0, height: 0 });
   }, [augmentedHtml]);
+
+  const syncIframeTheme = useCallback(() => {
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: 'dbv-html-theme', channel: channelId, dark: darkRef.current },
+      '*',
+    );
+  }, [channelId]);
 
   useEffect(() => {
     const iframe = iframeRef.current;
@@ -288,10 +298,11 @@ function HtmlSandboxedStage({ htmlSource, dark, filePath, scope, betterSidebar, 
       if (data?.type === 'dbv-html-metrics' && data.channel === channelId) {
         const nextW = Number.isFinite(data.naturalWidth) ? Math.round(data.naturalWidth) : 0;
         const nextH = Number.isFinite(data.naturalHeight) ? Math.round(data.naturalHeight) : 0;
-        setMetrics(prev => ({
-          width: nextW > prev.width ? nextW : prev.width,
-          height: nextH > 0 ? nextH : prev.height,
-        }));
+        setMetrics((prev) => {
+          const width = nextW > 0 ? nextW : prev.width;
+          const height = nextH > 0 ? nextH : prev.height;
+          return prev.width === width && prev.height === height ? prev : { width, height };
+        });
       }
     };
     window.addEventListener('message', onMessage);
@@ -367,6 +378,7 @@ function HtmlSandboxedStage({ htmlSource, dark, filePath, scope, betterSidebar, 
           sandbox="allow-scripts"
           title={filePath || 'HTML Preview'}
           style={frameStyle}
+          onLoad={syncIframeTheme}
         />
       </div>
     </div>
@@ -377,6 +389,7 @@ export function HtmlPreviewSurface({ content, filePath, scope, betterSidebar, hi
   const dark = useHostDarkTheme();
   const [scaleMode, setScaleMode] = useState('fit');
   const [zoomOpen, setZoomOpen] = useState(false);
+  const modalRef = useRef(null);
   const closeBtnRef = useRef(null);
 
   useEffect(() => {
@@ -387,22 +400,30 @@ export function HtmlPreviewSurface({ content, filePath, scope, betterSidebar, hi
 
   useEffect(() => {
     if (!zoomOpen || typeof window === 'undefined') return undefined;
+    const prevFocused = typeof document !== 'undefined' && typeof document.activeElement?.focus === 'function'
+      ? document.activeElement
+      : null;
     closeBtnRef.current?.focus?.({ preventScroll: true });
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         closeZoom();
+      } else if (e.key === 'Tab') {
+        trapHtmlModalTabFocus(e, modalRef.current);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      prevFocused?.focus?.({ preventScroll: true });
+    };
   }, [zoomOpen, closeZoom]);
 
   return (
-    <section className="dbp-preview dbv-html-preview" aria-label={filePath || 'HTML Preview'} hidden={hidden}>
-      <div className="dbp-annotations dbv-annotations dbv-html-bar">
-        <div className="dbp-annotation-toolbar">
+    <section className="dbv-preview dbv-html-preview" aria-label={filePath || 'HTML Preview'} hidden={hidden}>
+      <div className="dbv-annotations dbv-html-bar">
+        <div className="dbv-annotation-toolbar">
           <span className="dbv-annotation-summary">
             <strong>{t('htmlViewerBadge')}</strong>
           </span>
@@ -432,18 +453,21 @@ export function HtmlPreviewSurface({ content, filePath, scope, betterSidebar, hi
         </div>
       </div>
 
-      <HtmlSandboxedStage
-        htmlSource={content}
-        dark={dark}
-        filePath={filePath}
-        scope={scope}
-        betterSidebar={betterSidebar}
-        scaleMode={scaleMode}
-        className="dbv-html-stage"
-      />
+      {!hidden && (
+        <HtmlSandboxedStage
+          htmlSource={content}
+          dark={dark}
+          filePath={filePath}
+          scope={scope}
+          betterSidebar={betterSidebar}
+          scaleMode={scaleMode}
+          className="dbv-html-stage"
+        />
+      )}
 
-      {zoomOpen && typeof document !== 'undefined' && document.body && createPortal(
+      {zoomOpen && !hidden && typeof document !== 'undefined' && document.body && createPortal(
         <div
+          ref={modalRef}
           className="dbv-html-modal"
           role="dialog"
           aria-modal="true"

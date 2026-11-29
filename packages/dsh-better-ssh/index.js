@@ -31,6 +31,19 @@ function readVolatile(ref) {
   return typeof ref?.get === 'function' ? ref.get() : ref;
 }
 
+function detectRichViewer(ctx) {
+  try {
+    const entries = ctx?.loader?.entries?.();
+    if (!entries) return false;
+    for (const entry of entries) {
+      const name = entry?.options?.name ?? entry?.name;
+      const disabled = entry?.options?.disabled ?? entry?.disabled;
+      if ((name === '@local/dsh-better-view' || name === 'dsh-better-view') && disabled !== true) return true;
+    }
+  } catch { /* ignore reflective loader errors */ }
+  return false;
+}
+
 export function apply(ctx, rawConfig) {
   const rootsRef = rawConfig?.roots;
   const workspaceHostsRef = rawConfig?.workspaceHosts;
@@ -148,7 +161,8 @@ export function apply(ctx, rawConfig) {
         return Array.isArray(list) && list.some(item => item === sessionId || item?.id === sessionId || item?.sessionId === sessionId);
       }));
     };
-    const { routes, close } = createRoutes({ config, getSsh, bridge, inbox, run: runRemote, hasSession, resolveScope });
+    const isRichViewerActive = () => detectRichViewer(ctx);
+    const { routes, close } = createRoutes({ config, getSsh, bridge, inbox, run: runRemote, hasSession, resolveScope, isRichViewerActive });
     const unregister = [];
     try {
       for (const route of routes) unregister.push(ctx.connection.fetch.register(route));

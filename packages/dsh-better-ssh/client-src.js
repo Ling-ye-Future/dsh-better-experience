@@ -359,6 +359,7 @@ window.__ModuleLoader__.load({
         api, drafts, trash, receipts, linkReceipt, claimReceipt, dispatchLink, pendingLink, consumeLink,
         loadConfig, invalidateSessions, openEditor, dropSessions,
         editorSnapshot, addEditor, selectEditor, closeEditor, sessionSnapshot,
+        touchDrafts() { notify(); },
         snapshot: () => state,
         subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
         parseLink(href) { return validPort(state.config?.desktopLinkPort) ? codec.parse(href, state.config.desktopLinkPort) : null; },
@@ -523,10 +524,106 @@ window.__ModuleLoader__.load({
       .brssh-access-foot p{margin:0}
       .brssh-popup{position:fixed;right:20px;bottom:20px;z-index:80;width:min(360px,calc(100vw - 40px));pointer-events:auto;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:12px;padding:14px;background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-alias-shadow-layer-2,0 8px 24px rgba(0,0,0,.18))}
       .brssh-popup > strong{display:block;margin-bottom:8px;font:var(--dsw-font-xxs-strong-12)}
+      .brssh-dot{flex:none;display:inline-block;width:6.5px;height:6.5px;border-radius:999px;background:var(--dsw-alias-label-tertiary,#8b949e)}
+      .brssh-dot[data-open=true]{background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.18),0 0 6px rgba(34,197,94,.42)}
+      .brssh-compact-head{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:28px;padding:2px 6px;margin-bottom:6px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:7px;background:var(--dsw-alias-bg-layer-1)}
+      .brssh-compact-target{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow:hidden}
+      .brssh-compact-host{flex:none;font:var(--dsw-font-xxs-strong-12);white-space:nowrap}
+      .brssh-compact-sep{flex:none;color:var(--dsw-alias-label-secondary)}
+      .brssh-compact-root{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 5px;font-size:11px;color:var(--dsw-alias-label-secondary)}
+      .brssh-compact-actions{display:inline-flex;align-items:center;gap:2px;flex:none}
+      .brssh .brssh-access-pill{min-height:22px;padding:1px 6px;font-size:11.5px;gap:3px}
+      .brssh-dirty-dot{display:inline-block;margin-right:4px;color:var(--dsw-alias-state-business-primary,#22c55e);font-weight:700;line-height:1}
     `;
+    const pluginCssId = 'dsh-better-ssh';
+    function ensurePluginStyles() {
+      if (typeof document === 'undefined' || !document?.head || typeof document.createElement !== 'function' || typeof document.head.appendChild !== 'function') {
+        return false;
+      }
+      try {
+        const existing = document.head.querySelector?.(`style[data-plugin-css="${pluginCssId}"]`);
+        if (existing) {
+          if (existing.textContent !== css) existing.textContent = css;
+          return true;
+        }
+        const el = document.createElement('style');
+        el.setAttribute?.('data-plugin-css', pluginCssId);
+        el.dataset && (el.dataset.pluginCss = pluginCssId);
+        el.textContent = css;
+        document.head.appendChild(el);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const previewableExt = new Set([
+      '.md', '.markdown', '.mdown', '.mkd', '.mkdn', '.html', '.htm', '.pdf',
+      '.png', '.jpg', '.jpeg', '.gif', '.webp', '.docx', '.pptx', '.xlsx',
+      '.txt', '.text', '.log', '.csv', '.tsv', '.json', '.jsonl', '.ndjson', '.yaml', '.yml', '.toml',
+      '.ini', '.cfg', '.conf', '.properties', '.xml', '.ics', '.vcf',
+      '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.vue', '.svelte',
+      '.css', '.scss', '.sass', '.less', '.styl',
+      '.py', '.pyi', '.rb', '.go', '.rs', '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hh', '.m', '.mm',
+      '.java', '.kt', '.kts', '.scala', '.groovy', '.gradle', '.swift', '.cs', '.fs', '.fsx', '.vb',
+      '.php', '.pl', '.pm', '.lua', '.r', '.jl', '.ex', '.exs', '.erl', '.hrl', '.hs', '.lhs',
+      '.clj', '.cljs', '.edn', '.dart', '.nim', '.zig', '.v', '.sv', '.vhd', '.vhdl', '.asm', '.s',
+      '.sql', '.proto', '.graphql', '.gql', '.tf', '.hcl', '.mk', '.make', '.cmake',
+      '.sh', '.bash', '.zsh', '.fish', '.ps1', '.psm1', '.bat', '.cmd',
+      '.tex', '.sty', '.cls', '.bib', '.diff', '.patch', '.rst', '.adoc', '.org',
+    ]);
+    function isPreviewablePath(path) {
+      if (typeof path !== 'string') return false;
+      const base = basename(path);
+      const dot = base.lastIndexOf('.');
+      return dot > 0 && previewableExt.has(base.slice(dot).toLowerCase());
+    }
+    const sessionChoicePrefix = 'dsh-better-ssh:choice:s:';
+    const workspaceChoicePrefix = 'dsh-better-ssh:choice:w:';
+    function parseStoredChoice(raw) {
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        const candidatePath = parsed?.path ?? parsed?.root;
+        if (parsed && validTarget({ alias: parsed.alias, root: parsed.root, path: candidatePath })) {
+          return { alias: parsed.alias, root: parsed.root, path: candidatePath };
+        }
+      } catch { /* ignore invalid persisted choice */ }
+      return null;
+    }
+    function readStoredChoice(sessionId, workspaceKey) {
+      if (sessionId && typeof sessionStorage !== 'undefined') {
+        try {
+          const hit = parseStoredChoice(sessionStorage?.getItem?.(sessionChoicePrefix + sessionId));
+          if (hit) return hit;
+        } catch { /* ignore restricted storage */ }
+      }
+      if (workspaceKey && typeof localStorage !== 'undefined') {
+        try {
+          const hit = parseStoredChoice(localStorage?.getItem?.(workspaceChoicePrefix + workspaceKey));
+          if (hit) return { alias: hit.alias, root: hit.root, path: hit.root };
+        } catch { /* ignore restricted storage */ }
+      }
+      return null;
+    }
+    function writeStoredChoice(sessionId, workspaceKey, target) {
+      if (!target || !validTarget({ alias: target.alias, root: target.root, path: target.root })) return;
+      const sessionData = JSON.stringify({ alias: target.alias, root: target.root, path: target.path ?? target.root });
+      const workspaceData = JSON.stringify({ alias: target.alias, root: target.root });
+      if (sessionId && typeof sessionStorage !== 'undefined') {
+        try { sessionStorage?.setItem?.(sessionChoicePrefix + sessionId, sessionData); } catch { /* ignore */ }
+      }
+      if (workspaceKey && typeof localStorage !== 'undefined') {
+        try { localStorage?.setItem?.(workspaceChoicePrefix + workspaceKey, workspaceData); } catch { /* ignore */ }
+      }
+    }
+    function resolveConfigForm(configForms) {
+      return configForms?.get?.('local-dsh-better-ssh')
+        ?? configForms?.get?.('exp-better-ssh')
+        ?? [...(configForms?.values?.() ?? [])].find(f => f?.name === '@local/dsh-better-ssh');
+    }
     const btn = (label, click, disabled = false, extra) => h('button', { type: 'button', onClick: click, disabled, ...extra }, label);
     const status = (t, key, alert = false) => key ? h('p', { role: alert ? 'alert' : 'status', className: alert ? 'brssh-error' : 'brssh-muted' }, t(key)) : null;
-    const style = () => h('style', null, css);
+    const style = () => ensurePluginStyles() ? null : h('style', { 'data-plugin-css': pluginCssId }, css);
     const rowIcon = (service, node, expanded = false) => (node.kind === 'dir'
       ? service.folderIcon?.(node.path, expanded, 14) : service.fileIcon?.(node.path, 14)) ?? icon(14);
     const download = (api, t, target, extra) => h('a', { href: api.url('download', withSession(target)), download: '', className: 'brssh-action', ...extra }, t('download'));
@@ -961,18 +1058,23 @@ window.__ModuleLoader__.load({
           const branch = opened ? lists[node.path] : undefined;
           return h(React.Fragment, { key: node.path },
             h('button', { type: 'button', role: 'treeitem', className: 'brssh-row', title: node.path,
-              style: { paddingInlineStart: `min(${node.depth * 22 + 6}px, 55%)` },
+              style: { paddingInlineStart: `min(${8 + node.depth * 14}px, 55%)` },
               'aria-level': node.depth + 1, 'aria-selected': entry.path === node.path,
               'aria-expanded': dir ? opened : undefined, tabIndex: entry.path === node.path ? 0 : -1,
               ref: el => { if (el) rows.current.set(node.path, el); else rows.current.delete(node.path); },
-              onClick: () => { setMenu(null); focus(node.path); if (dir) toggle(node); },
-              onDoubleClick: () => { if (!dir) open(node); },
+              onClick: event => {
+                setMenu(null);
+                focus(node.path);
+                if (dir) toggle(node);
+                else if ((event?.detail ?? 1) <= 1 && isPreviewablePath(node.path)) void open(node);
+              },
+              onDoubleClick: () => { if (!dir) void open(node); },
               onFocus: () => setSelected(node.path),
               'aria-haspopup': 'menu',
               onContextMenu: event => { event.preventDefault(); context(node, event); }, onKeyDown: event => keyDown(event, node, index) },
             h('span', { className: 'brssh-arrow', 'aria-hidden': true, 'data-open': opened || undefined }, dir ? chevronIcon(12) : null),
             rowIcon(service, node, opened), h('span', { className: 'brssh-label' }, node.name)),
-            branch ? h('div', { className: 'brssh-tree-note', role: 'none', style: { paddingInlineStart: `min(${(node.depth + 1) * 22}px, 55%)` } },
+            branch ? h('div', { className: 'brssh-tree-note', role: 'none', style: { paddingInlineStart: `min(${8 + (node.depth + 1) * 14}px, 55%)` } },
               status(t, branch.loading ? 'loading' : branch.error ?? (branch.truncated ? 'truncated' : !branch.entries?.length ? 'emptyDir' : null), Boolean(branch.error))) : null);
         })));
     }
@@ -1072,8 +1174,9 @@ window.__ModuleLoader__.load({
           }
           const page = await readPage(api, scopedTarget, 0, stat.version, signal);
           if (signal.aborted) return;
-          drafts.delete(key);
+          const hadDraft = drafts.delete(key);
           setDirty(false);
+          if (hadDraft) runtime.touchDrafts?.();
           setFailure(null);
           setDoc({ ...page, large: page.size > editLimit, line: 1 });
           setReload(false);
@@ -1106,9 +1209,11 @@ window.__ModuleLoader__.load({
         const raw = keepEndings(doc.text, next);
         if (byteLength(raw) > editLimit) { setNotice('error_too_large'); return; }
         const updated = { ...doc, text: raw };
+        const wasDirty = drafts.has(key);
         drafts.set(key, { doc: updated });
         setDoc(updated);
         setDirty(true);
+        if (!wasDirty) runtime.touchDrafts?.();
         setNotice(null);
         setMatch(null);
         nextFrom.current = 0;
@@ -1120,6 +1225,7 @@ window.__ModuleLoader__.load({
           if (signal.aborted) return;
           setDoc(updated);
           setDirty(false);
+          runtime.touchDrafts?.();
           setFailure(null);
           setNotice('saved');
         });
@@ -1155,7 +1261,7 @@ window.__ModuleLoader__.load({
         if (event.nativeEvent?.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return;
         if (event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); save(); }
         if (event.key.toLowerCase() === 'f') { event.preventDefault(); event.stopPropagation(); findInput.current?.focus(); }
-      } }, style(),
+      } },
       h('div', { className: 'brssh-editor-head' }, h('strong', null, target.alias), h('code', { title: target.path }, target.path)),
       h('div', { className: 'brssh-bar' },
         btn(t('save'), save, !dirty || !editable || busy || conflict, { className: 'brssh-primary' }),
@@ -1201,8 +1307,10 @@ window.__ModuleLoader__.load({
             const path = editorPath(target);
             const label = basename(target.path);
             const title = target.alias + ' · ' + target.path;
-            return h('span', { key: path, className: 'brssh-chip', 'data-active': target === current || undefined },
-              btn(label, () => runtime.selectEditor(id, path), false, { title, 'aria-pressed': target === current }),
+            const isDirty = Boolean(runtime.drafts?.has?.(draftKey(id, target)));
+            return h('span', { key: path, className: 'brssh-chip', 'data-active': target === current || undefined, 'data-dirty': isDirty || undefined },
+              btn(isDirty ? h(React.Fragment, null, h('span', { className: 'brssh-dirty-dot', 'aria-hidden': true }, '•'), label) : label,
+                () => runtime.selectEditor(id, path), false, { title, 'aria-pressed': target === current }),
               btn('×', () => runtime.closeEditor(id, path), false, { title: t('closeEditor'), 'aria-label': t('closeEditor') + ': ' + title }));
           })) : null,
           tabs.map(target => h('div', { className: 'brssh-child', key: draftKey(id, target), hidden: target !== current },
@@ -1309,7 +1417,7 @@ window.__ModuleLoader__.load({
           onClick: () => setOpened(prev => !prev),
         },
         h('span', { className: 'brssh-access-title', 'data-open': hasOpen },
-          lockIcon(hasOpen, 14),
+          hasOpen ? h('span', { className: 'brssh-dot', 'data-open': true, 'aria-hidden': true }) : lockIcon(false, 14),
           h('strong', null, t('hostAccessTitle')),
           access.valid && access.policyValid && access.allHosts.length > 0
             ? h('span', { className: 'brssh-badge', 'data-open': hasOpen }, `${access.effectiveHosts.length} / ${access.allHosts.length}`)
@@ -1772,12 +1880,13 @@ window.__ModuleLoader__.load({
         const { config, error, loading } = useSyncExternalStore(runtime.subscribe, () => runtime.sessionSnapshot ? runtime.sessionSnapshot(scope.sessionId) : runtime.snapshot());
         const pending = useSyncExternalStore(runtime.subscribe, () => runtime.pendingLink ? runtime.pendingLink(scope.sessionId) : null);
         const previewState = useSyncExternalStore(preview.subscribe, preview.snapshot);
-        const [choice, setChoice] = useState(null);
+        const [choice, setChoice] = useState(() => readStoredChoice(scope.sessionId));
         const [linkError, setLinkError] = useState(null);
         const [fallback, setFallback] = useState(null);
         const [ungranted, setUngranted] = useState(null);
         const [resolving, setResolving] = useState(false);
         const [handledHref, setHandledHref] = useState(null);
+        const [accessOpen, setAccessOpen] = useState(false);
         const resolution = useRef();
         const tabLink = runtime.parseLink(tab.path);
         const link = pending ?? tabLink;
@@ -1798,6 +1907,24 @@ window.__ModuleLoader__.load({
         useEffect(() => {
           if (visible !== false && !config && !error && !loading) runtime.loadConfig?.(scope.sessionId);
         }, [scope.sessionId, visible, config, error, loading]);
+        useEffect(() => {
+          if (stableLocation || !config?.available || !config.hosts.length) return;
+          const saved = readStoredChoice(scope.sessionId, config.access?.workspaceKey);
+          if (saved) {
+            const matched = config.hosts.find(entry => entry.alias === saved.alias && entry.roots.includes(saved.root));
+            if (matched) {
+              setChoice(prev => prev?.alias === saved.alias && prev?.root === saved.root ? prev : saved);
+              return;
+            }
+          }
+          if (!choice && config.hosts.length === 1 && config.hosts[0].roots.length === 1) {
+            const single = config.hosts[0];
+            setChoice({ alias: single.alias, root: single.roots[0], path: single.roots[0] });
+          }
+        }, [scope.sessionId, config, stableLocation]);
+        useEffect(() => {
+          if (stableLocation) writeStoredChoice(scope.sessionId, config?.access?.workspaceKey, stableLocation);
+        }, [scope.sessionId, config?.access?.workspaceKey, stableLocation]);
 
         function clearLink() {
           if (pending) runtime.consumeLink?.(scope.sessionId, pending.seq);
@@ -1876,10 +2003,30 @@ window.__ModuleLoader__.load({
           return () => { live = false; };
         }, [pending, approved, config, visible, receipt, resolving]);
 
+        const showManagement = !stableLocation || accessOpen;
         return h('section', { className: 'brssh', 'aria-label': t('title') }, style(),
-          h('div', { className: 'brssh-top' },
-            h('span', { className: 'brssh-top-title' }, icon(14), h('span', null, t('title'))),
-            h('button', { type: 'button', className: 'brssh-ghost-btn', onClick: selectSsh }, terminalIcon(13), h('span', null, t('sshTools')))),
+          stableLocation ? h('div', { className: 'brssh-compact-head' },
+            h('span', { className: 'brssh-compact-target', title: `${host.alias}:${root}` },
+              h('span', { className: 'brssh-dot', 'data-open': true, 'aria-hidden': true }),
+              h('strong', { className: 'brssh-compact-host' }, host.alias),
+              h('code', { className: 'brssh-compact-root' }, root)),
+            h('span', { className: 'brssh-compact-actions' },
+              h('button', {
+                type: 'button',
+                className: 'brssh-ghost-btn brssh-access-pill',
+                'aria-expanded': accessOpen,
+                onClick: () => setAccessOpen(prev => !prev),
+              }, h('span', null, `${t('accessManage')} ▾`)),
+              h('button', {
+                type: 'button',
+                className: 'brssh-icon-btn',
+                title: t('sshTools'),
+                'aria-label': t('sshTools'),
+                onClick: selectSsh,
+              }, terminalIcon(13))))
+          : h('div', { className: 'brssh-top' },
+              h('span', { className: 'brssh-top-title' }, icon(14), h('span', null, t('title'))),
+              h('button', { type: 'button', className: 'brssh-ghost-btn', onClick: selectSsh }, terminalIcon(13), h('span', null, t('sshTools')))),
           linkVisible ? h('section', { className: 'brssh-box', 'aria-label': t('review') },
             h('strong', null, t('review')), targetDetails(t, link),
             h('div', { className: 'brssh-bar' }, btn(t('dismiss'), clearLink), btn(t('open'), () => accept(), resolving || !config, { className: 'brssh-primary' }))) : null,
@@ -1907,7 +2054,7 @@ window.__ModuleLoader__.load({
           config && !config.available && !config.hosts.some(host => host.roots.length) ? status(t, 'noRoots') : null,
           error || (config && !config.available) ? btn(t('retry'), () => runtime.loadConfig?.(scope.sessionId)) : null,
           config?.available ? h(React.Fragment, null,
-            config.access ? h(HostAccessPanel, {
+            showManagement && config.access ? h(HostAccessPanel, {
               key: (config.access.workspaceKey ?? 'none') + ':' + scope.sessionId,
               form: rootsForm,
               access: config.access,
@@ -1917,7 +2064,7 @@ window.__ModuleLoader__.load({
                 runtime.loadConfig?.(scope.sessionId);
               },
             }) : null,
-            config.hosts.length ? h('div', { className: 'brssh-card' },
+            showManagement && config.hosts.length ? h('div', { className: 'brssh-card' },
               h('label', { className: 'brssh-field' },
                 h('span', { className: 'brssh-field-label' }, t('linkHost')),
                 h('select', { value: host?.alias ?? '', onChange: event => {
@@ -2094,21 +2241,30 @@ window.__ModuleLoader__.load({
     }
 
     function createInbox(runtime, service, t) {
+      const isDocHidden = () => typeof document !== 'undefined' && document?.hidden === true;
       return function LinkInbox() {
         const { config } = useSyncExternalStore(runtime.subscribe, runtime.snapshot);
         const sessionId = useSyncExternalStore(service.subscribeState, () => service.getSnapshot().sessionId);
         const [item, setItem] = useState(null);
         const [message, setMessage] = useState(null);
         const [busy, setBusy] = useState(false);
+        const [pageHidden, setPageHidden] = useState(isDocHidden);
         const settling = useRef();
         const port = config?.desktopLinkPort;
         const enabled = config?.bridgeAvailable === true && validPort(port);
         useEffect(() => () => { settling.current?.abort(); }, []);
         useEffect(() => {
-          if (item || !enabled) return;
+          if (typeof document === 'undefined' || typeof document?.addEventListener !== 'function') return;
+          const onVisibility = () => setPageHidden(document.hidden === true);
+          document.addEventListener('visibilitychange', onVisibility);
+          return () => document.removeEventListener('visibilitychange', onVisibility);
+        }, []);
+        useEffect(() => {
+          if (item || !enabled || pageHidden) return;
           const controller = new AbortController();
           let retry;
           async function next() {
+            if (isDocHidden()) return;
             try {
               const response = await fetch(runtime.api.url('inbox'), { ...request, signal: controller.signal });
               if (controller.signal.aborted) return;
@@ -2121,12 +2277,12 @@ window.__ModuleLoader__.load({
               if (response.status !== 204) fail('unavailable');
               retry = setTimeout(next, 350);
             } catch {
-              if (!controller.signal.aborted) retry = setTimeout(next, 5000);
+              if (!controller.signal.aborted && !isDocHidden()) retry = setTimeout(next, 5000);
             }
           }
           void next();
           return () => { controller.abort(); clearTimeout(retry); };
-        }, [item, enabled]);
+        }, [item, enabled, pageHidden]);
 
         async function settle(accept) {
           if (!item || settling.current || (accept && (!sessionId || !service.isTabEnabled(kind)))) return;
@@ -2205,11 +2361,12 @@ window.__ModuleLoader__.load({
     return {
       inject: ['betterSidebar', 'locale', 'slots', 'layout', 'configForms', 'sidebarRight'],
       apply(ctx) {
+        ensurePluginStyles();
         const t = ctx.locale.bind(ns);
         const service = ctx.betterSidebar;
         const runtime = createRuntime(service);
         const preview = createPreviewClient(service, ctx.sidebarRight);
-        const rootsForm = ctx.configForms?.get('local-dsh-better-ssh');
+        const rootsForm = ctx.configForms?.get('local-dsh-better-ssh') ?? ctx.configForms?.get('exp-better-ssh') ?? [...(ctx.configForms?.values?.() ?? [])].find(f => f?.name === '@local/dsh-better-ssh');
         let sessionById = {};
         const getSessionCwd = id => sessionById?.[id]?.cwd;
         ctx.effect(() => () => preview.dispose());

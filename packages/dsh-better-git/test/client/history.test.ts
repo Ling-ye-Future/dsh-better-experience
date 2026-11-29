@@ -70,7 +70,7 @@ function filters(overrides: Partial<GitHistoryFilters> = {}): GitHistoryFilters 
 
 test('isGraphOrder: only the two orders that place a commit before its parents', () => {
   assert.equal(isGraphOrder('date', 'desc'), true, 'newest first is the order a log is drawn from')
-  assert.equal(isGraphOrder('topological', 'asc'), true)
+  assert.equal(isGraphOrder('topological', 'asc'), false, 'oldest first puts parents above children')
   assert.equal(isGraphOrder('topological', 'desc'), true)
   assert.equal(isGraphOrder('date', 'asc'), false, 'oldest first puts parents above children')
   assert.equal(isGraphOrder('author', 'desc'), false, 'author order ignores time entirely')

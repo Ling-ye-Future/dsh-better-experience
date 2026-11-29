@@ -1,7 +1,12 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-const helper = readFileSync(new URL('./helper.py', import.meta.url)).toString('base64');
+const helperBytes = readFileSync(new URL('../remote/helper.py', import.meta.url));
+const helper = helperBytes.toString('base64');
+export const helperHash = createHash('sha256').update(helperBytes).digest('hex').slice(0, 16);
+export const helperCachePath = `/tmp/.dsh-better-ssh-helper-${helperHash}.py`;
 const boot = 'import base64,sys;exec(compile(base64.b64decode(sys.argv[1]),"<dsh-better-ssh>","exec"))';
+const hostSessions = new WeakMap();
 const frame = 'DSH_REMOTE_1\n';
 const outputLimit = 2 * 1024 * 1024;
 const fields = new Map(Object.entries({
@@ -44,11 +49,30 @@ export async function runRemote(ssh, alias, input, signal) {
   if (typeof ssh?.exec !== 'function') throw failure('unavailable');
   const mutates = allowed.includes('operationId');
   const uncertain = () => failure(mutates ? 'unknown_outcome' : 'unavailable');
+  const encoded = payload.toString('base64');
+  const bootstrapCommand = `python3 -I -B -c '${boot}' ${helper} ${encoded}`;
+  const canCache = ssh?.apiVersion === 1;
+  let sessionCache = null;
+  if (canCache) {
+    sessionCache = hostSessions.get(ssh);
+    if (!sessionCache) {
+      sessionCache = { ready: new Set(), disabled: new Set() };
+      hostSessions.set(ssh, sessionCache);
+    }
+  }
+  const useCached = Boolean(sessionCache && sessionCache.ready.has(alias) && !sessionCache.disabled.has(alias));
+  let usedBootstrap = !useCached;
   let response;
   try {
-    response = await ssh.exec(alias, `python3 -I -B -c '${boot}' ${helper} ${payload.toString('base64')}`, {
+    response = await ssh.exec(alias, useCached ? `python3 -I -B ${helperCachePath} ${encoded}` : bootstrapCommand, {
       signal, timeoutMs: 60_000,
     });
+    if (useCached && !signal?.aborted && !response?.cancelled && !response?.timedOut && !response?.signal &&
+        response?.exitCode !== 0 && response?.exitCode !== 126 && response?.exitCode !== 127 && !response?.stdout) {
+      sessionCache.ready.delete(alias);
+      usedBootstrap = true;
+      response = await ssh.exec(alias, bootstrapCommand, { signal, timeoutMs: 60_000 });
+    }
   } catch {
     if (signal?.aborted) throw failure('cancelled');
     throw uncertain();
@@ -69,6 +93,10 @@ export async function runRemote(ssh, alias, input, signal) {
   if (body.includes('\n')) throw uncertain();
   let reply;
   try { reply = JSON.parse(body); } catch { throw uncertain(); }
+  if (sessionCache && usedBootstrap) {
+    if (reply?.cached === false) sessionCache.disabled.add(alias);
+    else sessionCache.ready.add(alias);
+  }
   if (reply?.ok === true && reply.result && typeof reply.result === 'object' && !Array.isArray(reply.result)) {
     return reply.result;
   }

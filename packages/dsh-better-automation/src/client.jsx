@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  buildRemoteCommandExecutor,
+  ensureStyles,
+  getComposerHubActive,
+  resolveHostApiUrl,
+  subscribeComposerHubActive,
+} from '@local/dsh-better-shared/client';
+import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
 import {
@@ -21,6 +29,7 @@ import {
   createInitialTaskRows,
   decodeRouteValue,
   encodeRouteValue,
+  isDebatePhaseRunning,
   parsePositiveInt,
   summarizeClientRecord,
 } from './ui/shared.jsx';
@@ -32,31 +41,25 @@ export const WORKBENCH_TAB_ID = 'agents-debate:workbench';
 
 export const inject = ['slots', 'locale'];
 
-function ensureStyles() {
-  if (typeof document === 'undefined' || !document.head) return;
-  const selector = `style[data-plugin-css=${JSON.stringify(PLUGIN_ID)}]`;
-  if (document.head.querySelector(selector)) return;
-  const tag = document.createElement('style');
-  tag.dataset.plugin = PLUGIN_ID;
-  tag.dataset.pluginCss = PLUGIN_ID;
-  tag.textContent = css;
-  document.head.appendChild(tag);
+const COMBINED_CSS = `${minimalistCss}\n${css}`;
+
+function injectStyles() {
+  ensureStyles(PLUGIN_ID, COMBINED_CSS);
+}
+
+function isDocumentHidden() {
+  return (
+    typeof document !== 'undefined'
+    && (document.hidden === true || (document.visibilityState && document.visibilityState !== 'visible'))
+  );
 }
 
 function resolveApiUrl(subPath, betterSidebar) {
-  const clean = String(subPath ?? '').replace(/^\/+/, '');
-  if (typeof betterSidebar?.hostRouteUrl === 'function') {
-    try {
-      const resolved = betterSidebar.hostRouteUrl(clean);
-      if (resolved) return resolved;
-    } catch {
-      // Fallback to origin-anchored route below.
-    }
+  try {
+    return resolveHostApiUrl(betterSidebar ? { betterSidebar } : undefined, subPath);
+  } catch {
+    return resolveHostApiUrl(undefined, subPath);
   }
-  if (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null') {
-    return `${window.location.origin}/${clean}`;
-  }
-  return `/${clean}`;
 }
 
 async function callDebateRpc(payload, betterSidebar) {
@@ -73,21 +76,22 @@ async function callDebateRpc(payload, betterSidebar) {
   return data;
 }
 
-const COMPOSER_HUB_FLAG = '__DSH_EXPERIENCE_COMPOSER_HUB__';
-const COMPOSER_HUB_EVENT = 'dsh-experience-composer-hub';
-
 function useComposerHubActive() {
-  const [hubActive, setHubActive] = useState(
-    () => typeof window !== 'undefined' && Boolean(window[COMPOSER_HUB_FLAG]),
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
-    const sync = () => setHubActive(Boolean(window[COMPOSER_HUB_FLAG]));
-    sync();
-    window.addEventListener(COMPOSER_HUB_EVENT, sync);
-    return () => window.removeEventListener(COMPOSER_HUB_EVENT, sync);
-  }, []);
-  return hubActive;
+  return useSyncExternalStore(subscribeComposerHubActive, getComposerHubActive, getComposerHubActive);
+}
+
+function parseCsvList(raw) {
+  return String(raw ?? '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+function parseLineList(raw) {
+  return String(raw ?? '')
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .filter(Boolean);
 }
 
 export function SuperviseCapsuleControl(props) {
@@ -103,7 +107,7 @@ export function SuperviseCapsuleControl(props) {
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
   const hubActive = useComposerHubActive();
 
-  useEffect(ensureStyles, []);
+  useEffect(injectStyles, []);
 
   const projected = typeof useProjection === 'function' ? useProjection('agentsDebate') : undefined;
   const [liveState, setLiveState] = useState({ active: false, lastVerdict: 'IDLE' });
@@ -114,7 +118,7 @@ export function SuperviseCapsuleControl(props) {
   const [busy, setBusy] = useState(false);
 
   const refreshCapsule = useCallback(async () => {
-    if (!sessionId || typeof fetch !== 'function') return;
+    if (!sessionId || typeof fetch !== 'function' || isDocumentHidden()) return;
     try {
       const data = await callDebateRpc({ action: 'capsule-state', sessionId });
       if (data.config) {
@@ -137,14 +141,29 @@ export function SuperviseCapsuleControl(props) {
 
   useEffect(() => {
     if (!sessionId || hubActive) return undefined;
-    void refreshCapsule();
+    if (!isDocumentHidden()) {
+      void refreshCapsule();
+    }
     if (typeof window === 'undefined' || typeof window.setInterval !== 'function') return undefined;
     const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      if (!isDocumentHidden()) {
         void refreshCapsule();
       }
     }, 4000);
-    return () => window.clearInterval(timer);
+    const onVisibility = () => {
+      if (!isDocumentHidden()) {
+        void refreshCapsule();
+      }
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
   }, [sessionId, hubActive, refreshCapsule]);
 
   if (hubActive || !sessionId || !showCapsuleInConfig) return null;
@@ -167,11 +186,16 @@ export function SuperviseCapsuleControl(props) {
     const desired = !isOn;
     setBusy(true);
     try {
+      if (typeof executeCommand === 'function') {
+        const err = await executeCommand(desired ? '/supervise on' : '/supervise off').catch(e => String(e));
+        if (!err) {
+          setLiveState(prev => ({ ...prev, active: desired }));
+          void refreshCapsule();
+          return;
+        }
+      }
       const data = await callDebateRpc({ action: 'supervise-toggle', sessionId, active: desired });
       if (data.status) setLiveState(data.status);
-      if (typeof executeCommand === 'function') {
-        await executeCommand(desired ? '/supervise on' : '/supervise off').catch(() => {});
-      }
     } catch {
       // Keep current view on failure.
     } finally {
@@ -241,7 +265,7 @@ export function DebateWorkbenchPanel({
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
 
-  useEffect(ensureStyles, []);
+  useEffect(injectStyles, []);
 
   const initialTab = resolveInitialSubTab(defaultSubTab, defaultCollabView, defaultSetupMode);
   const [subTab, setSubTab] = useState(initialTab);
@@ -249,7 +273,6 @@ export function DebateWorkbenchPanel({
 
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [customNodePos, setCustomNodePos] = useState(() => initialCustomNodePos || {});
 
   // Overview state
@@ -571,8 +594,9 @@ export function DebateWorkbenchPanel({
   const activeGroup = activeCollabId ? recordsById[activeCollabId] || null : null;
   const activeAuto = activeAutoId ? recordsById[activeAutoId] || null : null;
 
+  // Exclude `'paused'` so paused debates do NOT poll `debate-snapshot` every 2.5s!
   const focusedRunningId = useMemo(() => {
-    const checkRunning = rec => Boolean(rec && ['blind_round', 'free_debate', 'synthesizing', 'paused'].includes(rec.phase));
+    const checkRunning = rec => Boolean(rec && isDebatePhaseRunning(rec.phase));
     if (subTab === 'debate' && checkRunning(activeGroup)) return activeGroup.id;
     if (subTab === 'automation' && checkRunning(activeAuto)) return activeAuto.id;
     if (checkRunning(activeGroup)) return activeGroup.id;
@@ -580,12 +604,13 @@ export function DebateWorkbenchPanel({
     return '';
   }, [subTab, activeGroup, activeAuto]);
 
-  // Fallback snapshot poll while running
+  // Fallback snapshot poll ONLY while actively running (and tab visible)
   useEffect(() => {
     if (!sessionId || !focusedRunningId || typeof window === 'undefined' || typeof fetch !== 'function') {
       return undefined;
     }
     const timer = window.setInterval(async () => {
+      if (isDocumentHidden()) return;
       if (Date.now() - lastSseAtRef.current < 2200) return;
       try {
         const snap = await callDebateRpc({
@@ -603,17 +628,6 @@ export function DebateWorkbenchPanel({
     }, 2500);
     return () => window.clearInterval(timer);
   }, [sessionId, focusedRunningId, betterSidebar, ingestRecord]);
-
-  const hasActivePatrolTimer = Boolean(
-    (activeAuto?.patrol?.enabled && activeAuto?.patrol?.nextRunAt)
-    || recentDebates.some(d => d.isPatrol && !d.isBot && d.patrolEnabled && d.nextRunAt),
-  );
-  useEffect(() => {
-    if (!hasActivePatrolTimer || typeof window === 'undefined') return undefined;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasActivePatrolTimer]);
 
   const openWorkspaceFile = useCallback((relPath) => {
     if (!relPath || !scope || typeof betterSidebar?.openFile !== 'function') return;
@@ -931,9 +945,7 @@ export function DebateWorkbenchPanel({
       }, betterSidebar);
       setBanner({
         error: false,
-        text: data.delivered
-          ? '已将结论发送至主对话'
-          : '未能投递至主对话（请确认当前会话可用后重试）',
+        text: data.delivered ? t('handoffDeliveredBanner') : t('handoffFailedBanner'),
       });
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
@@ -968,9 +980,9 @@ export function DebateWorkbenchPanel({
     try {
       const contractPayload = {
         objective: contractDraft.objective,
-        allowedPaths: contractDraft.allowedPaths,
-        ...(contractDraft.immutablePaths.trim() ? { immutablePaths: contractDraft.immutablePaths } : {}),
-        ...(contractDraft.lockedInvariants.trim() ? { lockedInvariants: contractDraft.lockedInvariants } : {}),
+        allowedPaths: parseCsvList(contractDraft.allowedPaths),
+        immutablePaths: parseCsvList(contractDraft.immutablePaths),
+        lockedInvariants: parseLineList(contractDraft.lockedInvariants),
         active: superviseState.active,
       };
       const [contractRes, bindRes] = await Promise.all([
@@ -1009,7 +1021,10 @@ export function DebateWorkbenchPanel({
       if (data.supervise) setSuperviseState(data.supervise);
       if (data.recentAudits) setRecentAudits(data.recentAudits);
       if (data.ledgerEntries) setLedgerEntries(data.ledgerEntries);
-      setBanner({ error: false, text: `巡检完成：${data.audit?.verdict || 'PASS'}` });
+      setBanner({
+        error: false,
+        text: t('auditCompletedBanner').replace('{verdict}', data.audit?.verdict || 'PASS'),
+      });
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -1031,7 +1046,7 @@ export function DebateWorkbenchPanel({
       if (data.activeDebate) ingestRecord(data.activeDebate);
       navigateTab('debate');
       setCollabSetupOpen(false);
-      setBanner({ error: false, text: '已携带最新 Diff 与运行日志回群继续讨论' });
+      setBanner({ error: false, text: t('reopenedEmpiricalBanner') });
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -1056,7 +1071,7 @@ export function DebateWorkbenchPanel({
         setDraftPromptOverrides(data.settings.rolePromptOverrides || {});
       }
       if (data.roles) setRoles(data.roles);
-      setBanner({ error: false, text: '预设配置已保存' });
+      setBanner({ error: false, text: t('presetsSavedBanner') });
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
@@ -1175,7 +1190,7 @@ export function DebateWorkbenchPanel({
     ? (superviseState.lastVerdict === 'IDLE' ? 'PASS' : superviseState.lastVerdict)
     : 'IDLE';
 
-  const collabLive = groupItems.some(g => g.running || ['blind_round', 'free_debate', 'synthesizing'].includes(g.phase));
+  const collabLive = groupItems.some(g => g.running || isDebatePhaseRunning(g.phase));
   const autoLive = autoItems.some(d => d.running || d.patrolEnabled);
   const supAlert = superviseState.active && (activeVerdict === 'WARN' || activeVerdict === 'CRITICAL');
 
@@ -1194,7 +1209,6 @@ export function DebateWorkbenchPanel({
 
   return (
     <div className="dad-panel" data-plugin={PLUGIN_ID}>
-      {/* Minimalist Borderless Underline Topbar */}
       <div className="dad-topbar">
         <div className="dad-tabs" role="tablist">
           <button
@@ -1280,7 +1294,6 @@ export function DebateWorkbenchPanel({
       {subTab === 'orchestrate' && (
         <OrchestrationView
           t={t}
-          nowMs={nowMs}
           busy={busy}
           defaultOrchMode={defaultOrchMode}
           customNodePos={customNodePos}
@@ -1368,7 +1381,6 @@ export function DebateWorkbenchPanel({
       {subTab === 'automation' && (
         <AutomationConsoleView
           t={t}
-          nowMs={nowMs}
           busy={busy}
           activeAuto={activeAuto}
           autoItems={autoItems}
@@ -1463,24 +1475,6 @@ export function DebateWorkbenchPanel({
       )}
     </div>
   );
-}
-
-function buildRemoteCommandExecutor(ctx, sessionId) {
-  try {
-    const remoteCommands = ctx.get?.('remote.commands', false);
-    if (typeof remoteCommands?.execute === 'function') {
-      return async (commandLine) => {
-        const result = await remoteCommands.execute(sessionId, commandLine, []);
-        if (!result?.ok) {
-          return `${result?.error?.message ?? 'Command failed'}`;
-        }
-        return null;
-      };
-    }
-  } catch {
-    // Optional remote service absent.
-  }
-  return undefined;
 }
 
 export function apply(ctx) {

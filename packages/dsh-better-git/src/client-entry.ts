@@ -57,6 +57,7 @@ import {
   asBetterSidebarService,
 } from './client/better-sidebar.js'
 import { GitScmPanel, GitScmTitle, type GitScmPanelProps } from './client/components.js'
+import { IconBranch } from './client/icons.js'
 import { dictionaries } from './client/locales.js'
 import { GIT_SCM_LOCALE_NS, GIT_SCM_TAB_ID, GIT_SCM_TAB_KIND } from './shared/index.js'
 
@@ -284,6 +285,15 @@ export function apply(ctx: Context): void {
             // the active locale rather than freezing the one at activation.
             title: () => t('title'),
             description: () => t('guide.description'),
+            icon: (arg?: unknown) =>
+              createElement(IconBranch, {
+                size:
+                  typeof arg === 'number'
+                    ? arg
+                    : typeof arg === 'object' && arg !== null && typeof (arg as { size?: unknown }).size === 'number'
+                      ? (arg as { size: number }).size
+                      : 14,
+              }),
             single: true,
             // The Session id reaches the panel as a prop here rather than through
             // a session-scoped slot `inject`: better-sidebar hands its component

@@ -1,12 +1,28 @@
 import { randomUUID } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { GitDiffValue, GitGenerateCommitMessageRequest, GitGenerateCommitMessageValue, GitRepositorySnapshot } from '../shared/index.js'
+import type {
+  GitDiffValue,
+  GitFileStatus,
+  GitGenerateCommitMessageRequest,
+  GitGenerateCommitMessageValue,
+  GitRepositorySnapshot,
+} from '../shared/index.js'
 import { GitScmError } from './errors.js'
 import { assertRepoPath } from './paths.js'
 import type { GitModelSelection, GitSessionEvent, HostServiceView } from './services.js'
 
 export const COMMIT_GENERATION_LIMITS = { inputBytes: 64 * 1024, diffBytes: 16 * 1024, paths: 100, outputBytes: 16 * 1024, timeoutMs: 60_000 } as const
+
+export interface CommitGenerationChange {
+  readonly path: string
+  readonly area: 'staged' | 'worktree'
+  readonly status: GitFileStatus
+}
+
+export function commitGenerationKey(area: 'staged' | 'worktree', path: string): string {
+  return `${area}\u0000${path}`
+}
 
 type Row = Record<string, unknown>
 function record(value: unknown): Row {
@@ -83,6 +99,7 @@ export interface CommitGenerationSource {
   root(signal: AbortSignal): Promise<string>
   snapshot(signal: AbortSignal): Promise<GitRepositorySnapshot>
   diff(path: string, area: 'staged' | 'worktree', signal: AbortSignal): Promise<GitDiffValue>
+  diffBatch?(changes: readonly CommitGenerationChange[], signal: AbortSignal): Promise<ReadonlyMap<string, GitDiffValue>>
 }
 
 /** Skip symlink paths, including symlink parents, rather than reading outside the repository. */
@@ -148,36 +165,102 @@ export async function generateCommitMessage(
     const entries: Row[] = []
     const paths = new Set<string>()
     let truncated = false
-    for (const change of snapshot.changes) {
-      signal.throwIfAborted()
-      const path = assertRepoPath(change.path, 'path')
-      if (!paths.has(path) && paths.size >= COMMIT_GENERATION_LIMITS.paths) { truncated = true; break }
-      paths.add(path)
-      const area = change.area === 'staged' ? 'staged' : 'worktree'
-      const item: Row = { path, area, status: change.status }
-      if (Buffer.byteLength(system + JSON.stringify([...entries, item]), 'utf8') + 128 > COMMIT_GENERATION_LIMITS.inputBytes) {
-        truncated = true
-        break
+    if (typeof source.diffBatch === 'function') {
+      interface PlannedChange {
+        readonly path: string
+        readonly area: 'staged' | 'worktree'
+        readonly status: GitFileStatus
+        readonly symlink: boolean
       }
-      if (await hasSymlink(root, path)) {
-        item['omitted'] = 'symlink'
-        truncated = true
-      } else {
-        const diff = await source.diff(path, area, signal)
-        if (diff.binary) item['binary'] = true
-        else {
-          const bytes = Buffer.from(diff.text, 'utf8')
-          const clipped = bytes.length > COMMIT_GENERATION_LIMITS.diffBytes
-          item['diff'] = clipped ? bytes.subarray(0, COMMIT_GENERATION_LIMITS.diffBytes).toString('utf8') : diff.text
-          if (clipped || diff.truncated) { item['truncated'] = true; truncated = true }
+      const planned: PlannedChange[] = []
+      const metaPreview: Row[] = []
+      for (const change of snapshot.changes) {
+        signal.throwIfAborted()
+        const path = assertRepoPath(change.path, 'path')
+        if (!paths.has(path) && paths.size >= COMMIT_GENERATION_LIMITS.paths) {
+          truncated = true
+          break
         }
+        paths.add(path)
+        const area = change.area === 'staged' ? 'staged' : 'worktree'
+        const baseItem: Row = { path, area, status: change.status }
+        if (Buffer.byteLength(system + JSON.stringify([...metaPreview, baseItem]), 'utf8') + 128 > COMMIT_GENERATION_LIMITS.inputBytes) {
+          truncated = true
+          break
+        }
+        const symlink = await hasSymlink(root, path)
+        metaPreview.push(symlink ? { ...baseItem, omitted: 'symlink' } : baseItem)
+        planned.push({ path, area, status: change.status, symlink })
       }
-      // Account for JSON escaping, path metadata and system text, not just raw diff bytes.
-      if (Buffer.byteLength(system + JSON.stringify([...entries, item]), 'utf8') + 128 > COMMIT_GENERATION_LIMITS.inputBytes) {
-        truncated = true
-        break
+      const batchRequests: CommitGenerationChange[] = planned
+        .filter((entry) => !entry.symlink)
+        .map(({ path, area, status }) => ({ path, area, status }))
+      const batched = batchRequests.length > 0
+        ? await source.diffBatch(batchRequests, signal)
+        : new Map<string, GitDiffValue>()
+      for (const candidate of planned) {
+        signal.throwIfAborted()
+        const item: Row = { path: candidate.path, area: candidate.area, status: candidate.status }
+        if (Buffer.byteLength(system + JSON.stringify([...entries, item]), 'utf8') + 128 > COMMIT_GENERATION_LIMITS.inputBytes) {
+          truncated = true
+          break
+        }
+        if (candidate.symlink) {
+          item['omitted'] = 'symlink'
+          truncated = true
+        } else {
+          const diff =
+            batched.get(commitGenerationKey(candidate.area, candidate.path)) ??
+            (await source.diff(candidate.path, candidate.area, signal))
+          if (diff.binary) item['binary'] = true
+          else {
+            const bytes = Buffer.from(diff.text, 'utf8')
+            const clipped = bytes.length > COMMIT_GENERATION_LIMITS.diffBytes
+            item['diff'] = clipped ? bytes.subarray(0, COMMIT_GENERATION_LIMITS.diffBytes).toString('utf8') : diff.text
+            if (clipped || diff.truncated) {
+              item['truncated'] = true
+              truncated = true
+            }
+          }
+        }
+        if (Buffer.byteLength(system + JSON.stringify([...entries, item]), 'utf8') + 128 > COMMIT_GENERATION_LIMITS.inputBytes) {
+          truncated = true
+          break
+        }
+        entries.push(item)
       }
-      entries.push(item)
+    } else {
+      for (const change of snapshot.changes) {
+        signal.throwIfAborted()
+        const path = assertRepoPath(change.path, 'path')
+        if (!paths.has(path) && paths.size >= COMMIT_GENERATION_LIMITS.paths) { truncated = true; break }
+        paths.add(path)
+        const area = change.area === 'staged' ? 'staged' : 'worktree'
+        const item: Row = { path, area, status: change.status }
+        if (Buffer.byteLength(system + JSON.stringify([...entries, item]), 'utf8') + 128 > COMMIT_GENERATION_LIMITS.inputBytes) {
+          truncated = true
+          break
+        }
+        if (await hasSymlink(root, path)) {
+          item['omitted'] = 'symlink'
+          truncated = true
+        } else {
+          const diff = await source.diff(path, area, signal)
+          if (diff.binary) item['binary'] = true
+          else {
+            const bytes = Buffer.from(diff.text, 'utf8')
+            const clipped = bytes.length > COMMIT_GENERATION_LIMITS.diffBytes
+            item['diff'] = clipped ? bytes.subarray(0, COMMIT_GENERATION_LIMITS.diffBytes).toString('utf8') : diff.text
+            if (clipped || diff.truncated) { item['truncated'] = true; truncated = true }
+          }
+        }
+        // Account for JSON escaping, path metadata and system text, not just raw diff bytes.
+        if (Buffer.byteLength(system + JSON.stringify([...entries, item]), 'utf8') + 128 > COMMIT_GENERATION_LIMITS.inputBytes) {
+          truncated = true
+          break
+        }
+        entries.push(item)
+      }
     }
     if (entries.length === 0) throw new GitScmError('git-scm/output-too-large', 'No change data fits the generation budget')
     const chunks = new Map<number, { text: string; closed: boolean }>()

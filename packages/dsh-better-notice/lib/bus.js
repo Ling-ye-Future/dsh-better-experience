@@ -25,6 +25,9 @@ export const DEFAULT_BUFFER_SIZE = 64
 /** Default retention window for replayed events. */
 export const DEFAULT_BUFFER_TTL_MS = 10 * 60 * 1000
 
+/** Default SSE keep-alive comment interval while clients are attached. */
+export const DEFAULT_HEARTBEAT_MS = 25 * 1000
+
 /**
  * Serialize one notification as a single SSE frame.
  *
@@ -61,12 +64,38 @@ export class NoticeHub {
   #now
   #bufferSize
   #ttlMs
+  #heartbeatMs
+  #heartbeatTimer = undefined
   #disposed = false
 
   constructor(options = {}) {
     this.#now = options.now ?? (() => Date.now())
     this.#bufferSize = options.bufferSize ?? DEFAULT_BUFFER_SIZE
     this.#ttlMs = options.ttlMs ?? DEFAULT_BUFFER_TTL_MS
+    this.#heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
+  }
+
+  /** Start or stop the periodic SSE keep-alive comment timer to match attached clients. */
+  #syncHeartbeat() {
+    if (this.#disposed || this.#clients.size === 0 || !(this.#heartbeatMs > 0)) {
+      if (this.#heartbeatTimer !== undefined) {
+        clearInterval(this.#heartbeatTimer)
+        this.#heartbeatTimer = undefined
+      }
+      return
+    }
+    if (this.#heartbeatTimer !== undefined) return
+    this.#heartbeatTimer = setInterval(() => {
+      for (const client of [...this.#clients]) {
+        try {
+          client.write(': heartbeat\n\n')
+        } catch {
+          this.#clients.delete(client)
+        }
+      }
+      if (this.#clients.size === 0) this.#syncHeartbeat()
+    }, this.#heartbeatMs)
+    this.#heartbeatTimer.unref?.()
   }
 
   /** Number of attached clients (used by tests and diagnostics). */
@@ -116,6 +145,7 @@ export class NoticeHub {
         this.#clients.delete(client)
       }
     }
+    if (this.#clients.size === 0) this.#syncHeartbeat()
     return stored
   }
 
@@ -141,8 +171,17 @@ export class NoticeHub {
       'x-accel-buffering': 'no',
     })
     this.#clients.add(res)
-    const onClose = () => { this.#clients.delete(res) }
+    let released = false
+    const onClose = () => {
+      if (released) return
+      released = true
+      this.#clients.delete(res)
+      if (typeof res.off === 'function') res.off('close', onClose)
+      else if (typeof res.removeListener === 'function') res.removeListener('close', onClose)
+      this.#syncHeartbeat()
+    }
     res.on('close', onClose)
+    this.#syncHeartbeat()
     // Retry hint, then anything the client missed.
     res.write('retry: 3000\n\n')
     const rawLastEventId = String(lastEventId ?? '').trim()
@@ -158,7 +197,7 @@ export class NoticeHub {
       }
     }
     return () => {
-      this.#clients.delete(res)
+      onClose()
       return true
     }
   }
@@ -167,6 +206,10 @@ export class NoticeHub {
   dispose() {
     if (this.#disposed) return
     this.#disposed = true
+    if (this.#heartbeatTimer !== undefined) {
+      clearInterval(this.#heartbeatTimer)
+      this.#heartbeatTimer = undefined
+    }
     for (const client of [...this.#clients]) {
       try { client.end() } catch { /* already gone */ }
     }

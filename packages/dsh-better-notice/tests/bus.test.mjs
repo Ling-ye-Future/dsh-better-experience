@@ -191,3 +191,20 @@ test('no sensitive field can reach the wire', () => {
   assert.deepEqual(Object.keys(payload).sort(), ['body', 'id', 'kind', 'sessionId', 'timestamp', 'title'])
   hub.dispose()
 })
+
+test('release removes the close listener and periodic heartbeat comments fire only while attached', async () => {
+  const hub = new NoticeHub({ heartbeatMs: 20 })
+  const res = new FakeResponse()
+  const release = hub.attach(res, undefined)
+  assert.equal(res.listenerCount('close'), 1)
+
+  await new Promise(resolve => setTimeout(resolve, 55))
+  assert.match(res.text, /: heartbeat\n\n/)
+
+  release()
+  assert.equal(res.listenerCount('close'), 0)
+  const snapshotAfterRelease = res.text
+  await new Promise(resolve => setTimeout(resolve, 45))
+  assert.equal(res.text, snapshotAfterRelease, 'heartbeat stops once the last client detaches')
+  hub.dispose()
+})

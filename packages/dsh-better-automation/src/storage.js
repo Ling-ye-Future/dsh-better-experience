@@ -4,6 +4,8 @@ import path from 'node:path';
 
 const GLOBAL_DIR_DEFAULT = path.join(os.homedir(), '.dsh', 'agents-debate');
 const WORKSPACE_REL_ROOT = path.join('.agents', 'debate');
+const STALE_TMP_AGE_MS = 60_000;
+const writeQueuesByPath = new Map();
 
 export const DEFAULT_SUPERVISOR_SETTINGS = Object.freeze({
   stepAuditInterval: 4,
@@ -16,17 +18,52 @@ function sanitizeFileSegment(raw = 'default') {
   return cleaned || 'default';
 }
 
+function normalizeQueuePathKey(filePath) {
+  const resolved = path.resolve(String(filePath));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function enqueuePathWrite(filePath, task) {
+  const key = normalizeQueuePathKey(filePath);
+  const prev = writeQueuesByPath.get(key) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  const settled = next.then(() => undefined, () => undefined);
+  writeQueuesByPath.set(key, settled);
+  settled.finally(() => {
+    if (writeQueuesByPath.get(key) === settled) {
+      writeQueuesByPath.delete(key);
+    }
+  });
+  return next;
+}
+
 export async function writeAtomicText(filePath, content) {
-  const dir = path.dirname(filePath);
-  await mkdir(dir, { recursive: true });
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await writeFile(tmpPath, content, 'utf8');
-  try {
-    await rename(tmpPath, filePath);
-  } catch {
-    // Windows file-indexer / AV transient lock fallback.
-    await writeFile(filePath, content, 'utf8');
-  }
+  return enqueuePathWrite(filePath, async () => {
+    const dir = path.dirname(filePath);
+    await mkdir(dir, { recursive: true });
+    const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const backoffs = [25, 60];
+    try {
+      await writeFile(tmpPath, content, 'utf8');
+      let renamed = false;
+      for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
+        try {
+          await rename(tmpPath, filePath);
+          renamed = true;
+          break;
+        } catch (err) {
+          const retryable = err && (err.code === 'EPERM' || err.code === 'EACCES');
+          if (!retryable || attempt >= backoffs.length) break;
+          await new Promise(resolve => setTimeout(resolve, backoffs[attempt]));
+        }
+      }
+      if (!renamed) {
+        await writeFile(filePath, content, 'utf8');
+      }
+    } finally {
+      await rm(tmpPath, { force: true }).catch(() => {});
+    }
+  });
 }
 
 export async function writeAtomicJson(filePath, value) {
@@ -290,8 +327,26 @@ export async function listDebateRecords(cwd, limit = 15) {
   if (!root) return [];
   const debatesDir = path.join(root, 'debates');
   try {
-    const names = (await readdir(debatesDir)).filter(n => n.endsWith('.json'));
-    const stats = await Promise.all(names.map(async (name) => {
+    const rawNames = await readdir(debatesDir);
+    const now = Date.now();
+    const jsonNames = [];
+    await Promise.all(rawNames.map(async (name) => {
+      if (name.includes('.tmp-') || name.startsWith('.')) {
+        if (name.includes('.tmp-')) {
+          const fullTmp = path.join(debatesDir, name);
+          const info = await stat(fullTmp).catch(() => null);
+          if (info && now - info.mtimeMs > STALE_TMP_AGE_MS) {
+            await rm(fullTmp, { force: true }).catch(() => {});
+          }
+        }
+        return;
+      }
+      if (name.endsWith('.json')) {
+        jsonNames.push(name);
+      }
+    }));
+
+    const stats = await Promise.all(jsonNames.map(async (name) => {
       const full = path.join(debatesDir, name);
       const info = await stat(full).catch(() => null);
       return info ? { name, full, mtimeMs: info.mtimeMs } : null;
@@ -304,7 +359,24 @@ export async function listDebateRecords(cwd, limit = 15) {
   }
 }
 
+const DEFAULT_IMMUTABLE_PATHS = Object.freeze([
+  'tests/',
+  'test/',
+  '__tests__/',
+  'eval.py',
+  'evaluate.py',
+  'metrics/',
+  'splits/',
+]);
+
+const DEFAULT_LOCKED_INVARIANTS = Object.freeze([
+  '严禁篡改受保护的测试套件、评测脚本或硬编码伪造通过结果',
+  '严格控制变更边界：未经声明不得混改无关模块、公共配置或控制变量',
+  '关键接口契约、边界逻辑或核心公式须与约定严格对齐，禁止用桩代码/TODO 糊弄',
+]);
+
 export function normalizeSupervisionContract(raw = {}) {
+  const input = raw && typeof raw === 'object' ? raw : {};
   const toList = (val) => {
     if (Array.isArray(val)) return val.map(v => String(v).trim()).filter(Boolean);
     if (typeof val === 'string') {
@@ -313,26 +385,29 @@ export function normalizeSupervisionContract(raw = {}) {
     return [];
   };
 
+  const hasExplicitImmutable = Object.prototype.hasOwnProperty.call(input, 'immutablePaths')
+    && input.immutablePaths !== undefined
+    && input.immutablePaths !== null;
+  const hasExplicitInvariants = Object.prototype.hasOwnProperty.call(input, 'lockedInvariants')
+    && input.lockedInvariants !== undefined
+    && input.lockedInvariants !== null;
+
   const now = new Date().toISOString();
   return {
-    id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `contract_${Date.now()}`,
-    sourceDebateId: typeof raw.sourceDebateId === 'string' && raw.sourceDebateId.trim() ? raw.sourceDebateId.trim() : null,
-    active: raw.active !== false,
-    objective: typeof raw.objective === 'string' && raw.objective.trim()
-      ? raw.objective.trim()
+    id: typeof input.id === 'string' && input.id.trim() ? input.id.trim() : `contract_${Date.now()}`,
+    sourceDebateId: typeof input.sourceDebateId === 'string' && input.sourceDebateId.trim() ? input.sourceDebateId.trim() : null,
+    active: input.active !== false,
+    objective: typeof input.objective === 'string' && input.objective.trim()
+      ? input.objective.trim()
       : '按既定方案推进实施，保持验证口径一致且改动边界受控。',
-    immutablePaths: toList(raw.immutablePaths ?? ['tests/', 'test/', '__tests__/', 'eval.py', 'evaluate.py', 'metrics/', 'splits/']),
-    allowedPaths: toList(raw.allowedPaths ?? []),
-    lockedInvariants: toList(raw.lockedInvariants ?? [
-      '严禁篡改受保护的测试套件、评测脚本或硬编码伪造通过结果',
-      '严格控制变更边界：未经声明不得混改无关模块、公共配置或控制变量',
-      '关键接口契约、边界逻辑或核心公式须与约定严格对齐，禁止用桩代码/TODO 糊弄',
-    ]),
-    falsificationRule: typeof raw.falsificationRule === 'string' && raw.falsificationRule.trim()
-      ? raw.falsificationRule.trim()
+    immutablePaths: hasExplicitImmutable ? toList(input.immutablePaths) : [...DEFAULT_IMMUTABLE_PATHS],
+    allowedPaths: toList(input.allowedPaths ?? []),
+    lockedInvariants: hasExplicitInvariants ? toList(input.lockedInvariants) : [...DEFAULT_LOCKED_INVARIANTS],
+    falsificationRule: typeof input.falsificationRule === 'string' && input.falsificationRule.trim()
+      ? input.falsificationRule.trim()
       : '连续 3 次无新假设重复报错或核心验证结果显著劣化时停止盲改，携带日志与 Diff 回流群组复盘。',
-    preservedRisks: toList(raw.preservedRisks ?? []),
-    createdAt: raw.createdAt || now,
+    preservedRisks: toList(input.preservedRisks ?? []),
+    createdAt: input.createdAt || now,
     updatedAt: now,
   };
 }

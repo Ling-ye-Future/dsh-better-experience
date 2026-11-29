@@ -25,6 +25,7 @@
     "ckptConfirmRestore": "Confirm",
     "ckptCancel": "Cancel",
     "ckptNoDiff": "Working tree matches this snapshot identically",
+    "ckptDiffTruncated": "Diff preview truncated at 64 KiB",
     "ckptCreatedMsg": "Workspace snapshot created",
     "ckptRestoredMsg": "Workspace restored (safety backup saved automatically)",
     "reviewScopeUncommitted": "Uncommitted",
@@ -46,6 +47,7 @@
     "memRulesTitle": "Distilled Topic Rules (.agents/rules/)",
     "memRulesEmpty": "No topic rules yet. Click Distill Session (/learn) after debugging.",
     "memRemove": "Remove",
+    "memConfirmRemove": "Confirm",
     "memSavedMsg": "Saved to AGENTS.md",
     "memTriggeredMsg": "Command sent to active session",
     "actionFailed": "Action failed"

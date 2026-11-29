@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,8 +9,15 @@ import {
   resolveRoleModelRoute,
 } from '../src/model-router.js';
 import {
+  extractRecordMilestones,
+  isDebatePhaseRunning,
+  summarizeDebateRecord,
+} from '../src/record-summary.js';
+import {
   appendAuditRecord,
   appendLedgerEntry,
+  listDebateRecords,
+  normalizeSupervisionContract,
   readActiveContract,
   readAuditRecords,
   readDebateRecord,
@@ -19,6 +26,7 @@ import {
   saveActiveContract,
   saveDebateRecord,
   saveGlobalSettings,
+  writeAtomicText,
 } from '../src/storage.js';
 
 test('Dual-layer storage persists global bindings and workspace research artifacts atomically', async () => {
@@ -168,4 +176,84 @@ test('Manual Role-Model Router enforces pinned bindings and strictly follows mai
   const catalog = await listAvailableCatalog(mockCtx, 'sess-active');
   assert.equal(catalog.providers.length, 2);
   assert.equal(catalog.mainRoute.model, 'deepseek-chat');
+});
+
+test('Storage serializes concurrent atomic writes, cleans stale .tmp-* files, preserves cleared contract arrays, and shares record-summary extraction', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'dad-atomic-ws-'));
+  try {
+    const targetFile = path.join(cwd, 'nested', 'concurrent.json');
+    await Promise.all(
+      Array.from({ length: 12 }, (_, idx) => writeAtomicText(targetFile, JSON.stringify({ seq: idx }))),
+    );
+    const finalParsed = JSON.parse(await readFile(targetFile, 'utf8'));
+    assert.equal(finalParsed.seq, 11);
+    const dirEntries = await readdir(path.dirname(targetFile));
+    assert.deepEqual(dirEntries, ['concurrent.json']);
+
+    // Stale `.tmp-*` older than 60s is ignored and cleaned during `listDebateRecords`, while fresh `.tmp-*` is ignored without deleting in-flight writes
+    const debatesDir = path.join(cwd, '.agents', 'debate', 'debates');
+    await mkdir(debatesDir, { recursive: true });
+    const staleTmp = path.join(debatesDir, 'debate_1.json.tmp-stale');
+    const freshTmp = path.join(debatesDir, 'debate_1.json.tmp-fresh');
+    await writeFile(staleTmp, '{}', 'utf8');
+    await writeFile(freshTmp, '{}', 'utf8');
+    const twoMinutesAgo = new Date(Date.now() - 120_000);
+    await utimes(staleTmp, twoMinutesAgo, twoMinutesAgo);
+
+    await saveDebateRecord(cwd, {
+      id: 'debate_summary_check',
+      topic: '核对共享摘要提取',
+      phase: 'paused',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      messages: [
+        { id: 'sys_1', roleId: 'system', milestoneKind: 'dispatch-main', text: '第 1 次推进：已向主对话派发下一步任务' },
+      ],
+      synthesis: {
+        recommendedDirection: '采用共享 record-summary 模块',
+        preservedDissent: ['注意兼容旧字段 consensus'],
+      },
+    });
+
+    const listed = await listDebateRecords(cwd);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].id, 'debate_summary_check');
+    const remainingFiles = await readdir(debatesDir);
+    assert.equal(remainingFiles.includes('debate_1.json.tmp-stale'), false);
+    assert.equal(remainingFiles.includes('debate_1.json.tmp-fresh'), true);
+
+    // Explicit `[]` or cleared `""` preserves empty `immutablePaths` & `lockedInvariants` instead of falling back to defaults!
+    const normEmptyArr = normalizeSupervisionContract(
+      { objective: '允许修改测试目录', immutablePaths: [], lockedInvariants: [] },
+      { immutablePaths: ['tests/'], lockedInvariants: ['old rule'] },
+    );
+    assert.deepEqual(normEmptyArr.immutablePaths, []);
+    assert.deepEqual(normEmptyArr.lockedInvariants, []);
+
+    const { contract: savedCleared } = await saveActiveContract(cwd, {
+      objective: '清空红线测试',
+      immutablePaths: '',
+      lockedInvariants: '',
+    });
+    assert.deepEqual(savedCleared.immutablePaths, []);
+    assert.deepEqual(savedCleared.lockedInvariants, []);
+
+    // Shared `record-summary.js` extracts `recommendedDirection` + `preservedDissent` and excludes `'paused'` from `running`
+    assert.equal(isDebatePhaseRunning('paused'), false);
+    assert.equal(isDebatePhaseRunning('free_debate'), true);
+    const summary = summarizeDebateRecord(listed[0]);
+    assert.equal(summary.running, false);
+    assert.ok(summary.milestones.some(m => m.kind === 'summary' && m.text.includes('采用共享 record-summary 模块')));
+    assert.ok(summary.milestones.some(m => m.kind === 'dispatch-main'));
+
+    const legacyMilestones = extractRecordMilestones({
+      id: 'legacy_1',
+      topic: '旧记录兼容',
+      messages: [],
+      synthesis: { consensus: '旧版共识文本' },
+    });
+    assert.equal(legacyMilestones[0]?.text, '[群小结] 旧版共识文本');
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });

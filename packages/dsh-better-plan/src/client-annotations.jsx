@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  computeWholeBlockHoverPosition,
+  resolveHoverAnnotationBlock,
+} from '@local/dsh-better-shared/annotations-core';
+import {
   annotationCodeRange,
   annotationLimits,
   annotationTargetSelector,
@@ -22,7 +26,6 @@ const annotationKindLabel = {
   paragraph: 'annotationParagraph', 'list-item': 'annotationListItem', heading: 'annotationHeading',
   mermaid: 'annotationDiagram', code: 'codeBlock', table: 'table', cell: 'annotationCell', math: 'annotationMath',
 };
-const hoverableKinds = new Set(['paragraph', 'list-item', 'heading']);
 const phaseStatusKey = { failed: 'annotationSendFailed', sending: 'annotationSending', sent: 'annotationSent' };
 
 function annotationTargetName(anchor, t) {
@@ -147,36 +150,6 @@ function AnnotationQuote({ anchor, label, locateLabel, onLocate, t }) {
   </div>;
 }
 
-function measurePaneRight(pane, preview, view) {
-  return Math.min(pane.left + (preview.clientWidth || pane.width), view?.innerWidth || pane.right);
-}
-
-function measurePaneBottom(pane, preview, view) {
-  return Math.min(pane.top + (preview.clientHeight || pane.height), view?.innerHeight || pane.bottom);
-}
-
-function computeWholeBlockHover(block, article, preview, panel, view) {
-  const rect = block.getBoundingClientRect();
-  const pane = preview.getBoundingClientRect();
-  const header = panel.getBoundingClientRect();
-  const top = Math.max(rect.top, pane.top, header.bottom, 0);
-  const bottom = measurePaneBottom(pane, preview, view);
-  const right = Math.min(measurePaneRight(pane, preview, view), article.getBoundingClientRect().right);
-  const left = right - 32;
-  if (top >= rect.bottom || top + 26 > bottom || left < pane.left || left < rect.right) return null;
-  const tone = block.closest('blockquote[data-tone]')?.dataset.tone;
-  return {
-    block,
-    tone,
-    x: left - header.left - (panel.clientLeft || 0),
-    y: top - header.top - (panel.clientTop || 0),
-  };
-}
-
-function isHoverableArticleBlock(block, article) {
-  return hoverableKinds.has(block?.dataset.dbpAnnotationKind) && article.contains(block);
-}
-
 function attachWholeShortcutListeners(preview, article, view, move, clear, cancel) {
   preview.addEventListener('pointermove', move);
   preview.addEventListener('pointerleave', clear);
@@ -214,10 +187,11 @@ function useWholeBlockShortcut({ enabled, previewRef, panelRef, articleRef, butt
     const move = event => {
       if (event.pointerType === 'touch' || event.buttons) return clear();
       if (buttonRef.current?.contains(event.target)) return cancel();
-      const block = event.target.closest?.(annotationTargetSelector);
-      if (!isHoverableArticleBlock(block, article)) return leave();
+      if (panel.contains?.(event.target)) return clear();
+      const block = resolveHoverAnnotationBlock(event.target, article);
+      if (!block) return leave();
       if (hasUncollapsedSelection(doc)) return clear();
-      const next = computeWholeBlockHover(block, article, preview, panel, view);
+      const next = computeWholeBlockHoverPosition(block, article, preview, panel, view);
       if (!next) return clear();
       cancel();
       setHover(previous => isSameHover(previous, next) ? previous : next);

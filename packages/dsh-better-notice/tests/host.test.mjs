@@ -40,6 +40,7 @@ function makeContext(options = {}) {
     },
     get(name) {
       if (name === 'taskBoard' && options.taskBoard) return options.taskBoard
+      if (name === 'connection' && options.connection) return options.connection
       return undefined
     },
     webServer: {
@@ -568,5 +569,65 @@ test('a malformed event is contained and does not disturb the session', () => {
   assert.doesNotThrow(() => emit({ header: { id: 's1', title: 'T' } }, turnStart(1)))
   assert.doesNotThrow(() => emit({ header: { id: 's1', title: 'T' } }, turnEnd(1)))
   assert.equal(noticesOf(res).length, 1, 'a well-formed sequence still works afterwards')
+  h.dispose()
+})
+
+test('the route enforces connection admission via admit and requestRejection', () => {
+  const hAdmit = makeContext({
+    connection: {
+      admit: req => (req.headers.authorization === 'Bearer ok' ? { admitted: true } : { rejection: 401 }),
+    },
+  })
+  apply(hAdmit.ctx)
+  const denied = new FakeResponse()
+  hAdmit.routes.get(NOTICE_PATH).handler({ method: 'GET', headers: {}, url: NOTICE_PATH }, denied)
+  assert.equal(denied.status, 401)
+  assert.equal(denied.ended, true)
+
+  const allowed = new FakeResponse()
+  hAdmit.routes.get(NOTICE_PATH).handler({ method: 'GET', headers: { authorization: 'Bearer ok' }, url: NOTICE_PATH }, allowed)
+  assert.equal(allowed.status, 200)
+  assert.equal(allowed.listenerCount('close'), 1, 'only one close listener is attached')
+  hAdmit.dispose()
+
+  const hReject = makeContext({
+    connection: { requestRejection: () => 403 },
+  })
+  apply(hReject.ctx)
+  const rejected = new FakeResponse()
+  hReject.routes.get(NOTICE_PATH).handler({ method: 'GET', headers: {}, url: NOTICE_PATH }, rejected)
+  assert.equal(rejected.status, 403)
+  assert.equal(rejected.ended, true)
+  hReject.dispose()
+})
+
+test('PTC run_code calls containing ask_user_question or ask_question emit ask notices', () => {
+  const h = makeContext()
+  apply(h.ctx)
+  const res = attach(h)
+
+  emitEvent(h, session('s1', 'PTC会话'), turnStart(5))
+  emitEvent(h, session('s1', 'PTC会话'), {
+    type: 'tool/call',
+    data: { turn: 5, name: 'run_code', args: { code: 'const x = await tools.read({ path: "a" });' } },
+  })
+  assert.equal(noticesOf(res).length, 0, 'ordinary PTC run_code does not notify')
+
+  emitEvent(h, session('s1', 'PTC会话'), {
+    type: 'tool/call',
+    data: { turn: 5, name: 'run_code', args: { code: 'return await tools.ask_user_question({ questions: [] })' } },
+  })
+  emitEvent(h, session('s1', 'PTC会话'), turnEnd(5))
+
+  emitEvent(h, session('s2', 'PTC会话2'), turnStart(1))
+  emitEvent(h, session('s2', 'PTC会话2'), {
+    type: 'tool/call',
+    data: { turn: 1, name: 'run_code', input: { code: 'await ask_question({ q: "ok?" })' } },
+  })
+  emitEvent(h, session('s2', 'PTC会话2'), turnEnd(1))
+
+  const notices = noticesOf(res)
+  assert.equal(notices.length, 2)
+  assert.deepEqual(notices.map(n => n.kind), ['ask', 'ask'])
   h.dispose()
 })

@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { formatCountdown, formatShortTime, useDismissiblePopover } from './shared.jsx';
+import {
+  CountdownBadge,
+  formatShortTime,
+  getDebatePhaseLabel,
+  isDebatePhaseRunning,
+  useDismissiblePopover,
+} from './shared.jsx';
+
+const ACTIONABLE_NODE_KINDS = new Set(['bot', 'patrol', 'group', 'supervise']);
 
 function buildWorkflowGraph({
   t,
-  nowMs,
   vertical,
   containerWidth,
   activeCollabId,
@@ -36,14 +43,16 @@ function buildWorkflowGraph({
   } else {
     for (const item of triggerItems) {
       const isLive = Boolean(item.running || item.patrolEnabled);
+      const hasCountdown = !item.running && item.lastVerdict !== 'DONE' && !item.isBot && item.patrolEnabled;
+      const runRatio = `${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || (item.isBot ? 10 : 15)}`;
       const subText = item.running
         ? t(item.isBot ? 'phaseBotRunning' : 'phasePatrolRunning')
         : item.lastVerdict === 'DONE'
           ? `${t('orchDoneTag')} · ${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
           : item.isBot
-            ? `${t('orchUnitBot')} · ${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
+            ? `${t('orchUnitBot')} · ${runRatio}`
             : item.patrolEnabled
-              ? `${formatCountdown(item.nextRunAt, nowMs)} · ${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 15}`
+              ? runRatio
               : t('phasePatrolIdle');
 
       triggerNodes.push({
@@ -54,6 +63,8 @@ function buildWorkflowGraph({
         current: item.id === activeAutoId,
         title: item.topic || t(item.isBot ? 'botAgentName' : 'patrolAgentName'),
         sub: subText,
+        countdownAt: hasCountdown ? (item.nextRunAt || null) : null,
+        countdownSuffix: hasCountdown ? ` · ${runRatio}` : '',
         detail: `${item.isBot ? t('modeBot') : t('modePatrol')} · ${subText}`,
         hasIn: Boolean(item.isBot),
         hasOut: true,
@@ -104,19 +115,9 @@ function buildWorkflowGraph({
 
   const visibleGroups = groupItems.slice(0, 5);
   for (const g of visibleGroups) {
-    const gLive = Boolean(g.running || ['blind_round', 'free_debate', 'synthesizing'].includes(g.phase));
+    const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
     const gPaused = g.phase === 'paused';
-    const phaseShort = g.phase === 'blind_round'
-      ? t('phaseBlind')
-      : g.phase === 'free_debate'
-        ? t('phaseFree')
-        : g.phase === 'synthesizing'
-          ? t('phaseSynth')
-          : gPaused
-            ? t('phasePaused')
-            : g.phase === 'completed'
-              ? t('phaseCompleted')
-              : g.phase;
+    const phaseShort = getDebatePhaseLabel(g.phase, t);
     downstreamNodes.push({
       id: `group:${g.id}`,
       kind: 'group',
@@ -166,7 +167,7 @@ function buildWorkflowGraph({
   if (vertical) {
     const padX = 14;
     const gapX = 10;
-    const rowGapY = 38;
+    const rowGapY = 36;
     const usableW = Math.max(296, (containerWidth || 368) - padX * 2);
     const NODE_H = 54;
     let cursorY = 16;
@@ -297,7 +298,7 @@ function buildWorkflowGraph({
   }
 
   for (const g of visibleGroups) {
-    const gLive = Boolean(g.running || ['blind_round', 'free_debate', 'synthesizing'].includes(g.phase));
+    const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
     edges.push({
       id: `e_main_grp_${g.id}`,
       from: 'main:hub',
@@ -330,7 +331,59 @@ function buildWorkflowGraph({
   return { nodes, edges };
 }
 
-function computeEdgePath(edge, rectMap, vertical) {
+function roundedOrthogonalPath(points, radius = 6) {
+  const clean = [];
+  for (const pt of points) {
+    const prev = clean[clean.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > 0.5) {
+      clean.push(pt);
+    }
+  }
+  if (clean.length < 2) return '';
+  if (clean.length === 2) {
+    return `M ${clean[0][0]} ${clean[0][1]} L ${clean[1][0]} ${clean[1][1]}`;
+  }
+
+  let d = `M ${clean[0][0]} ${clean[0][1]}`;
+  for (let i = 1; i < clean.length - 1; i += 1) {
+    const p0 = clean[i - 1];
+    const p1 = clean[i];
+    const p2 = clean[i + 1];
+    const v1x = p1[0] - p0[0];
+    const v1y = p1[1] - p0[1];
+    const v2x = p2[0] - p1[0];
+    const v2y = p2[1] - p1[1];
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    const r = Math.min(radius, len1 / 2, len2 / 2);
+    if (r < 1) {
+      d += ` L ${p1[0]} ${p1[1]}`;
+      continue;
+    }
+    const inX = Number((p1[0] - (v1x / len1) * r).toFixed(1));
+    const inY = Number((p1[1] - (v1y / len1) * r).toFixed(1));
+    const outX = Number((p1[0] + (v2x / len2) * r).toFixed(1));
+    const outY = Number((p1[1] + (v2y / len2) * r).toFixed(1));
+    d += ` L ${inX} ${inY} Q ${p1[0]} ${p1[1]} ${outX} ${outY}`;
+  }
+  const last = clean[clean.length - 1];
+  d += ` L ${last[0]} ${last[1]}`;
+  return d;
+}
+
+function hasVerticalObstacleBetween(edge, sy, ty, rectMap) {
+  if (ty <= sy) return true;
+  for (const [id, r] of rectMap.entries()) {
+    if (id === edge.from || id === edge.to) continue;
+    if (r.y >= sy - 2 && r.y + r.h <= ty + 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function computeEdgePath(edge, resolvedRects, vertical) {
+  const { map: rectMap, railLeft, railRight, centerX } = resolvedRects;
   const src = rectMap.get(edge.from);
   const dst = rectMap.get(edge.to);
   if (!src || !dst) return '';
@@ -338,18 +391,40 @@ function computeEdgePath(edge, rectMap, vertical) {
   if (vertical) {
     if (edge.sameTier && Math.abs(src.y - dst.y) < 28) {
       const sy = src.y + src.h;
-      const sx = src.x + src.w / 2;
+      const sx = Math.round(src.x + src.w / 2);
       const ty = dst.y + dst.h;
-      const tx = dst.x + dst.w / 2;
-      const loopY = Math.max(sy, ty) + 22;
-      return `M ${sx} ${sy} C ${sx} ${loopY}, ${tx} ${loopY}, ${tx} ${ty}`;
+      const tx = Math.round(dst.x + dst.w / 2);
+      const loopY = Math.max(sy, ty) + 14;
+      return roundedOrthogonalPath([[sx, sy], [sx, loopY], [tx, loopY], [tx, ty]], 6);
     }
-    const sx = src.x + src.w / 2;
+
+    const sx = Math.round(src.x + src.w / 2);
     const sy = src.y + src.h;
-    const tx = dst.x + dst.w / 2;
+    const tx = Math.round(dst.x + dst.w / 2);
     const ty = dst.y;
-    const dy = Math.max(18, Math.abs(ty - sy) * 0.5);
-    return `M ${sx} ${sy} C ${sx} ${sy + dy}, ${tx} ${ty - dy}, ${tx} ${ty}`;
+
+    if (hasVerticalObstacleBetween(edge, sy, ty, rectMap)) {
+      const useLeftGutter = (sx + tx) / 2 <= centerX;
+      const gutterX = useLeftGutter
+        ? Math.min(railLeft, src.x, dst.x) - 8
+        : Math.max(railRight, src.x + src.w, dst.x + dst.w) + 8;
+      const exitY = sy + 10;
+      const enterY = ty - 10;
+      return roundedOrthogonalPath([
+        [sx, sy],
+        [sx, exitY],
+        [gutterX, exitY],
+        [gutterX, enterY],
+        [tx, enterY],
+        [tx, ty],
+      ], 6);
+    }
+
+    if (Math.abs(sx - tx) < 1.5) {
+      return `M ${sx} ${sy} L ${tx} ${ty}`;
+    }
+    const midY = Math.round((sy + ty) / 2);
+    return roundedOrthogonalPath([[sx, sy], [sx, midY], [tx, midY], [tx, ty]], 6);
   }
 
   if (edge.sameTier && Math.abs(src.x - dst.x) < 40) {
@@ -371,7 +446,6 @@ function computeEdgePath(edge, rectMap, vertical) {
 
 function WorkflowCanvas({
   t,
-  nowMs,
   busy,
   customNodePos = {},
   setCustomNodePos,
@@ -423,7 +497,6 @@ function WorkflowCanvas({
 
   const graph = useMemo(() => buildWorkflowGraph({
     t,
-    nowMs,
     vertical,
     containerWidth: shellWidth,
     activeCollabId,
@@ -440,7 +513,6 @@ function WorkflowCanvas({
     contractSourceId,
   }), [
     t,
-    nowMs,
     vertical,
     shellWidth,
     activeCollabId,
@@ -462,20 +534,51 @@ function WorkflowCanvas({
 
   const resolvedRects = useMemo(() => {
     const map = new Map();
+    let minX = 0;
+    let minY = 0;
     let maxX = 360;
     let maxY = 260;
+    let railLeft = Infinity;
+    let railRight = -Infinity;
+
     for (const n of graph.nodes) {
       const override = customNodePos[`${orientPrefix}${n.id}`];
       const x = override ? override.x : n.x;
       const y = override ? override.y : n.y;
       map.set(n.id, { x, y, w: n.w, h: n.h });
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
       if (x + n.w > maxX) maxX = x + n.w;
       if (y + n.h > maxY) maxY = y + n.h;
+      if (x < railLeft) railLeft = x;
+      if (x + n.w > railRight) railRight = x + n.w;
     }
-    return { map, maxX: maxX + 36, maxY: maxY + 36 };
+
+    if (!Number.isFinite(railLeft)) {
+      railLeft = 14;
+      railRight = 354;
+    }
+
+    const pad = 42;
+    const svgMinX = Math.min(0, minX - pad);
+    const svgMinY = Math.min(0, minY - pad);
+    const svgMaxX = maxX + pad;
+    const svgMaxY = maxY + pad;
+    const svgW = Math.max(1, svgMaxX - svgMinX);
+    const svgH = Math.max(1, svgMaxY - svgMinY);
+
+    return {
+      map,
+      railLeft,
+      railRight,
+      centerX: (railLeft + railRight) / 2,
+      svgMinX,
+      svgMinY,
+      svgW,
+      svgH,
+    };
   }, [graph.nodes, customNodePos, orientPrefix]);
 
-  // Decoupled from customNodePos and timer ticks so dragging a node NEVER triggers auto-reset
   const fitView = useCallback((overridePos = null) => {
     const el = shellRef.current;
     if (!el) return;
@@ -719,9 +822,15 @@ function WorkflowCanvas({
         className="dad-wf-stage"
         style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})` }}
       >
-        <svg className="dad-wf-edges" width={resolvedRects.maxX} height={resolvedRects.maxY}>
+        <svg
+          className="dad-wf-edges"
+          style={{ left: resolvedRects.svgMinX, top: resolvedRects.svgMinY }}
+          width={resolvedRects.svgW}
+          height={resolvedRects.svgH}
+          viewBox={`${resolvedRects.svgMinX} ${resolvedRects.svgMinY} ${resolvedRects.svgW} ${resolvedRects.svgH}`}
+        >
           {graph.edges.map((edge) => {
-            const d = computeEdgePath(edge, resolvedRects.map, vertical);
+            const d = computeEdgePath(edge, resolvedRects, vertical);
             if (!d) return null;
             return (
               <path
@@ -738,6 +847,7 @@ function WorkflowCanvas({
 
         {graph.nodes.map((node) => {
           const rect = resolvedRects.map.get(node.id) || node;
+          const actionable = ACTIONABLE_NODE_KINDS.has(node.kind);
           return (
             <div
               key={node.id}
@@ -758,8 +868,32 @@ function WorkflowCanvas({
               <div className="dad-wf-node-head">
                 {!node.placeholder && <span className="dad-sdot" data-tone={node.dotTone} />}
                 <span className="dad-wf-node-title" title={node.title}>{node.title}</span>
+                {actionable && (
+                  <button
+                    type="button"
+                    className="dad-wf-node-open"
+                    title={t('orchOpenDetail')}
+                    aria-label={`${t('orchJumpBtn')} ${node.title}`}
+                    onPointerDown={ev => ev.stopPropagation()}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      openNodeTarget(node);
+                    }}
+                  >
+                    →
+                  </button>
+                )}
               </div>
-              <div className="dad-wf-node-sub" title={node.sub}>{node.sub}</div>
+              <div className="dad-wf-node-sub" title={node.detail || node.sub}>
+                {node.countdownAt ? (
+                  <>
+                    <CountdownBadge targetAt={node.countdownAt} />
+                    {node.countdownSuffix}
+                  </>
+                ) : (
+                  node.sub
+                )}
+              </div>
             </div>
           );
         })}
@@ -814,7 +948,7 @@ function WorkflowCanvas({
                   </button>
                 </>
               )}
-              {['bot', 'patrol', 'group', 'supervise'].includes(selectedNode.kind) && (
+              {ACTIONABLE_NODE_KINDS.has(selectedNode.kind) && (
                 <button
                   type="button"
                   className="dad-btn-link"
@@ -833,7 +967,16 @@ function WorkflowCanvas({
               </button>
             </div>
           </div>
-          <div className="dad-subtle">{selectedNode.detail}</div>
+          <div className="dad-subtle">
+            {selectedNode.countdownAt ? (
+              <>
+                <CountdownBadge targetAt={selectedNode.countdownAt} />
+                {selectedNode.countdownSuffix}
+              </>
+            ) : (
+              selectedNode.detail
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -842,7 +985,6 @@ function WorkflowCanvas({
 
 export function OrchestrationView({
   t,
-  nowMs,
   busy,
   defaultOrchMode = 'graph',
   customNodePos = {},
@@ -1003,7 +1145,6 @@ export function OrchestrationView({
       {viewMode === 'graph' ? (
         <WorkflowCanvas
           t={t}
-          nowMs={nowMs}
           busy={busy}
           customNodePos={customNodePos}
           setCustomNodePos={setCustomNodePos}
@@ -1054,7 +1195,7 @@ export function OrchestrationView({
                       <span className="dad-subtle dad-code">
                         {item.isBot
                           ? `${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
-                          : formatCountdown(item.nextRunAt, nowMs)}
+                          : <CountdownBadge targetAt={item.nextRunAt} />}
                       </span>
                     </div>
                   </div>

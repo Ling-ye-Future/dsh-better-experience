@@ -332,3 +332,30 @@ test('Host applies typed config, registers monotonic SSH tool guards, and fails 
   assert.equal(guards.size, 0);
   assert.equal(preHooks.size, 0);
 });
+
+test('bundled lib/index.js and minified lib/client.js load cleanly without external AST/ZIP runtime dependencies', async () => {
+  const bundledHost = await import('../lib/index.js');
+  assert.equal(typeof bundledHost.apply, 'function');
+  assert.equal(typeof bundledHost.Config, 'function');
+
+  const bundledHostText = await readFile(new URL('../lib/index.js', import.meta.url), 'utf8');
+  for (const inlinedPkg of ['mdast-util-from-markdown', 'mdast-util-gfm', 'mdast-util-to-markdown', 'micromark-extension-gfm', 'parse5', 'saxes', 'yauzl']) {
+    assert.ok(!new RegExp(`from\\s+["']${inlinedPkg}["']`).test(bundledHostText), `${inlinedPkg} must be bundled into lib/index.js`);
+  }
+
+  const vm = await import('node:vm');
+  const bundledClientText = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8');
+  let loadedModule = null;
+  vm.runInNewContext(bundledClientText, {
+    URL, URLSearchParams, AbortController, TextEncoder, crypto, setTimeout, clearTimeout, queueMicrotask,
+    navigator: { platform: 'Win32' },
+    window: { __ModuleLoader__: { load(m) { loadedModule = m; } }, location: new URL('dsh-app://app/'), addEventListener() {}, removeEventListener() {} },
+  });
+  assert.equal(loadedModule?.id, '@local/dsh-better-ssh');
+  const clientExports = loadedModule.factory(spec => {
+    assert.equal(spec, 'react');
+    return { createElement: () => null };
+  });
+  assert.ok(Array.isArray(clientExports.inject));
+  assert.equal(typeof clientExports.apply, 'function');
+});

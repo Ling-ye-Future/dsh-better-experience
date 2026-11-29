@@ -140,14 +140,19 @@ async function findRecentExperimentLog(cwd) {
 }
 
 export class SupervisorEngine {
-  constructor({ ctx, globalDir, resolveSessionAgent, resolveSessionCwd, onEvent } = {}) {
+  constructor({ ctx, globalDir, resolveSessionAgent, resolveSessionCwd, onEvent, maxSessions = 256 } = {}) {
     this.ctx = ctx;
     this.globalDir = globalDir;
     this.resolveSessionAgent = resolveSessionAgent;
     this.resolveSessionCwd = resolveSessionCwd;
     this.onEvent = typeof onEvent === 'function' ? onEvent : () => {};
+    this.maxSessions = Math.max(16, Number(maxSessions) || 256);
     /** sessionId -> supervision state */
     this.sessions = new Map();
+  }
+
+  disposeAll() {
+    this.sessions.clear();
   }
 
   emit(sessionId, type, data) {
@@ -161,6 +166,21 @@ export class SupervisorEngine {
   #ensureState(sessionId) {
     let st = this.sessions.get(sessionId);
     if (!st) {
+      if (this.sessions.size >= this.maxSessions) {
+        let evictKey;
+        for (const [k, v] of this.sessions.entries()) {
+          if (!v.active && !v.auditing) {
+            evictKey = k;
+            break;
+          }
+        }
+        if (evictKey === undefined) {
+          evictKey = this.sessions.keys().next().value;
+        }
+        if (evictKey !== undefined) {
+          this.sessions.delete(evictKey);
+        }
+      }
       st = {
         active: false,
         lastVerdict: 'IDLE',
@@ -170,6 +190,10 @@ export class SupervisorEngine {
         auditing: false,
         turnBuffer: this.#freshTurnBuffer(null),
       };
+      this.sessions.set(sessionId, st);
+    } else {
+      // Refresh LRU insertion order
+      this.sessions.delete(sessionId);
       this.sessions.set(sessionId, st);
     }
     return st;

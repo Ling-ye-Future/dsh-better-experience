@@ -1,3 +1,4 @@
+import { detectGateToolInEvent } from '@local/dsh-better-shared/host';
 import {
   buildWorkspaceBrief,
   executeEvidenceBatch,
@@ -25,6 +26,36 @@ import {
 
 export const MAX_MENTION_HOPS = 2;
 const STREAM_EMIT_INTERVAL_MS = 90;
+const MAX_SESSION_CACHE = 256;
+
+let msgSeq = 0;
+
+function nextMsgId(prefix = 'msg') {
+  msgSeq = (msgSeq + 1) % 1_000_000_000;
+  return `${prefix}_${Date.now()}_${msgSeq}`;
+}
+
+function setBoundedMap(map, key, value, maxEntries = MAX_SESSION_CACHE) {
+  if (!key) return;
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function addBoundedSet(set, value, maxEntries = MAX_SESSION_CACHE) {
+  if (!value) return;
+  if (set.has(value)) set.delete(value);
+  set.add(value);
+  while (set.size > maxEntries) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
 
 export function extractFirstJsonObject(rawText = '') {
   const text = String(rawText ?? '').trim();
@@ -117,6 +148,20 @@ function stripPatrolControlBlock(rawText = '') {
 }
 
 export function parsePatrolAgentOutput(rawText = '') {
+  if (!String(rawText ?? '').trim()) {
+    return {
+      cleanText: '本轮模型输出为空（瞬时异常），将在下一周期自动重试。',
+      verdict: 'ERROR',
+      isEmptyOutput: true,
+      target: 'none',
+      taskMessage: '',
+      notifyMain: false,
+      messageToMain: '',
+      notifyGroup: false,
+      messageToGroup: '',
+    };
+  }
+
   const parsed = extractFirstJsonObject(rawText);
   const rawVerdict = typeof parsed?.verdict === 'string'
     ? parsed.verdict.trim().toUpperCase()
@@ -171,6 +216,7 @@ export function parsePatrolAgentOutput(rawText = '') {
   return {
     cleanText,
     verdict,
+    isEmptyOutput: false,
     target,
     taskMessage,
     notifyMain,
@@ -233,9 +279,15 @@ export class DebateEngine {
     this.botDebounceTimers = new Map();
     /** sessionId set hydrated from disk for turn_end bot lookup */
     this.hydratedBotSessions = new Set();
+    /** workspace+session keys hydrated for timer patrol restoration */
+    this.hydratedPatrolWorkspaces = new Set();
+    /** synchronous TOCTOU lock keys acquired prior to first await */
+    this.pendingLocks = new Set();
+    this.disposed = false;
   }
 
   disposeAll() {
+    this.disposed = true;
     for (const timer of this.patrolTimers.values()) {
       clearTimeout(timer);
     }
@@ -246,6 +298,10 @@ export class DebateEngine {
     this.botDebounceTimers.clear();
     this.patrolRecords.clear();
     this.turnGateStates.clear();
+    this.latestDebateBySession.clear();
+    this.hydratedBotSessions.clear();
+    this.hydratedPatrolWorkspaces.clear();
+    this.pendingLocks.clear();
     for (const run of this.activeRuns.values()) {
       run.abortController.abort();
     }
@@ -275,8 +331,8 @@ export class DebateEngine {
     this.patrolRecords.delete(debateId);
   }
 
-  #syncPatrolTimer(record) {
-    if (!record?.id) return;
+  #syncPatrolTimer(record, { rehydrating = false } = {}) {
+    if (!record?.id || this.disposed) return false;
     this.#clearPatrolTimer(record.id);
     const p = record.patrol;
     if (!p?.enabled || p.lastVerdict === 'DONE' || p.runCount >= p.maxRuns) {
@@ -284,16 +340,29 @@ export class DebateEngine {
         p.enabled = false;
         p.nextRunAt = null;
       }
-      return;
+      return false;
     }
     if (p.trigger === 'turn_end') {
       p.nextRunAt = null;
       this.patrolRecords.set(record.id, record);
-      return;
+      return false;
     }
     const delayMs = p.intervalMs >= 50 ? p.intervalMs : p.intervalMinutes * 60_000;
-    const targetMs = Date.now() + delayMs;
-    p.nextRunAt = new Date(targetMs).toISOString();
+    let targetMs;
+    let updatedNextRunAt = false;
+    if (rehydrating) {
+      const parsedNext = p.nextRunAt ? Date.parse(p.nextRunAt) : Number.NaN;
+      if (Number.isFinite(parsedNext) && parsedNext > Date.now() + 500) {
+        targetMs = parsedNext;
+      } else {
+        targetMs = Date.now() + Math.min(delayMs, 3_000);
+        p.nextRunAt = new Date(targetMs).toISOString();
+        updatedNextRunAt = true;
+      }
+    } else {
+      targetMs = Date.now() + delayMs;
+      p.nextRunAt = new Date(targetMs).toISOString();
+    }
     this.patrolRecords.set(record.id, record);
 
     const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
@@ -302,7 +371,7 @@ export class DebateEngine {
       const chunkMs = Math.min(remainingMs, MAX_SAFE_TIMEOUT_MS);
       const timer = setTimeout(() => {
         this.patrolTimers.delete(record.id);
-        if (!p.enabled) return;
+        if (this.disposed || !p.enabled) return;
         if (targetMs - Date.now() > 50) {
           scheduleNextChunk();
           return;
@@ -319,18 +388,54 @@ export class DebateEngine {
       this.patrolTimers.set(record.id, timer);
     };
     scheduleNextChunk();
+    return updatedNextRunAt;
+  }
+
+  async rehydrateWorkspacePatrols(cwd, sessionId = '', recordsHint = null) {
+    if (this.disposed || (!cwd && !Array.isArray(recordsHint))) return;
+    const cacheKey = `${cwd || ''}::${sessionId || ''}`;
+    if (!Array.isArray(recordsHint) && this.hydratedPatrolWorkspaces.has(cacheKey)) {
+      return;
+    }
+    addBoundedSet(this.hydratedPatrolWorkspaces, cacheKey);
+
+    const records = Array.isArray(recordsHint)
+      ? recordsHint
+      : (cwd ? await listDebateRecords(cwd, 15) : []);
+    if (this.disposed) return;
+
+    for (const rec of records) {
+      if (this.disposed) break;
+      if (!rec?.id || !rec.patrol?.enabled) continue;
+      if (rec.patrol.lastVerdict === 'DONE' || rec.patrol.runCount >= rec.patrol.maxRuns) continue;
+      if (sessionId && rec.sessionId && rec.sessionId !== sessionId) continue;
+      if (this.activeRuns.has(rec.id) || this.patrolTimers.has(rec.id) || this.patrolRecords.has(rec.id)) {
+        continue;
+      }
+      if (cwd && !rec.cwd) rec.cwd = cwd;
+      if (sessionId && !rec.sessionId) rec.sessionId = sessionId;
+      const updatedNext = this.#syncPatrolTimer(rec, { rehydrating: true });
+      if (updatedNext && rec.cwd && !this.disposed) {
+        await saveDebateRecord(rec.cwd, rec).catch(() => {});
+      }
+    }
   }
 
   observeSessionEvent(session, event, { isPlanMode } = {}) {
-    if (!session || !event || session?.header?.origin === 'subagent') return;
+    if (this.disposed || !session || !event || session?.header?.origin === 'subagent') return;
     const sessionId = session?.header?.id;
     if (!sessionId || typeof event.type !== 'string') return;
+
+    const cwd = session?.header?.cwd;
+    if (cwd && !this.hydratedPatrolWorkspaces.has(`${cwd}::${sessionId}`)) {
+      void this.rehydrateWorkspacePatrols(cwd, sessionId).catch(() => {});
+    }
 
     let gate = this.turnGateStates.get(sessionId);
     if (!gate) {
       gate = { askedUser: false, exitedPlan: false, planActive: false };
-      this.turnGateStates.set(sessionId, gate);
     }
+    setBoundedMap(this.turnGateStates, sessionId, gate);
 
     if (event.type === 'turn/start') {
       this.#clearBotDebounce(sessionId);
@@ -345,19 +450,9 @@ export class DebateEngine {
     }
 
     if (event.type === 'tool/call') {
-      const toolName = String(event.data?.name || event.data?.toolName || '');
-      const args = event.data?.args ?? event.data?.input ?? event.data?.arguments ?? {};
-      const codeStr = typeof args?.code === 'string' ? args.code : '';
-      if (
-        toolName === 'ask_user_question'
-        || toolName === 'ask_question'
-        || /\bask_user_question\s*\(/.test(codeStr)
-      ) {
-        gate.askedUser = true;
-      }
-      if (toolName === 'exit_plan_mode' || /\bexit_plan_mode\s*\(/.test(codeStr)) {
-        gate.exitedPlan = true;
-      }
+      const gateKind = detectGateToolInEvent(event);
+      if (gateKind === 'ask_user_question') gate.askedUser = true;
+      else if (gateKind === 'exit_plan_mode') gate.exitedPlan = true;
       return;
     }
 
@@ -373,17 +468,11 @@ export class DebateEngine {
       }
     }
     if (cwd && !this.hydratedBotSessions.has(sessionId)) {
-      this.hydratedBotSessions.add(sessionId);
-      const recent = await listDebateRecords(cwd, 10);
-      for (const rec of recent) {
-        if (
-          rec?.patrol?.enabled
-          && rec.patrol.trigger === 'turn_end'
-          && (!rec.sessionId || rec.sessionId === sessionId)
-        ) {
-          rec.sessionId = sessionId;
-          rec.cwd = cwd;
-          this.#syncPatrolTimer(rec);
+      addBoundedSet(this.hydratedBotSessions, sessionId);
+      const recent = await listDebateRecords(cwd, 15);
+      await this.rehydrateWorkspacePatrols(cwd, sessionId, recent);
+      for (const rec of this.patrolRecords.values()) {
+        if (rec?.sessionId === sessionId && rec.patrol?.enabled && rec.patrol.trigger === 'turn_end') {
           return rec;
         }
       }
@@ -416,9 +505,10 @@ export class DebateEngine {
 
     if (yieldNote) {
       const tip = {
-        id: `msg_bot_yield_${Date.now()}`,
+        id: nextMsgId('msg_bot_yield'),
         roleId: 'system',
         roleName: '系统',
+        milestoneKind: 'yield',
         text: yieldNote,
         createdAt: new Date().toISOString(),
       };
@@ -511,9 +601,15 @@ export class DebateEngine {
   }
 
   async getSessionDebateSnapshot(cwd, sessionId, debateId = '') {
+    if (cwd) {
+      await this.rehydrateWorkspacePatrols(cwd, sessionId);
+    }
     const targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
     if (targetId && this.activeRuns.has(targetId)) {
       return this.activeRuns.get(targetId).record;
+    }
+    if (targetId && this.patrolRecords.has(targetId)) {
+      return this.patrolRecords.get(targetId);
     }
     if (targetId && cwd) {
       const loaded = await readDebateRecord(cwd, targetId);
@@ -522,8 +618,8 @@ export class DebateEngine {
     if (cwd) {
       const recent = await listDebateRecords(cwd, 1);
       if (recent.length > 0) {
-        this.latestDebateBySession.set(sessionId, recent[0].id);
-        return recent[0];
+        setBoundedMap(this.latestDebateBySession, sessionId, recent[0].id);
+        return this.patrolRecords.get(recent[0].id) || recent[0];
       }
     }
     return null;
@@ -542,150 +638,164 @@ export class DebateEngine {
     runImmediately = true,
     enableEvidence = true,
   }) {
-    const isBotSetup = patrol?.trigger === 'turn_end';
-    const effectiveTasks = patrol
-      ? (Array.isArray(agentTasks) && agentTasks.length > 0
-        ? agentTasks.slice(0, 1)
-        : [{
-          name: isBotSetup ? '推进助手' : '巡检助手',
-          avatar: isBotSetup ? 'Bot' : '巡',
-          task: String(topic ?? '').trim() || (isBotSetup ? DEFAULT_BOT_TASKS[0] : DEFAULT_PATROL_TASKS[0]),
-        }])
-      : agentTasks;
-    const hasTasks = mode === 'tasks'
-      || Boolean(patrol)
-      || (Array.isArray(effectiveTasks) && effectiveTasks.some(t => String(typeof t === 'string' ? t : t?.task || '').trim()));
-
-    const settings = await readGlobalSettings({ globalDir: this.globalDir });
-    const roster = resolveDebateRoster({
-      mode: hasTasks ? 'tasks' : 'template',
-      templateId,
-      participantIds,
-      agentTasks: effectiveTasks,
-      settings,
-    });
-
-    let cleanTopic = String(topic ?? '').trim();
-    if (roster.mode === 'tasks') {
-      if (roster.participants.length === 0) {
-        throw new Error('请至少填写一个智能体要执行的任务内容。');
+    const startLockKey = patrol && sessionId ? `start_patrol:${sessionId}` : '';
+    if (startLockKey) {
+      if (this.pendingLocks.has(startLockKey)) {
+        throw new Error('当前会话正在创建自动化任务，请勿重复提交。');
       }
-      if (!cleanTopic) {
-        if (patrol) {
-          const prefix = isBotSetup ? '自动推进' : '定时巡检';
-          cleanTopic = `${prefix} · ${roster.participants[0].task.replace(/\s+/g, ' ').slice(0, 22)}`;
-        } else {
-          const briefTasks = roster.participants
-            .slice(0, 2)
-            .map(p => p.task.replace(/\s+/g, ' ').slice(0, 14));
-          cleanTopic = `分工群聊 · ${briefTasks.join(' & ')}${roster.participants.length > 2 ? ` 等${roster.participants.length}人` : ''}`;
+      this.pendingLocks.add(startLockKey);
+    }
+
+    try {
+      const isBotSetup = patrol?.trigger === 'turn_end';
+      const effectiveTasks = patrol
+        ? (Array.isArray(agentTasks) && agentTasks.length > 0
+          ? agentTasks.slice(0, 1)
+          : [{
+            name: isBotSetup ? '推进助手' : '巡检助手',
+            avatar: isBotSetup ? 'Bot' : '巡',
+            task: String(topic ?? '').trim() || (isBotSetup ? DEFAULT_BOT_TASKS[0] : DEFAULT_PATROL_TASKS[0]),
+          }])
+        : agentTasks;
+      const hasTasks = mode === 'tasks'
+        || Boolean(patrol)
+        || (Array.isArray(effectiveTasks) && effectiveTasks.some(t => String(typeof t === 'string' ? t : t?.task || '').trim()));
+
+      const settings = await readGlobalSettings({ globalDir: this.globalDir });
+      const roster = resolveDebateRoster({
+        mode: hasTasks ? 'tasks' : 'template',
+        templateId,
+        participantIds,
+        agentTasks: effectiveTasks,
+        settings,
+      });
+
+      let cleanTopic = String(topic ?? '').trim();
+      if (roster.mode === 'tasks') {
+        if (roster.participants.length === 0) {
+          throw new Error('请至少填写一个智能体要执行的任务内容。');
+        }
+        if (!cleanTopic) {
+          if (patrol) {
+            const prefix = isBotSetup ? '自动推进' : '定时巡检';
+            cleanTopic = `${prefix} · ${roster.participants[0].task.replace(/\s+/g, ' ').slice(0, 22)}`;
+          } else {
+            const briefTasks = roster.participants
+              .slice(0, 2)
+              .map(p => p.task.replace(/\s+/g, ' ').slice(0, 14));
+            cleanTopic = `分工群聊 · ${briefTasks.join(' & ')}${roster.participants.length > 2 ? ` 等${roster.participants.length}人` : ''}`;
+          }
+        }
+      } else if (!cleanTopic) {
+        throw new Error('探讨议题不能为空（Topic is required）。');
+      }
+
+      const taskModelOverrides = {};
+      for (const p of roster.participants) {
+        if (p.routeOverride?.provider && p.routeOverride?.model) {
+          taskModelOverrides[p.id] = p.routeOverride;
         }
       }
-    } else if (!cleanTopic) {
-      throw new Error('探讨议题不能为空（Topic is required）。');
-    }
 
-    const taskModelOverrides = {};
-    for (const p of roster.participants) {
-      if (p.routeOverride?.provider && p.routeOverride?.model) {
-        taskModelOverrides[p.id] = p.routeOverride;
-      }
-    }
+      const sessionEvents = this.#readSessionEvents(sessionId);
+      const workspaceBrief = enableEvidence
+        ? await buildWorkspaceBrief(cwd, sessionEvents)
+        : '';
+      const nowDate = new Date();
+      const now = nowDate.toISOString();
+      const debateId = `${nextMsgId('debate')}_${Math.random().toString(36).slice(2, 6)}`;
+      const patrolCfg = patrol
+        ? normalizePatrolConfig({ ...patrol, runCount: runImmediately !== false ? 1 : 0 })
+        : null;
 
-    const sessionEvents = this.#readSessionEvents(sessionId);
-    const workspaceBrief = enableEvidence
-      ? await buildWorkspaceBrief(cwd, sessionEvents)
-      : '';
-    const nowDate = new Date();
-    const now = nowDate.toISOString();
-    const debateId = `debate_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const patrolCfg = patrol
-      ? normalizePatrolConfig({ ...patrol, runCount: runImmediately !== false ? 1 : 0 })
-      : null;
+      const roundTitleLabel = patrolCfg?.trigger === 'turn_end' ? '自动推进' : '定时巡检';
+      const initialMessages = patrolCfg && runImmediately !== false
+        ? [{
+          id: nextMsgId('msg_patrol_div_1'),
+          roleId: 'system',
+          roleName: '系统',
+          patrolRound: 1,
+          text: `── 第 1 次${roundTitleLabel} · ${formatLocalClockTime(nowDate)} ──`,
+          createdAt: now,
+        }]
+        : [];
 
-    const roundTitleLabel = patrolCfg?.trigger === 'turn_end' ? '自动推进' : '定时巡检';
-    const initialMessages = patrolCfg && runImmediately !== false
-      ? [{
-        id: `msg_patrol_div_1_${Date.now()}`,
-        roleId: 'system',
-        roleName: '系统',
-        patrolRound: 1,
-        text: `── 第 1 次${roundTitleLabel} · ${formatLocalClockTime(nowDate)} ──`,
+      const defaultMax = patrolCfg ? 1 : (roster.template.defaultMaxTurns || 6);
+      const record = {
+        id: debateId,
+        sessionId,
+        cwd,
+        mode: roster.mode,
+        topic: cleanTopic,
+        sharedGoal: String(topic ?? '').trim(),
+        templateId: roster.template.id,
+        phase: patrolCfg ? (runImmediately === false ? 'completed' : 'free_debate') : 'blind_round',
+        maxTurns: Math.max(1, Math.min(30, Number(maxTurns) || defaultMax)),
+        turnCount: 0,
+        consecutiveMentionHops: 0,
+        reopenCount: 0,
+        patrol: patrolCfg,
+        enableEvidence: Boolean(enableEvidence && (cwd || patrolCfg || sessionEvents.length > 0)),
+        workspaceBrief,
+        taskModelOverrides,
+        moderator: {
+          id: roster.moderator.id,
+          name: roster.moderator.name,
+          avatar: roster.moderator.avatar || '主',
+          badge: roster.moderator.badge,
+        },
+        participants: roster.participants.map(r => ({
+          id: r.id,
+          name: r.name,
+          avatar: r.avatar || r.name.slice(0, 1),
+          badge: r.badge,
+          task: r.task || '',
+          description: r.description || '',
+          systemPrompt: r.systemPrompt || '',
+          routeOverride: r.routeOverride || null,
+          isSkeptic: Boolean(r.isSkeptic),
+        })),
+        blindEntries: [],
+        roleAnchors: {},
+        verifiedPathRegistry: [],
+        messages: initialMessages,
+        synthesis: null,
         createdAt: now,
-      }]
-      : [];
+        updatedAt: now,
+      };
 
-    const defaultMax = patrolCfg ? 1 : (roster.template.defaultMaxTurns || 6);
-    const record = {
-      id: debateId,
-      sessionId,
-      cwd,
-      mode: roster.mode,
-      topic: cleanTopic,
-      sharedGoal: String(topic ?? '').trim(),
-      templateId: roster.template.id,
-      phase: patrolCfg ? (runImmediately === false ? 'completed' : 'free_debate') : 'blind_round',
-      maxTurns: Math.max(1, Math.min(30, Number(maxTurns) || defaultMax)),
-      turnCount: 0,
-      consecutiveMentionHops: 0,
-      reopenCount: 0,
-      patrol: patrolCfg,
-      enableEvidence: Boolean(enableEvidence && (cwd || patrolCfg || sessionEvents.length > 0)),
-      workspaceBrief,
-      taskModelOverrides,
-      moderator: {
-        id: roster.moderator.id,
-        name: roster.moderator.name,
-        avatar: roster.moderator.avatar || '主',
-        badge: roster.moderator.badge,
-      },
-      participants: roster.participants.map(r => ({
-        id: r.id,
-        name: r.name,
-        avatar: r.avatar || r.name.slice(0, 1),
-        badge: r.badge,
-        task: r.task || '',
-        description: r.description || '',
-        systemPrompt: r.systemPrompt || '',
-        routeOverride: r.routeOverride || null,
-        isSkeptic: Boolean(r.isSkeptic),
-      })),
-      blindEntries: [],
-      roleAnchors: {},
-      verifiedPathRegistry: [],
-      messages: initialMessages,
-      synthesis: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    if (patrolCfg && runImmediately === false) {
-      this.#syncPatrolTimer(record);
-      if (cwd) await saveDebateRecord(cwd, record);
-      this.latestDebateBySession.set(sessionId, debateId);
-      this.emit(sessionId, 'debate/state', { debateId, phase: record.phase, record });
-      return { debateId, record, completion: Promise.resolve(record) };
-    }
-
-    if (cwd) await saveDebateRecord(cwd, record);
-    this.latestDebateBySession.set(sessionId, debateId);
-    if (patrolCfg?.enabled && patrolCfg.trigger === 'turn_end') {
-      this.patrolRecords.set(debateId, record);
-    }
-
-    const runState = this.#createRunController(debateId, record, roster, settings, {
-      patrolRound: patrolCfg?.runCount || 0,
-    });
-    this.activeRuns.set(debateId, runState);
-
-    runState.promise = this.#driveDebateLifecycle(runState).finally(() => {
-      if (this.activeRuns.get(debateId) === runState) {
-        this.activeRuns.delete(debateId);
+      if (patrolCfg && runImmediately === false) {
+        this.#syncPatrolTimer(record);
+        if (cwd) await saveDebateRecord(cwd, record);
+        setBoundedMap(this.latestDebateBySession, sessionId, debateId);
+        this.emit(sessionId, 'debate/state', { debateId, phase: record.phase, record });
+        return { debateId, record, completion: Promise.resolve(record) };
       }
-    });
 
-    this.emit(sessionId, 'debate/state', { debateId, phase: record.phase, record });
-    return { debateId, record, completion: runState.promise };
+      if (cwd) await saveDebateRecord(cwd, record);
+      setBoundedMap(this.latestDebateBySession, sessionId, debateId);
+      if (patrolCfg?.enabled && patrolCfg.trigger === 'turn_end') {
+        this.patrolRecords.set(debateId, record);
+      }
+
+      const runState = this.#createRunController(debateId, record, roster, settings, {
+        patrolRound: patrolCfg?.runCount || 0,
+      });
+      this.activeRuns.set(debateId, runState);
+
+      runState.promise = this.#driveDebateLifecycle(runState).finally(() => {
+        if (this.activeRuns.get(debateId) === runState) {
+          this.activeRuns.delete(debateId);
+        }
+      });
+
+      this.emit(sessionId, 'debate/state', { debateId, phase: record.phase, record });
+      return { debateId, record, completion: runState.promise };
+    } finally {
+      if (startLockKey) {
+        this.pendingLocks.delete(startLockKey);
+      }
+    }
   }
 
   interject(debateId, {
@@ -705,7 +815,7 @@ export class DebateEngine {
       : extractRoleMentions(clean, run.roster.participants, 'user');
 
     const msg = {
-      id: `msg_user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: nextMsgId('msg_user'),
       roleId: 'user',
       roleName: senderName,
       roleAvatar: senderAvatar,
@@ -743,40 +853,63 @@ export class DebateEngine {
       return { debateId: targetId, message: msg, activeDebate: this.activeRuns.get(targetId).record };
     }
 
-    const record = await this.getSessionDebateSnapshot(cwd, sessionId, targetId);
-    if (!record) {
-      throw new Error('未找到当前群聊记录，请先新建一个群聊。');
+    const opLockKey = targetId ? `debate:${targetId}` : `session:${sessionId || cwd || 'default'}`;
+    if (this.pendingLocks.has(opLockKey)) {
+      throw new Error('该群聊正在唤醒处理上一条请求，请稍候重试。');
     }
+    this.pendingLocks.add(opLockKey);
+    let secondaryLockKey = '';
 
-    const settings = await readGlobalSettings({ globalDir: this.globalDir });
-    const roster = this.#rebuildRosterFromRecord(record, settings);
-    const validMentions = Array.isArray(mentions) && mentions.length > 0
-      ? mentions
-      : extractRoleMentions(clean, roster.participants, 'user');
+    try {
+      const record = await this.getSessionDebateSnapshot(cwd, sessionId, targetId);
+      if (!record) {
+        throw new Error('未找到当前群聊记录，请先新建一个群聊。');
+      }
+      if (this.activeRuns.has(record.id)) {
+        const msg = this.interject(record.id, { text: clean, mentions, senderName, senderAvatar, senderBadge });
+        return { debateId: record.id, message: msg, activeDebate: this.activeRuns.get(record.id).record };
+      }
+      if (`debate:${record.id}` !== opLockKey) {
+        secondaryLockKey = `debate:${record.id}`;
+        if (this.pendingLocks.has(secondaryLockKey)) {
+          throw new Error('该群聊正在唤醒处理上一条请求，请稍候重试。');
+        }
+        this.pendingLocks.add(secondaryLockKey);
+      }
 
-    const msg = {
-      id: `msg_user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      roleId: 'user',
-      roleName: senderName,
-      roleAvatar: senderAvatar,
-      roleBadge: senderBadge,
-      text: clean,
-      mentions: validMentions,
-      createdAt: new Date().toISOString(),
-    };
+      const settings = await readGlobalSettings({ globalDir: this.globalDir });
+      const roster = this.#rebuildRosterFromRecord(record, settings);
+      const validMentions = Array.isArray(mentions) && mentions.length > 0
+        ? mentions
+        : extractRoleMentions(clean, roster.participants, 'user');
 
-    record.messages.push(msg);
-    this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: msg });
-    this.#clearPatrolTimer(record.id);
+      const msg = {
+        id: nextMsgId('msg_user'),
+        roleId: 'user',
+        roleName: senderName,
+        roleAvatar: senderAvatar,
+        roleBadge: senderBadge,
+        text: clean,
+        mentions: validMentions,
+        createdAt: new Date().toISOString(),
+      };
 
-    const resumed = await this.#resumeRecordLifecycle(record, roster, settings, {
-      cwd: cwd || record.cwd,
-      sessionId: sessionId || record.sessionId,
-      extraTurns: record.patrol ? 1 : Math.max(1, Math.min(20, Number(extraTurns) || (validMentions.length > 0 ? 2 : 3))),
-      skipSynthesis: Boolean(record.synthesis),
-      pendingUserMessages: [msg],
-    });
-    return { debateId: record.id, message: msg, activeDebate: resumed.record, completion: resumed.completion };
+      record.messages.push(msg);
+      this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: msg });
+      this.#clearPatrolTimer(record.id);
+
+      const resumed = await this.#resumeRecordLifecycle(record, roster, settings, {
+        cwd: cwd || record.cwd,
+        sessionId: sessionId || record.sessionId,
+        extraTurns: record.patrol ? 1 : Math.max(1, Math.min(20, Number(extraTurns) || (validMentions.length > 0 ? 2 : 3))),
+        skipSynthesis: Boolean(record.synthesis),
+        pendingUserMessages: [msg],
+      });
+      return { debateId: record.id, message: msg, activeDebate: resumed.record, completion: resumed.completion };
+    } finally {
+      if (secondaryLockKey) this.pendingLocks.delete(secondaryLockKey);
+      this.pendingLocks.delete(opLockKey);
+    }
   }
 
   async continueDebate({ cwd, sessionId, debateId = '', extraTurns = 4, isPatrolTick = false } = {}) {
@@ -798,7 +931,7 @@ export class DebateEngine {
       liveRun.forceConverge = false;
       liveRun.record.maxTurns = Math.min(60, (Number(liveRun.record.maxTurns) || 6) + add);
       const sysMsg = {
-        id: `msg_sys_${Date.now()}`,
+        id: nextMsgId('msg_sys'),
         roleId: 'system',
         roleName: '系统',
         text: `已扩容 +${add} 步（当前上限 ${liveRun.record.maxTurns} 步）`,
@@ -816,61 +949,113 @@ export class DebateEngine {
       };
     }
 
-    const record = await this.getSessionDebateSnapshot(cwd, sessionId, targetId);
-    if (!record) {
-      throw new Error('未找到可继续的群聊会话，请先新建群聊。');
+    const opLockKey = targetId ? `debate:${targetId}` : `session:${sessionId || cwd || 'default'}`;
+    if (this.pendingLocks.has(opLockKey)) {
+      if (isPatrolTick) {
+        return {
+          debateId: targetId,
+          activeDebate: null,
+          extendedLive: false,
+          skippedBusy: true,
+          completion: Promise.resolve(null),
+        };
+      }
+      throw new Error('该群聊正在处理上一条续聊请求，请勿重复提交。');
     }
+    this.pendingLocks.add(opLockKey);
+    let secondaryLockKey = '';
 
-    this.#clearPatrolTimer(record.id);
-    const settings = await readGlobalSettings({ globalDir: this.globalDir });
-    const roster = this.#rebuildRosterFromRecord(record, settings);
-    const nowDate = new Date();
-    const nowIso = nowDate.toISOString();
+    try {
+      const record = await this.getSessionDebateSnapshot(cwd, sessionId, targetId);
+      if (!record) {
+        throw new Error('未找到可继续的群聊会话，请先新建群聊。');
+      }
+      if (this.activeRuns.has(record.id)) {
+        const runningNow = this.activeRuns.get(record.id);
+        if (isPatrolTick) {
+          this.#syncPatrolTimer(runningNow.record);
+          return {
+            debateId: runningNow.debateId,
+            activeDebate: runningNow.record,
+            extendedLive: false,
+            skippedBusy: true,
+            completion: runningNow.promise,
+          };
+        }
+        throw new Error('该群聊已在运行中。');
+      }
+      if (`debate:${record.id}` !== opLockKey) {
+        secondaryLockKey = `debate:${record.id}`;
+        if (this.pendingLocks.has(secondaryLockKey)) {
+          if (isPatrolTick) {
+            return {
+              debateId: record.id,
+              activeDebate: record,
+              extendedLive: false,
+              skippedBusy: true,
+              completion: Promise.resolve(record),
+            };
+          }
+          throw new Error('该群聊正在处理上一条续聊请求，请勿重复提交。');
+        }
+        this.pendingLocks.add(secondaryLockKey);
+      }
 
-    let patrolRound = 0;
-    let sysMsg;
-    if (isPatrolTick) {
-      patrolRound = (record.patrol?.runCount || 0) + 1;
-      record.patrol = normalizePatrolConfig({
-        ...(record.patrol || { enabled: false }),
-        runCount: patrolRound,
-        nextRunAt: null,
-      }, record.patrol);
-      const tickLabel = record.patrol.trigger === 'turn_end' ? '自动推进' : '定时巡检';
-      sysMsg = {
-        id: `msg_patrol_div_${patrolRound}_${Date.now()}`,
-        roleId: 'system',
-        roleName: '系统',
+      this.#clearPatrolTimer(record.id);
+      const settings = await readGlobalSettings({ globalDir: this.globalDir });
+      const roster = this.#rebuildRosterFromRecord(record, settings);
+      const nowDate = new Date();
+      const nowIso = nowDate.toISOString();
+
+      let patrolRound = 0;
+      let sysMsg;
+      if (isPatrolTick) {
+        patrolRound = (record.patrol?.runCount || 0) + 1;
+        record.patrol = normalizePatrolConfig({
+          ...(record.patrol || { enabled: false }),
+          runCount: patrolRound,
+          nextRunAt: null,
+        }, record.patrol);
+        const tickLabel = record.patrol.trigger === 'turn_end' ? '自动推进' : '定时巡检';
+        sysMsg = {
+          id: nextMsgId(`msg_patrol_div_${patrolRound}`),
+          roleId: 'system',
+          roleName: '系统',
+          patrolRound,
+          text: `── 第 ${patrolRound} 次${tickLabel} · ${formatLocalClockTime(nowDate)} ──`,
+          createdAt: nowIso,
+        };
+      } else {
+        sysMsg = {
+          id: nextMsgId('msg_sys'),
+          roleId: 'system',
+          roleName: '系统',
+          milestoneKind: 'group-lifecycle',
+          text: `已续加 ${add} 步，群成员继续深入讨论`,
+          createdAt: nowIso,
+        };
+      }
+
+      record.messages.push(sysMsg);
+      this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: sysMsg });
+
+      const resumed = await this.#resumeRecordLifecycle(record, roster, settings, {
+        cwd: cwd || record.cwd,
+        sessionId: sessionId || record.sessionId,
+        extraTurns: add,
+        skipBlindRound: !isPatrolTick,
         patrolRound,
-        text: `── 第 ${patrolRound} 次${tickLabel} · ${formatLocalClockTime(nowDate)} ──`,
-        createdAt: nowIso,
+      });
+      return {
+        debateId: record.id,
+        activeDebate: resumed.record,
+        extendedLive: false,
+        completion: resumed.completion,
       };
-    } else {
-      sysMsg = {
-        id: `msg_sys_${Date.now()}`,
-        roleId: 'system',
-        roleName: '系统',
-        text: `已续加 ${add} 步，群成员继续深入讨论`,
-        createdAt: nowIso,
-      };
+    } finally {
+      if (secondaryLockKey) this.pendingLocks.delete(secondaryLockKey);
+      this.pendingLocks.delete(opLockKey);
     }
-
-    record.messages.push(sysMsg);
-    this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: sysMsg });
-
-    const resumed = await this.#resumeRecordLifecycle(record, roster, settings, {
-      cwd: cwd || record.cwd,
-      sessionId: sessionId || record.sessionId,
-      extraTurns: add,
-      skipBlindRound: !isPatrolTick,
-      patrolRound,
-    });
-    return {
-      debateId: record.id,
-      activeDebate: resumed.record,
-      extendedLive: false,
-      completion: resumed.completion,
-    };
   }
 
   async updatePatrol({ cwd, sessionId, debateId = '', patch = {} } = {}) {
@@ -925,7 +1110,7 @@ export class DebateEngine {
     const recentDebates = cwd ? await listDebateRecords(cwd, 15) : [];
     const activeDebate = recentDebates[0] || null;
     if (sessionId && activeDebate) {
-      this.latestDebateBySession.set(sessionId, activeDebate.id);
+      setBoundedMap(this.latestDebateBySession, sessionId, activeDebate.id);
     }
     if (sessionId) {
       this.emit(sessionId, 'debate/deleted', { debateId: targetId, activeDebate });
@@ -985,49 +1170,73 @@ export class DebateEngine {
     logExcerpt = '',
     extraTurns = 4,
   }) {
-    const record = await this.getSessionDebateSnapshot(cwd, sessionId, debateId);
-    if (!record) {
-      throw new Error('未找到可回流的群聊记录，请先发起一次群聊。');
-    }
-    if (this.activeRuns.has(record.id)) {
+    const targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
+    if (targetId && this.activeRuns.has(targetId)) {
       throw new Error('该群聊正在运行中，请直接发送消息或等待本轮结束后再回流。');
     }
+    const opLockKey = targetId ? `debate:${targetId}` : `session:${sessionId || cwd || 'default'}`;
+    if (this.pendingLocks.has(opLockKey)) {
+      throw new Error('该群聊正在处理回流请求，请勿重复提交。');
+    }
+    this.pendingLocks.add(opLockKey);
+    let secondaryLockKey = '';
 
-    const settings = await readGlobalSettings({ globalDir: this.globalDir });
-    const roster = this.#rebuildRosterFromRecord(record, settings);
+    try {
+      const record = await this.getSessionDebateSnapshot(cwd, sessionId, debateId);
+      if (!record) {
+        throw new Error('未找到可回流的群聊记录，请先发起一次群聊。');
+      }
+      if (this.activeRuns.has(record.id)) {
+        throw new Error('该群聊正在运行中，请直接发送消息或等待本轮结束后再回流。');
+      }
+      if (`debate:${record.id}` !== opLockKey) {
+        secondaryLockKey = `debate:${record.id}`;
+        if (this.pendingLocks.has(secondaryLockKey)) {
+          throw new Error('该群聊正在处理回流请求，请勿重复提交。');
+        }
+        this.pendingLocks.add(secondaryLockKey);
+      }
 
-    const ledgerSummary = Array.isArray(ledgerEntries) && ledgerEntries.length > 0
-      ? ledgerEntries.slice(-5).map(e => `- [${e.verdict}] ${e.hypothesisOrChange} => 结果: ${e.metrics}`).join('\n')
-      : '(暂无台账记录)';
+      const settings = await readGlobalSettings({ globalDir: this.globalDir });
+      const roster = this.#rebuildRosterFromRecord(record, settings);
 
-    const feedbackLines = [
-      '### 执行结果回流与未达预期会诊请求',
-      userNote ? `**用户说明**：${userNote.trim()}` : '',
-      auditSummary ? `**最近督导审计摘要**：\n${auditSummary.trim()}` : '',
-      `**近期验证台账**：\n${ledgerSummary}`,
-      gitDiffStat ? `**代码变更摘要 (Git Diff)**：\n\`\`\`text\n${gitDiffStat.slice(0, 3500)}\n\`\`\`` : '',
-      logExcerpt ? `**运行/测试日志关键片段**：\n\`\`\`text\n${logExcerpt.slice(0, 3500)}\n\`\`\`` : '',
-      '',
-      '请全体成员对照各自判断与上述真实运行现象，进行根因复盘并给出修正后的下一步方案！',
-    ].filter(Boolean).join('\n\n');
+      const ledgerSummary = Array.isArray(ledgerEntries) && ledgerEntries.length > 0
+        ? ledgerEntries.slice(-5).map(e => `- [${e.verdict}] ${e.hypothesisOrChange} => 结果: ${e.metrics}`).join('\n')
+        : '(暂无台账记录)';
 
-    record.messages.push({
-      id: `msg_emp_${Date.now()}`,
-      roleId: 'empirical-feedback',
-      roleName: '结果回流反馈',
-      roleAvatar: '回',
-      roleBadge: 'FEEDBACK',
-      text: feedbackLines,
-      mentions: [],
-      createdAt: new Date().toISOString(),
-    });
+      const feedbackLines = [
+        '### 执行结果回流与未达预期会诊请求',
+        userNote ? `**用户说明**：${userNote.trim()}` : '',
+        auditSummary ? `**最近督导审计摘要**：\n${auditSummary.trim()}` : '',
+        `**近期验证台账**：\n${ledgerSummary}`,
+        gitDiffStat ? `**代码变更摘要 (Git Diff)**：\n\`\`\`text\n${gitDiffStat.slice(0, 3500)}\n\`\`\`` : '',
+        logExcerpt ? `**运行/测试日志关键片段**：\n\`\`\`text\n${logExcerpt.slice(0, 3500)}\n\`\`\`` : '',
+        '',
+        '请全体成员对照各自判断与上述真实运行现象，进行根因复盘并给出修正后的下一步方案！',
+      ].filter(Boolean).join('\n\n');
 
-    record.reopenCount = (record.reopenCount || 0) + 1;
-    return this.#resumeRecordLifecycle(record, roster, settings, {
-      cwd: cwd || record.cwd,
-      sessionId: sessionId || record.sessionId,
-      extraTurns: Math.max(2, Math.min(12, Number(extraTurns) || 4)),
-    });
+      record.messages.push({
+        id: nextMsgId('msg_emp'),
+        roleId: 'empirical-feedback',
+        roleName: '结果回流反馈',
+        roleAvatar: '回',
+        roleBadge: 'FEEDBACK',
+        milestoneKind: 'group-lifecycle',
+        text: feedbackLines,
+        mentions: [],
+        createdAt: new Date().toISOString(),
+      });
+
+      record.reopenCount = (record.reopenCount || 0) + 1;
+      return await this.#resumeRecordLifecycle(record, roster, settings, {
+        cwd: cwd || record.cwd,
+        sessionId: sessionId || record.sessionId,
+        extraTurns: Math.max(2, Math.min(12, Number(extraTurns) || 4)),
+      });
+    } finally {
+      if (secondaryLockKey) this.pendingLocks.delete(secondaryLockKey);
+      this.pendingLocks.delete(opLockKey);
+    }
   }
 
   #rebuildRosterFromRecord(record, settings) {
@@ -1056,7 +1265,7 @@ export class DebateEngine {
     record.consecutiveMentionHops = 0;
     record.updatedAt = new Date().toISOString();
     if (record.cwd) await saveDebateRecord(record.cwd, record);
-    if (record.sessionId) this.latestDebateBySession.set(record.sessionId, record.id);
+    if (record.sessionId) setBoundedMap(this.latestDebateBySession, record.sessionId, record.id);
 
     const runState = this.#createRunController(record.id, record, roster, settings, {
       skipBlindRound,
@@ -1134,10 +1343,12 @@ export class DebateEngine {
   #enqueuePersist(run) {
     run.saveChain = run.saveChain
       .then(async () => {
+        if (this.disposed) return;
         run.record.updatedAt = new Date().toISOString();
-        if (run.record.cwd) {
+        if (run.record.cwd && !this.disposed) {
           await saveDebateRecord(run.record.cwd, run.record);
         }
+        if (this.disposed) return;
         this.emit(run.record.sessionId, 'debate/state', {
           debateId: run.debateId,
           phase: run.record.phase,
@@ -1201,6 +1412,11 @@ export class DebateEngine {
       record.phase = run.abortController.signal.aborted ? 'aborted' : 'error';
       record.lastError = error instanceof Error ? error.message : String(error);
       if (record.patrol && !run.abortController.signal.aborted) {
+        // Roll back pre-incremented runCount so a transient LLM error/timeout on the final run
+        // does not permanently disable the patrol via runCount >= maxRuns!
+        if (run.patrolRound > 0 && record.patrol.runCount >= run.patrolRound) {
+          record.patrol.runCount = Math.max(0, record.patrol.runCount - 1);
+        }
         this.#syncPatrolTimer(record);
       }
       await this.#enqueuePersist(run);
@@ -1297,7 +1513,7 @@ export class DebateEngine {
     maxQueries = 2,
     system = '',
     userText = '',
-    tempId = `turn_${Date.now()}_${role.id}`,
+    tempId = nextMsgId(`turn_${role.id}`),
     maxTokens = 1300,
     isBlindOpening = false,
     routingReason,
@@ -1338,8 +1554,8 @@ export class DebateEngine {
 
     const entry = {
       id: isBlindOpening
-        ? `msg_blind_${role.id}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`
-        : `msg_${Date.now()}_${role.id}`,
+        ? nextMsgId(`msg_blind_${role.id}`)
+        : nextMsgId(`msg_${role.id}`),
       roleId: role.id,
       roleName: role.name,
       roleAvatar: role.avatar || role.name.slice(0, 1),
@@ -1407,7 +1623,7 @@ export class DebateEngine {
         senderBadge: 'BOT',
       });
       if (sessionId && prevLatest === botRecord.id) {
-        this.latestDebateBySession.set(sessionId, botRecord.id);
+        setBoundedMap(this.latestDebateBySession, sessionId, botRecord.id);
       }
       return {
         dispatched: true,
@@ -1429,7 +1645,7 @@ export class DebateEngine {
       botRecord.patrol.targetDebateId = started.debateId;
     }
     if (sessionId && prevLatest === botRecord.id) {
-      this.latestDebateBySession.set(sessionId, botRecord.id);
+      setBoundedMap(this.latestDebateBySession, sessionId, botRecord.id);
     }
     return {
       dispatched: true,
@@ -1516,7 +1732,7 @@ export class DebateEngine {
       maxQueries: 2,
       system,
       userText: userPrompt,
-      tempId: `patrol_${run.patrolRound || record.turnCount + 1}_${role.id}`,
+      tempId: nextMsgId(`patrol_${run.patrolRound || record.turnCount + 1}_${role.id}`),
       maxTokens: 700,
       isBlindOpening: false,
       routingReason: userFollowUp ? 'human-mention' : (isBotMode ? 'bot-turn-end' : 'patrol-tick'),
@@ -1529,6 +1745,27 @@ export class DebateEngine {
     });
 
     if (!record.patrol || !meta) return;
+
+    if (meta.isEmptyOutput) {
+      const failedRound = run.patrolRound || record.patrol.runCount || 1;
+      if (isTick && record.patrol.runCount > 0) {
+        record.patrol.runCount = Math.max(0, record.patrol.runCount - 1);
+      }
+      record.patrol.lastVerdict = 'WARN';
+      const emptyTip = {
+        id: nextMsgId(`msg_patrol_warn_${failedRound}`),
+        roleId: 'system',
+        roleName: '系统',
+        patrolRound: failedRound,
+        milestoneKind: 'anomaly',
+        text: `第 ${failedRound} 次${isBotMode ? '推进' : '巡检'}：模型返回为空，本次不消耗轮次上限，将在下一周期自动重试`,
+        createdAt: new Date().toISOString(),
+      };
+      record.messages.push(emptyTip);
+      this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: emptyTip });
+      return;
+    }
+
     record.patrol.lastVerdict = meta.verdict;
     const reachedCap = isTick && record.patrol.runCount >= record.patrol.maxRuns;
     if (meta.verdict === 'DONE' || reachedCap) {
@@ -1565,16 +1802,22 @@ export class DebateEngine {
       const roundNo = run.patrolRound || record.patrol.runCount || 1;
       const actionLabel = isBotMode ? '推进' : '巡检';
       const statusParts = [];
+      let milestoneKind = '';
       if (meta.verdict === 'DONE') {
         statusParts.push(`目标已达成，自动${actionLabel}已结束`);
+        milestoneKind = 'done';
       } else if (notifiedMain) {
         statusParts.push(isBotMode ? '已向主对话派发下一步任务' : '检测到异常 · 已向主对话发送提醒');
+        milestoneKind = 'dispatch-main';
       } else if (groupDispatch?.dispatched) {
         statusParts.push(`已向群聊「${(groupDispatch.topic || '').slice(0, 16)}」派发任务`);
+        milestoneKind = 'dispatch-group';
       } else if (meta.verdict === 'ANOMALY') {
         statusParts.push('检测到停滞或异常');
+        milestoneKind = 'anomaly';
       } else if (isTick) {
         statusParts.push(`正常跟进中${reachedCap ? '（已达轮数上限，自动停止）' : ''}`);
+        if (reachedCap) milestoneKind = 'done';
       }
       if (reachedCap && meta.verdict !== 'DONE' && (notifiedMain || groupDispatch?.dispatched)) {
         statusParts.push('已达轮数上限并停机');
@@ -1582,10 +1825,11 @@ export class DebateEngine {
 
       if (statusParts.length > 0) {
         const summaryTip = {
-          id: `msg_patrol_sum_${roundNo}_${Date.now()}`,
+          id: nextMsgId(`msg_patrol_sum_${roundNo}`),
           roleId: 'system',
           roleName: '系统',
           patrolRound: roundNo,
+          ...(milestoneKind ? { milestoneKind } : {}),
           ...(groupDispatch?.debateId ? { linkedDebateId: groupDispatch.debateId } : {}),
           text: `${isTick ? `第 ${roundNo} 次${actionLabel}：` : `${actionLabel}跟进：`}${statusParts.join(' · ')}`,
           createdAt: new Date().toISOString(),

@@ -9,7 +9,7 @@
 已取得本地 `.tgz` 时，可在 PowerShell 中执行：
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-grill-0.2.0.tgz" -ErrorAction Stop).Path
+$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-grill-0.2.1.tgz" -ErrorAction Stop).Path
 dsh plugin --profile desktop add "$archive"
 ```
 
@@ -17,20 +17,20 @@ dsh plugin --profile desktop add "$archive"
 
 ## 第一次使用
 
-输入框右侧展示紧凑的 `[⚡ P&G | ▾]` 组合胶囊（可通过 `showComposerCapsule` 配置隐藏）：
+输入框右侧展示紧凑极简的 `[P&G | ▾]` 组合胶囊（可通过 `showComposerCapsule` 配置隐藏）：
 
 | 开关 | 用途 |
 | --- | --- |
 | `P&G` | 同时切换计划模式和 Grill-Me。适合需要先澄清再提交计划的任务。 |
-| `▾ → Plan` | 只切换 DSH 计划模式（单开时自动外露 `Plan` 徽章）。 |
-| `▾ → Grill` | 只切换 Grill-Me（单开时自动外露 `Grill` 徽章）。适合先梳理取舍，不急于起草计划。 |
+| `▾ → Plan` | 只切换 DSH 计划模式（单开时自动外露 `Plan` 状态圆点徽章）。 |
+| `▾ → Grill` | 只切换 Grill-Me（单开时自动外露 `Grill` 状态圆点徽章）。适合先梳理取舍，不急于起草计划。 |
 
 在新会话点击 `P&G`，再发出需求。Grill-Me 会提示 Agent 先查可核实的事实，沿决策树一次澄清一个关键问题，并把推荐项放在前面。只想使用访谈时，在输入框发送 `/grill-me`，也可在命令后直接附上需求。
 
 ### 退出与限制
 
 - 发送 `/grill-me off` 手动退出访谈；关闭命令不接受附件。
-- 两种模式同时开启时，计划获批或 `/plan off` 使计划模式退出后，Grill-Me 也随之关闭。只开 Grill-Me 时，可以用 `Grill` 开关或关闭命令退出。
+- 默认开启 `autoExitWithPlan = true`：两种模式同时开启时，计划获批或 `/plan off` 使计划模式退出后，Grill-Me 也随之自动关闭；若在设置中将 `autoExitWithPlan` 设为 `false`，计划模式退出后仍会保持 Grill-Me 激活。
 - Grill-Me 引导提问和澄清，不代替 DSH 的计划审批。
 
 ## 许可证

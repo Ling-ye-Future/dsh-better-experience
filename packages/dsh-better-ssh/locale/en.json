@@ -114,6 +114,7 @@
   "error_cross_device": "Moving between remote devices is not supported.",
   "error_unsupported": "The host cannot perform this operation on the item.",
   "hostAccessTitle": "SSH host access",
+  "accessManage": "Access",
   "hostsLockedSummary": "No SSH hosts are unlocked for this session (locked by default).",
   "hostsOpenPrefix": "Unlocked SSH hosts in this session:",
   "noConfiguredHosts": "No SSH hosts are configured in the SSH plugin yet.",

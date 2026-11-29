@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-git",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "private": true,
   "description": "Git source-control sidebar for the DSH web client: Host HTTP routes over Connection's /api channel plus a right-Sidebar tab.",
   "type": "module",
@@ -51,8 +51,16 @@
     }
   },
   "files": [
-    "lib/**/*.js",
-    "lib/**/*.d.ts",
+    "lib/index.js",
+    "lib/index.d.ts",
+    "lib/service.js",
+    "lib/service.d.ts",
+    "lib/client.js",
+    "lib/client-entry.d.ts",
+    "lib/host/**/*.js",
+    "lib/host/**/*.d.ts",
+    "lib/shared/**/*.js",
+    "lib/shared/**/*.d.ts",
     "locale/*.json",
     "icon.svg",
     "cordis.patch.yml",

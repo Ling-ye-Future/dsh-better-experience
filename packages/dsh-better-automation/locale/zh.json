@@ -260,6 +260,12 @@
     "orchSeatDefaultModel": "跟随主模型",
     "orchEmptyTriggerNode": "+ 配置自动推进 / 巡检",
     "orchEmptyTriggerSub": "点击新建监听 Bot 或定时巡检",
+    "selfRoleLabel": "我",
+    "handoffDeliveredBanner": "已将结论发送至主对话",
+    "handoffFailedBanner": "未能投递至主对话（请确认当前会话可用后重试）",
+    "auditCompletedBanner": "巡检完成：{verdict}",
+    "reopenedEmpiricalBanner": "已携带最新 Diff 与运行日志回群继续讨论",
+    "presetsSavedBanner": "预设配置已保存",
     "actionFailed": "操作执行失败"
   }
 }

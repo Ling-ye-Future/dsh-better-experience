@@ -490,6 +490,7 @@ function betterSidebarDescriptor(records: Recorded[]): {
   id: string
   title: unknown
   description: unknown
+  icon?: unknown
   single?: boolean
   component: (props: { scope: { sessionId: string } }) => unknown
 } {
@@ -538,6 +539,7 @@ test('the better-sidebar tab carries a non-colliding id and a session-scoped bod
   assert.equal(typeof descriptor.title, 'function')
   assert.equal((descriptor.title as () => string)(), 'title', 'the title is the translated tab title')
   assert.equal(typeof descriptor.description, 'function')
+  assert.equal(typeof descriptor.icon, 'function', 'betterSidebar.registerTab receives an icon factory')
 
   // The panel's Session id comes from better-sidebar's `scope` prop, not from a
   // session-scoped slot inject — so the component must forward it, which is what

@@ -1,49 +1,126 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  buildRemoteCommandExecutor,
+  ensureStyles,
+  readClientService,
+  resolveHostApiUrl,
+  setComposerHubActive,
+} from '@local/dsh-better-shared/client';
+import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
-import { SUITE_MODULES } from './catalog.js';
+import { SUITE_CATEGORIES, SUITE_MODULES } from './catalog.js';
 import css from './suite.css';
 
 const PLUGIN_ID = '@local/dsh-better-experience';
 const LOCALE_NS = 'betterExperience';
 const SLOT_INPUT_RIGHT = 'conversation.input.right';
 const DEBATE_WORKBENCH_TAB_ID = 'agents-debate:workbench';
+const COMBINED_CSS = `${minimalistCss}\n${css}`;
+
 export const COMPOSER_HUB_FLAG = '__DSH_EXPERIENCE_COMPOSER_HUB__';
 export const COMPOSER_HUB_EVENT = 'dsh-experience-composer-hub';
 
 export const inject = ['slots', 'locale'];
 
-function ensureStyles() {
-  if (typeof document === 'undefined' || !document.head) return;
-  const selector = `style[data-plugin-css=${JSON.stringify(PLUGIN_ID)}]`;
-  if (document.head.querySelector(selector)) return;
-  const tag = document.createElement('style');
-  tag.dataset.plugin = PLUGIN_ID;
-  tag.dataset.pluginCss = PLUGIN_ID;
-  tag.textContent = css;
-  document.head.appendChild(tag);
-}
-
-function resolveApiUrl(subPath) {
-  const clean = subPath.replace(/^\/+/, '');
-  if (typeof window !== 'undefined' && window.location?.href) {
-    try {
-      return new URL(clean, window.location.href).href;
-    } catch {
-      // Fallback below.
+function createTranslator(rawT) {
+  if (typeof rawT !== 'function') {
+    return k => zh.ui[k] ?? en.ui[k] ?? k;
+  }
+  return (k) => {
+    const out = rawT(k);
+    if (out === undefined || out === null || out === k) {
+      return zh.ui[k] ?? en.ui[k] ?? k;
     }
-  }
-  return `/${clean}`;
+    return out;
+  };
 }
 
-function setComposerHubSignal(active) {
-  if (typeof window === 'undefined') return;
-  const next = Boolean(active);
-  if (Boolean(window[COMPOSER_HUB_FLAG]) === next) return;
-  window[COMPOSER_HUB_FLAG] = next;
-  if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-    window.dispatchEvent(new CustomEvent(COMPOSER_HUB_EVENT, { detail: { active: next } }));
-  }
+const INITIAL_SUITE_SNAPSHOT = {
+  loaded: false,
+  loading: false,
+  error: '',
+  config: {
+    showSettingsOverview: true,
+    showComposerHub: true,
+  },
+  modules: null,
+};
+
+let suiteSnapshot = INITIAL_SUITE_SNAPSHOT;
+let suiteInflight = null;
+let pluginMounted = false;
+const suiteListeners = new Set();
+
+function emitSuiteSnapshot(next) {
+  suiteSnapshot = next;
+  for (const listener of suiteListeners) listener();
+}
+
+function subscribeSuiteStore(listener) {
+  suiteListeners.add(listener);
+  return () => suiteListeners.delete(listener);
+}
+
+function getSuiteSnapshot() {
+  return suiteSnapshot;
+}
+
+export function resetSuiteStatusStore() {
+  suiteInflight = null;
+  emitSuiteSnapshot(INITIAL_SUITE_SNAPSHOT);
+}
+
+export async function refreshSuiteStatus(ctx = null) {
+  if (typeof fetch !== 'function') return null;
+  if (suiteInflight) return suiteInflight;
+
+  emitSuiteSnapshot({
+    ...suiteSnapshot,
+    loading: true,
+    error: '',
+  });
+
+  suiteInflight = (async () => {
+    try {
+      const res = await fetch(resolveHostApiUrl(ctx, 'better-experience/api/status'), {
+        credentials: 'same-origin',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      const showSettingsOverview = data?.config?.showSettingsOverview !== false;
+      const showComposerHub = data?.config?.showComposerHub !== false;
+      if (pluginMounted) {
+        setComposerHubActive(showComposerHub);
+      }
+      const next = {
+        loaded: true,
+        loading: false,
+        error: '',
+        config: {
+          showSettingsOverview,
+          showComposerHub,
+        },
+        modules: Array.isArray(data?.modules) ? data.modules : suiteSnapshot.modules,
+      };
+      emitSuiteSnapshot(next);
+      return next;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      emitSuiteSnapshot({
+        ...suiteSnapshot,
+        loading: false,
+        error: errMsg || 'Request failed',
+      });
+      return null;
+    } finally {
+      suiteInflight = null;
+    }
+  })();
+
+  return suiteInflight;
 }
 
 export function effectiveProjectionActive(projection) {
@@ -109,8 +186,8 @@ function ChevronIcon({ open }) {
   );
 }
 
-async function postJson(subPath, payload) {
-  const res = await fetch(resolveApiUrl(subPath), {
+async function postJson(ctx, subPath, payload) {
+  const res = await fetch(resolveHostApiUrl(ctx, subPath), {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
@@ -125,6 +202,7 @@ async function postJson(subPath, payload) {
 
 export function SuiteComposerHub(props) {
   const {
+    ctx = null,
     sessionId: injectedSessionId,
     useProjection,
     executeCommand,
@@ -132,26 +210,46 @@ export function SuiteComposerHub(props) {
     t: rawT,
     locked = false,
     defaultMenuOpen = false,
+    showComposerHub: showHubOverride,
     initialSuperviseState,
     initialDebateState,
   } = props;
   const sessionId = injectedSessionId ?? props.session?.id;
-  const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
+  const t = createTranslator(rawT);
 
-  useEffect(ensureStyles, []);
+  const suiteState = useSyncExternalStore(subscribeSuiteStore, getSuiteSnapshot, getSuiteSnapshot);
+  const showHub = typeof showHubOverride === 'boolean'
+    ? showHubOverride
+    : suiteState.config.showComposerHub;
+
+  useEffect(() => {
+    if (!showHub) return;
+    ensureStyles(PLUGIN_ID, COMBINED_CSS);
+  }, [showHub]);
 
   const projectedPlan = typeof useProjection === 'function' ? useProjection('plan') : undefined;
   const projectedGrill = typeof useProjection === 'function' ? useProjection('grill') : undefined;
   const projectedBoost = typeof useProjection === 'function' ? useProjection('boost') : undefined;
   const projectedDebate = typeof useProjection === 'function' ? useProjection('agentsDebate') : undefined;
-  const hasCoreProjections = projectedPlan !== undefined && projectedGrill !== undefined && projectedBoost !== undefined;
 
-  const [showHub, setShowHub] = useState(true);
-  const [capFlags, setCapFlags] = useState({
-    grill: true,
-    boost: true,
-    supervise: true,
-  });
+  const hasPlanGrillProjections = projectedPlan !== undefined && projectedGrill !== undefined;
+  const hasBoostProjection = projectedBoost !== undefined;
+
+  const storeModules = suiteState.modules;
+  const grillModEnabled = Array.isArray(storeModules)
+    ? storeModules.some(m => m.packageName === '@local/dsh-better-grill' && m.state !== 'disabled')
+    : true;
+  const toolkitModEnabled = Array.isArray(storeModules)
+    ? storeModules.some(m => m.packageName === '@local/dsh-better-toolkit' && m.state !== 'disabled')
+    : true;
+  const automationModEnabled = Array.isArray(storeModules)
+    ? storeModules.some(m => (m.packageName === '@local/dsh-better-automation' || m.packageName === '@local/dsh-better-debate') && m.state !== 'disabled')
+    : true;
+
+  const [boostConfigEnabled, setBoostConfigEnabled] = useState(true);
+  const [superviseConfigEnabled, setSuperviseConfigEnabled] = useState(true);
+  const [debateConfigEnabled, setDebateConfigEnabled] = useState(true);
+  const [autoExitWithPlan, setAutoExitWithPlan] = useState(true);
   const [fallbackModes, setFallbackModes] = useState({
     plan: { active: false, pending: false },
     grill: { active: false, pending: false },
@@ -174,44 +272,74 @@ export function SuiteComposerHub(props) {
     return () => { mountedRef.current = false; };
   }, []);
 
-  // Probe suite module status & showComposerHub setting once on mount
+  // Auto-clear floating error toast after 4,000ms so composer layout stays clean.
   useEffect(() => {
-    if (typeof fetch !== 'function') return undefined;
+    if (!error || typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setError(''), 4000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
+  // Ensure suite status is probed once if SuiteComposerHub mounts standalone before apply(ctx).
+  useEffect(() => {
+    if (!suiteState.loaded && !suiteState.loading && typeof fetch === 'function') {
+      void refreshSuiteStatus(ctx);
+    }
+  }, [ctx, suiteState.loaded, suiteState.loading]);
+
+  // One-shot check of agent-toolkit enableBoost when live boost projection is already available.
+  useEffect(() => {
+    if (!sessionId || !showHub || !toolkitModEnabled || !hasBoostProjection || typeof fetch !== 'function') {
+      return undefined;
+    }
     let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch(resolveApiUrl('better-experience/api/status'), { credentials: 'same-origin' });
-        if (!res.ok || cancelled) return;
-        const data = await res.json();
-        if (cancelled || !data?.ok) return;
-        const hubEnabled = data.config?.showComposerHub !== false;
-        setShowHub(hubEnabled);
-        setComposerHubSignal(hubEnabled);
-        if (Array.isArray(data.modules)) {
-          const isModActive = pkg => data.modules.some(m => m.packageName === pkg && m.state !== 'disabled');
-          setCapFlags(prev => ({
-            ...prev,
-            grill: isModActive('@local/dsh-better-grill'),
-            boost: isModActive('@local/dsh-better-toolkit'),
-            supervise: isModActive('@local/dsh-better-automation') || isModActive('@local/dsh-better-debate'),
-          }));
+    postJson(ctx, 'agent-toolkit/api/rpc', { action: 'boost-state', sessionId })
+      .then((d) => {
+        if (cancelled || !mountedRef.current) return;
+        if (typeof d.config?.enableBoost === 'boolean') {
+          setBoostConfigEnabled(d.config.enableBoost);
         }
-      } catch {
-        // Keep defaults on transient fetch failure.
-      }
-    })();
+      })
+      .catch(() => {});
     return () => { cancelled = true; };
-  }, []);
+  }, [ctx, sessionId, showHub, toolkitModEnabled, hasBoostProjection]);
+
+  // One-shot check of grill autoExitWithPlan when live plan/grill projections are available.
+  useEffect(() => {
+    if (!sessionId || !showHub || !grillModEnabled || !hasPlanGrillProjections || typeof fetch !== 'function') {
+      return undefined;
+    }
+    let cancelled = false;
+    postJson(ctx, 'grill-me/api/state', { sessionId })
+      .then((d) => {
+        if (cancelled || !mountedRef.current) return;
+        if (typeof d.config?.autoExitWithPlan === 'boolean') {
+          setAutoExitWithPlan(d.config.autoExitWithPlan);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [ctx, sessionId, showHub, grillModEnabled, hasPlanGrillProjections]);
+
+  const needsGrillPoll = grillModEnabled && !hasPlanGrillProjections;
+  const needsBoostPoll = toolkitModEnabled && boostConfigEnabled && !hasBoostProjection;
+  const needsSupervisePoll = automationModEnabled
+    && (superviseConfigEnabled || (debateConfigEnabled && typeof openDebateWorkbench === 'function'));
+  const needsAnyPoll = needsGrillPoll || needsBoostPoll || needsSupervisePoll;
 
   const refreshLiveRpc = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
 
     const tasks = [];
-    if (!hasCoreProjections && capFlags.grill) {
+    if (needsGrillPoll) {
       tasks.push(
-        postJson('grill-me/api/state', { sessionId })
+        postJson(ctx, 'grill-me/api/state', { sessionId })
           .then((d) => {
             if (!mountedRef.current) return;
+            if (typeof d.config?.autoExitWithPlan === 'boolean') {
+              setAutoExitWithPlan(d.config.autoExitWithPlan);
+            }
             setFallbackModes(prev => ({
               ...prev,
               plan: d.plan ?? prev.plan,
@@ -221,26 +349,29 @@ export function SuiteComposerHub(props) {
           .catch(() => {}),
       );
     }
-    if (!hasCoreProjections && capFlags.boost) {
+    if (needsBoostPoll) {
       tasks.push(
-        postJson('agent-toolkit/api/rpc', { action: 'boost-state', sessionId })
+        postJson(ctx, 'agent-toolkit/api/rpc', { action: 'boost-state', sessionId })
           .then((d) => {
             if (!mountedRef.current) return;
-            if (typeof d.config?.enableBoost === 'boolean' && !d.config.enableBoost) {
-              setCapFlags(prev => ({ ...prev, boost: false }));
+            if (typeof d.config?.enableBoost === 'boolean') {
+              setBoostConfigEnabled(d.config.enableBoost);
             }
             if (d.boost) setFallbackModes(prev => ({ ...prev, boost: d.boost }));
           })
           .catch(() => {}),
       );
     }
-    if (capFlags.supervise) {
+    if (needsSupervisePoll) {
       tasks.push(
-        postJson('agents-debate/api/rpc', { action: 'capsule-state', sessionId })
+        postJson(ctx, 'agents-debate/api/rpc', { action: 'capsule-state', sessionId })
           .then((d) => {
             if (!mountedRef.current) return;
-            if (typeof d.config?.enableSupervisor === 'boolean' && !d.config.enableSupervisor) {
-              setCapFlags(prev => ({ ...prev, supervise: false }));
+            if (typeof d.config?.enableSupervisor === 'boolean') {
+              setSuperviseConfigEnabled(d.config.enableSupervisor);
+            }
+            if (typeof d.config?.enableDebate === 'boolean') {
+              setDebateConfigEnabled(d.config.enableDebate);
             }
             if (d.supervise) setSuperviseLive(d.supervise);
             if (d.debate) setDebateLive(d.debate);
@@ -249,19 +380,37 @@ export function SuiteComposerHub(props) {
       );
     }
     await Promise.all(tasks);
-  }, [sessionId, hasCoreProjections, capFlags.grill, capFlags.boost, capFlags.supervise]);
+  }, [ctx, sessionId, needsGrillPoll, needsBoostPoll, needsSupervisePoll]);
 
   useEffect(() => {
-    if (!sessionId || !showHub) return undefined;
-    void refreshLiveRpc();
-    if (typeof window === 'undefined' || typeof window.setInterval !== 'function') return undefined;
+    if (!sessionId || !showHub || !needsAnyPoll || typeof fetch !== 'function') {
+      return undefined;
+    }
+    const isVisible = () => typeof document === 'undefined' || (!document.hidden && document.visibilityState !== 'hidden');
+    if (isVisible()) {
+      void refreshLiveRpc();
+    }
+    if (typeof window === 'undefined' || typeof window.setInterval !== 'function') {
+      return undefined;
+    }
     const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      if (isVisible()) {
         void refreshLiveRpc();
       }
     }, 4000);
-    return () => window.clearInterval(timer);
-  }, [sessionId, showHub, refreshLiveRpc]);
+    const onVisibility = () => {
+      if (isVisible()) void refreshLiveRpc();
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
+  }, [sessionId, showHub, needsAnyPoll, refreshLiveRpc]);
 
   useEffect(() => {
     if (!menuOpen || typeof document === 'undefined') return undefined;
@@ -283,6 +432,11 @@ export function SuiteComposerHub(props) {
 
   if (!sessionId || !showHub) return null;
 
+  const canGrill = grillModEnabled;
+  const canBoost = toolkitModEnabled && boostConfigEnabled;
+  const canSupervise = automationModEnabled && superviseConfigEnabled;
+  const canDebate = automationModEnabled && debateConfigEnabled;
+
   const planView = projectedPlan ?? fallbackModes.plan;
   const grillView = projectedGrill ?? fallbackModes.grill;
   const boostView = projectedBoost ?? fallbackModes.boost;
@@ -292,9 +446,10 @@ export function SuiteComposerHub(props) {
   const bothOn = planOn && grillOn;
   const singlePlanOnly = planOn && !grillOn;
   const singleGrillOnly = grillOn && !planOn;
-  const boostOn = capFlags.boost && effectiveProjectionActive(boostView);
-  const superviseOn = capFlags.supervise && Boolean(superviseLive.active || projectedDebate?.active);
-  const debateRunning = capFlags.supervise && Boolean(debateLive?.running || debateLive?.patrolActive);
+  const comboPending = Boolean(planView?.pending || grillView?.pending);
+  const boostOn = canBoost && effectiveProjectionActive(boostView);
+  const superviseOn = canSupervise && Boolean(superviseLive.active || projectedDebate?.active);
+  const debateRunning = canDebate && Boolean(debateLive?.running || debateLive?.patrolActive);
   const superviseVerdict = superviseOn
     ? (superviseLive.lastVerdict && superviseLive.lastVerdict !== 'IDLE' ? superviseLive.lastVerdict : 'PASS')
     : 'IDLE';
@@ -314,14 +469,16 @@ export function SuiteComposerHub(props) {
           const err = await executeCommand(desired ? '/plan' : '/plan off');
           if (err) throw new Error(err);
         }
-        const grillAfterPlan = (target === 'both' && !desired && planOn) ? false : grillOn;
+        const grillAfterPlan = (target === 'both' && !desired && planOn && autoExitWithPlan && !planView?.pending)
+          ? false
+          : grillOn;
         if ((target === 'both' || target === 'grill') && grillAfterPlan !== desired) {
           const err = await executeCommand(desired ? '/grill-me' : '/grill-me off');
           if (err) throw new Error(err);
         }
-        if (!hasCoreProjections) await refreshLiveRpc();
+        if (!hasPlanGrillProjections) await refreshLiveRpc();
       } else if (typeof fetch === 'function') {
-        const d = await postJson('grill-me/api/toggle', { sessionId, target, active: desired });
+        const d = await postJson(ctx, 'grill-me/api/toggle', { sessionId, target, active: desired });
         if (mountedRef.current) {
           setFallbackModes(prev => ({
             ...prev,
@@ -346,9 +503,9 @@ export function SuiteComposerHub(props) {
       if (typeof executeCommand === 'function') {
         const err = await executeCommand(desired ? '/boost' : '/boost off');
         if (err) throw new Error(err);
-        if (!hasCoreProjections) await refreshLiveRpc();
+        if (!hasBoostProjection) await refreshLiveRpc();
       } else if (typeof fetch === 'function') {
-        const d = await postJson('agent-toolkit/api/rpc', { action: 'boost-toggle', sessionId, active: desired });
+        const d = await postJson(ctx, 'agent-toolkit/api/rpc', { action: 'boost-toggle', sessionId, active: desired });
         if (mountedRef.current && d.boost) {
           setFallbackModes(prev => ({ ...prev, boost: d.boost }));
         }
@@ -366,8 +523,18 @@ export function SuiteComposerHub(props) {
     setBusy(true);
     setError('');
     try {
-      if (typeof fetch === 'function') {
-        const d = await postJson('agents-debate/api/rpc', {
+      if (typeof executeCommand === 'function') {
+        const err = await executeCommand(desired ? '/supervise on' : '/supervise off');
+        if (err) throw new Error(err);
+        if (mountedRef.current) {
+          setSuperviseLive(prev => ({
+            ...prev,
+            active: desired,
+            lastVerdict: desired ? (prev.lastVerdict && prev.lastVerdict !== 'IDLE' ? prev.lastVerdict : 'PASS') : 'IDLE',
+          }));
+        }
+      } else if (typeof fetch === 'function') {
+        const d = await postJson(ctx, 'agents-debate/api/rpc', {
           action: 'supervise-toggle',
           sessionId,
           active: desired,
@@ -375,9 +542,6 @@ export function SuiteComposerHub(props) {
         if (mountedRef.current && d.status) {
           setSuperviseLive(d.status);
         }
-      }
-      if (typeof executeCommand === 'function') {
-        await executeCommand(desired ? '/supervise on' : '/supervise off').catch(() => {});
       }
     } catch (err) {
       if (mountedRef.current) setError(err instanceof Error ? err.message : String(err));
@@ -393,11 +557,12 @@ export function SuiteComposerHub(props) {
       : t('hubSuperviseLabel');
 
   const disabled = busy || Boolean(locked);
+  const superviseNeedsAttention = superviseVerdict === 'WARN' || superviseVerdict === 'CRITICAL';
 
   return (
-    <span ref={wrapRef} className="dbe-hub-wrap" data-plugin={PLUGIN_ID}>
-      <div className="dbe-hub-bar" role="group" aria-label="Session modes" data-both-active={String(bothOn)}>
-        {capFlags.grill && (
+    <span ref={wrapRef} className="dbe-hub-wrap" data-plugin={PLUGIN_ID} data-menu-open={String(menuOpen)}>
+      <div className="dbe-hub-bar" role="group" aria-label={t('hubMenuHeading')} data-both-active={String(bothOn)}>
+        {canGrill && (
           <button
             type="button"
             className="dbe-hub-btn dbe-hub-combo"
@@ -408,6 +573,14 @@ export function SuiteComposerHub(props) {
             onMouseDown={keepFocus}
             onClick={() => { void togglePlanGrill('both'); }}
           >
+            {bothOn && (
+              <span
+                className="dsh-sdot"
+                data-tone="active"
+                data-pending={comboPending ? 'true' : undefined}
+                aria-hidden="true"
+              />
+            )}
             <BoltIcon />
             <span>{t('hubComboLabel')}</span>
           </button>
@@ -424,7 +597,12 @@ export function SuiteComposerHub(props) {
             onMouseDown={keepFocus}
             onClick={() => { void togglePlanGrill('plan'); }}
           >
-            <span className="dbe-hub-dot" aria-hidden="true" />
+            <span
+              className="dsh-sdot"
+              data-tone="active"
+              data-pending={planView?.pending ? 'true' : undefined}
+              aria-hidden="true"
+            />
             <span>{t('hubPlanLabel')}</span>
           </button>
         )}
@@ -440,7 +618,12 @@ export function SuiteComposerHub(props) {
             onMouseDown={keepFocus}
             onClick={() => { void togglePlanGrill('grill'); }}
           >
-            <span className="dbe-hub-dot" aria-hidden="true" />
+            <span
+              className="dsh-sdot"
+              data-tone="active"
+              data-pending={grillView?.pending ? 'true' : undefined}
+              aria-hidden="true"
+            />
             <span>{t('hubGrillLabel')}</span>
           </button>
         )}
@@ -456,6 +639,12 @@ export function SuiteComposerHub(props) {
             onMouseDown={keepFocus}
             onClick={() => { void toggleBoost(); }}
           >
+            <span
+              className="dsh-sdot"
+              data-tone="active"
+              data-pending={boostView?.pending ? 'true' : undefined}
+              aria-hidden="true"
+            />
             <RocketMiniIcon />
             <span>{t('hubBoostLabel')}</span>
           </button>
@@ -467,24 +656,32 @@ export function SuiteComposerHub(props) {
             className="dbe-hub-btn dbe-hub-supervise"
             data-active="true"
             data-verdict={superviseVerdict}
-            aria-pressed="true"
+            aria-pressed={superviseNeedsAttention ? undefined : true}
+            aria-haspopup={superviseNeedsAttention ? 'menu' : undefined}
+            aria-expanded={superviseNeedsAttention ? menuOpen : undefined}
             title={`${t('hubSuperviseDesc')} (${superviseVerdict})`}
             disabled={disabled}
             onMouseDown={keepFocus}
             onClick={() => {
-              if (superviseVerdict === 'WARN' || superviseVerdict === 'CRITICAL') {
-                setMenuOpen(true);
+              if (superviseNeedsAttention) {
+                setMenuOpen(v => !v);
               } else {
                 void toggleSupervise();
               }
             }}
           >
+            <span
+              className="dsh-sdot"
+              data-verdict={superviseVerdict}
+              data-pending={projectedDebate?.pending ? 'true' : undefined}
+              aria-hidden="true"
+            />
             <ShieldMiniIcon />
             <span>{superviseInlineLabel}</span>
           </button>
         )}
 
-        {capFlags.supervise && typeof openDebateWorkbench === 'function' && (
+        {canDebate && typeof openDebateWorkbench === 'function' && (
           <button
             type="button"
             className="dbe-hub-btn dbe-hub-debate"
@@ -500,7 +697,7 @@ export function SuiteComposerHub(props) {
               }
             }}
           >
-            {debateRunning && <span className="dbe-hub-dot" aria-hidden="true" />}
+            {debateRunning && <span className="dsh-sdot" data-tone="active" aria-hidden="true" />}
             <AlarmClockMiniIcon />
           </button>
         )}
@@ -509,6 +706,7 @@ export function SuiteComposerHub(props) {
           type="button"
           className="dbe-hub-btn dbe-hub-more"
           data-open={String(menuOpen)}
+          aria-haspopup="menu"
           aria-expanded={menuOpen}
           title={t('hubMoreTitle')}
           disabled={Boolean(locked)}
@@ -520,13 +718,15 @@ export function SuiteComposerHub(props) {
       </div>
 
       {menuOpen && (
-        <div className="dbe-hub-popover" role="menu">
+        <div className="dbe-hub-popover" role="menu" aria-label={t('hubMenuHeading')}>
           <div className="dbe-hub-popover-title">{t('hubMenuHeading')}</div>
 
-          {capFlags.grill && (
+          {canGrill && (
             <>
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={bothOn}
                 className="dbe-hub-item"
                 data-active={String(bothOn)}
                 disabled={disabled}
@@ -534,6 +734,12 @@ export function SuiteComposerHub(props) {
                 onClick={() => { void togglePlanGrill('both'); }}
               >
                 <span className="dbe-hub-item-main">
+                  <span
+                    className="dsh-sdot"
+                    data-tone={bothOn ? 'active' : undefined}
+                    data-pending={comboPending ? 'true' : undefined}
+                    aria-hidden="true"
+                  />
                   <BoltIcon />
                   <span>{t('hubComboLabel')}</span>
                 </span>
@@ -542,6 +748,8 @@ export function SuiteComposerHub(props) {
 
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={planOn}
                 className="dbe-hub-item"
                 data-active={String(planOn)}
                 disabled={disabled}
@@ -549,7 +757,12 @@ export function SuiteComposerHub(props) {
                 onClick={() => { void togglePlanGrill('plan'); }}
               >
                 <span className="dbe-hub-item-main">
-                  <span className="dbe-hub-dot" aria-hidden="true" />
+                  <span
+                    className="dsh-sdot"
+                    data-tone={planOn ? 'active' : undefined}
+                    data-pending={planView?.pending ? 'true' : undefined}
+                    aria-hidden="true"
+                  />
                   <span>{t('hubPlanLabel')} · {t('hubPlanDesc')}</span>
                 </span>
                 <span className="dbe-hub-item-meta">/plan</span>
@@ -557,6 +770,8 @@ export function SuiteComposerHub(props) {
 
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={grillOn}
                 className="dbe-hub-item"
                 data-active={String(grillOn)}
                 disabled={disabled}
@@ -564,7 +779,12 @@ export function SuiteComposerHub(props) {
                 onClick={() => { void togglePlanGrill('grill'); }}
               >
                 <span className="dbe-hub-item-main">
-                  <span className="dbe-hub-dot" aria-hidden="true" />
+                  <span
+                    className="dsh-sdot"
+                    data-tone={grillOn ? 'active' : undefined}
+                    data-pending={grillView?.pending ? 'true' : undefined}
+                    aria-hidden="true"
+                  />
                   <span>{t('hubGrillLabel')} · {t('hubGrillDesc')}</span>
                 </span>
                 <span className="dbe-hub-item-meta">/grill-me</span>
@@ -572,17 +792,24 @@ export function SuiteComposerHub(props) {
             </>
           )}
 
-          {capFlags.boost && (
+          {canBoost && (
             <button
               type="button"
+              role="menuitemcheckbox"
+              aria-checked={boostOn}
               className="dbe-hub-item"
               data-active={String(boostOn)}
-              data-tone="boost"
               disabled={disabled}
               onMouseDown={keepFocus}
               onClick={() => { void toggleBoost(); }}
             >
               <span className="dbe-hub-item-main">
+                <span
+                  className="dsh-sdot"
+                  data-tone={boostOn ? 'active' : undefined}
+                  data-pending={boostView?.pending ? 'true' : undefined}
+                  aria-hidden="true"
+                />
                 <RocketMiniIcon />
                 <span>{t('hubBoostLabel')} · {t('hubBoostDesc')}</span>
               </span>
@@ -590,41 +817,67 @@ export function SuiteComposerHub(props) {
             </button>
           )}
 
-          {capFlags.supervise && (
-            <>
-              <button
-                type="button"
-                className="dbe-hub-item"
-                data-active={String(superviseOn)}
-                data-verdict={superviseVerdict}
-                disabled={disabled}
-                onMouseDown={keepFocus}
-                onClick={() => { void toggleSupervise(); }}
-              >
-                <span className="dbe-hub-item-main">
-                  <ShieldMiniIcon />
-                  <span>{t('hubSuperviseLabel')} · {t('hubSuperviseDesc')}</span>
-                </span>
-                <span className="dbe-hub-item-meta">{superviseOn ? superviseVerdict : '/supervise'}</span>
-              </button>
+          {canSupervise && (
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={superviseOn}
+              className="dbe-hub-item"
+              data-active={String(superviseOn)}
+              data-verdict={superviseVerdict}
+              disabled={disabled}
+              onMouseDown={keepFocus}
+              onClick={() => { void toggleSupervise(); }}
+            >
+              <span className="dbe-hub-item-main">
+                <span
+                  className="dsh-sdot"
+                  data-verdict={superviseOn ? superviseVerdict : undefined}
+                  data-pending={projectedDebate?.pending ? 'true' : undefined}
+                  aria-hidden="true"
+                />
+                <ShieldMiniIcon />
+                <span>{t('hubSuperviseLabel')} · {t('hubSuperviseDesc')}</span>
+              </span>
+              <span className="dbe-hub-item-meta">{superviseOn ? superviseVerdict : '/supervise'}</span>
+            </button>
+          )}
 
-              {typeof openDebateWorkbench === 'function' && (
+          {(canSupervise || canDebate) && typeof openDebateWorkbench === 'function' && (
+            <div className="dbe-hub-actions">
+              {canSupervise && (
                 <button
                   type="button"
-                  className="dbe-hub-workbench-link"
+                  role="menuitem"
+                  className="dbe-hub-audit-link"
                   onMouseDown={keepFocus}
                   onClick={() => {
                     setMenuOpen(false);
-                    const openErr = openDebateWorkbench();
+                    const openErr = openDebateWorkbench({ subTab: 'supervise' });
                     if (typeof openErr === 'string' && openErr) {
                       setError(openErr);
                     }
                   }}
                 >
-                  {t('hubOpenDebateBtn')}
+                  {t('hubViewAuditBtn')}
                 </button>
               )}
-            </>
+              <button
+                type="button"
+                role="menuitem"
+                className="dbe-hub-workbench-link"
+                onMouseDown={keepFocus}
+                onClick={() => {
+                  setMenuOpen(false);
+                  const openErr = openDebateWorkbench();
+                  if (typeof openErr === 'string' && openErr) {
+                    setError(openErr);
+                  }
+                }}
+              >
+                {t('hubOpenDebateBtn')}
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -638,134 +891,189 @@ export function SuiteComposerHub(props) {
   );
 }
 
-export function SuiteSettingsSection({ t: rawT, initialModules }) {
-  const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
-  const [modules, setModules] = useState(
-    () => initialModules ?? SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
-  );
-  const [loading, setLoading] = useState(false);
-
-  useEffect(ensureStyles, []);
-
-  const refresh = useCallback(async () => {
-    if (typeof fetch !== 'function') return;
-    setLoading(true);
-    try {
-      const res = await fetch(resolveApiUrl('better-experience/api/status'), { credentials: 'same-origin' });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data?.ok && Array.isArray(data.modules)) {
-        setModules(data.modules);
-      }
-    } catch {
-      // Keep static fallback list if endpoint is unreachable.
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+export function SuiteSettingsSection({
+  ctx = null,
+  sidebarRef = null,
+  t: rawT,
+  initialModules,
+  initialConfig,
+  initialError,
+  sidebarMissing: sidebarMissingProp,
+}) {
+  const t = createTranslator(rawT);
+  const suiteState = useSyncExternalStore(subscribeSuiteStore, getSuiteSnapshot, getSuiteSnapshot);
 
   useEffect(() => {
-    if (!initialModules) void refresh();
-  }, [initialModules, refresh]);
+    ensureStyles(PLUGIN_ID, COMBINED_CSS);
+  }, []);
 
-  const isZh = t('refresh') === zh.ui.refresh;
-  const activeCount = modules.filter(m => m.state !== 'disabled').length;
+  const refresh = useCallback(async () => {
+    await refreshSuiteStatus(ctx);
+  }, [ctx]);
+
+  useEffect(() => {
+    if (!initialModules && initialConfig === undefined && !initialError) {
+      void refresh();
+    }
+  }, [initialModules, initialConfig, initialError, refresh]);
+
+  const showOverview = typeof initialConfig?.showSettingsOverview === 'boolean'
+    ? initialConfig.showSettingsOverview
+    : suiteState.config.showSettingsOverview;
+
+  const modules = initialModules ?? suiteState.modules;
+  const error = initialError ?? suiteState.error;
+  const hasModules = Array.isArray(modules);
+  const loading = !initialModules && !initialError && (suiteState.loading || (!suiteState.loaded && !hasModules && !error));
+  const activeCount = hasModules ? modules.filter(m => m.state !== 'disabled').length : 0;
+
+  if (showOverview === false) {
+    return (
+      <div className="dbe-panel" data-plugin={PLUGIN_ID} data-overview-disabled="true">
+        <div className="dbe-header">
+          <div className="dbe-heading">
+            <h3 className="dbe-title">{t('title')}</h3>
+          </div>
+          <button type="button" className="dbe-refresh" disabled={suiteState.loading} onClick={() => { void refresh(); }}>
+            {suiteState.loading ? t('loading') : t('refresh')}
+          </button>
+        </div>
+        <p className="dbe-disabled-notice">{t('overviewDisabledNotice')}</p>
+      </div>
+    );
+  }
+
+  const sidebarMod = hasModules ? modules.find(m => m.packageName === 'dsh-better-sidebar') : null;
+  const sidebarMissing = typeof sidebarMissingProp === 'boolean'
+    ? sidebarMissingProp
+    : (sidebarMod?.state === 'disabled'
+      || Boolean(ctx && !sidebarRef?.current && !readClientService(ctx, 'betterSidebar')));
+
+  const catalogByEntryId = new Map(SUITE_MODULES.map(m => [m.entryId, m]));
 
   return (
     <div className="dbe-panel" data-plugin={PLUGIN_ID}>
       <div className="dbe-header">
         <div className="dbe-heading">
           <h3 className="dbe-title">{t('title')}</h3>
-          <span className="dbe-count">{activeCount}/{modules.length} {t('activeSummary')}</span>
+          {hasModules ? (
+            <span className="dbe-count">{activeCount}/{modules.length} {t('activeSummary')}</span>
+          ) : loading ? (
+            <span className="dbe-count">{t('loadingStatus')}</span>
+          ) : null}
         </div>
         <button type="button" className="dbe-refresh" disabled={loading} onClick={() => { void refresh(); }}>
           {loading ? t('loading') : t('refresh')}
         </button>
       </div>
-      <div className="dbe-list">
-        {modules.map((mod) => {
-          const stateLabel = mod.state === 'standalone'
-            ? t('stateStandalone')
-            : mod.state === 'disabled'
-              ? t('stateDisabled')
-              : t('stateBundled');
-          const stateHint = mod.state === 'standalone'
-            ? t('hintStandalone')
-            : mod.state === 'disabled'
-              ? t('hintDisabled')
-              : t('hintBundled');
-          return (
-            <div key={mod.entryId} className="dbe-row" title={isZh ? mod.descZh : mod.descEn}>
-              <span className="dbe-row-name">
-                <span>{isZh ? mod.titleZh : mod.titleEn}</span>
-                <span className="dbe-pkg">{mod.packageName}@{mod.version}</span>
-              </span>
-              <span className="dbe-status" data-state={mod.state} title={stateHint}>
-                <span className="dbe-dot" aria-hidden="true" />
-                <span>{stateLabel}</span>
-              </span>
-            </div>
-          );
-        })}
-      </div>
+
+      {error && (
+        <div className="dbe-error-banner" role="alert">
+          <span className="dbe-error-text">{t('statusLoadFailed')}：{error}</span>
+          <button type="button" className="dbe-retry-btn" disabled={loading} onClick={() => { void refresh(); }}>
+            {t('retry')}
+          </button>
+        </div>
+      )}
+
+      {!hasModules && !error && (
+        <div className="dbe-loading-state" role="status">
+          {t('loadingStatus')}
+        </div>
+      )}
+
+      {hasModules && (
+        <div className="dbe-groups">
+          {SUITE_CATEGORIES.map((category) => {
+            const groupModules = modules.filter((mod) => {
+              const cat = mod.category ?? catalogByEntryId.get(mod.entryId)?.category ?? 'workspace';
+              return cat === category;
+            });
+            if (groupModules.length === 0) return null;
+
+            return (
+              <section key={category} className="dbe-group" data-category={category}>
+                <h4 className="dbe-group-title">{t(`category_${category}`)}</h4>
+                <div className="dbe-list">
+                  {groupModules.map((mod) => {
+                    const fallbackMeta = catalogByEntryId.get(mod.entryId);
+                    const titleKey = mod.titleKey ?? fallbackMeta?.titleKey;
+                    const descKey = mod.descKey ?? fallbackMeta?.descKey;
+                    const modTitle = titleKey ? t(titleKey) : (mod.titleZh ?? mod.titleEn ?? mod.packageName);
+                    const modDesc = descKey ? t(descKey) : (mod.descZh ?? mod.descEn ?? '');
+                    const requiresSidebar = Boolean(mod.requiresSidebar ?? fallbackMeta?.requiresSidebar);
+                    const stateLabel = mod.state === 'standalone'
+                      ? t('stateStandalone')
+                      : mod.state === 'disabled'
+                        ? t('stateDisabled')
+                        : t('stateBundled');
+                    const stateHint = mod.state === 'standalone'
+                      ? t('hintStandalone')
+                      : mod.state === 'disabled'
+                        ? t('hintDisabled')
+                        : t('hintBundled');
+
+                    return (
+                      <div key={mod.entryId} className="dbe-row" data-module={mod.entryId}>
+                        <div className="dbe-row-body">
+                          <div className="dbe-row-name">
+                            <span className="dbe-row-title">{modTitle}</span>
+                            <span className="dbe-pkg">{mod.packageName}@{mod.version}</span>
+                            {requiresSidebar && sidebarMissing && (
+                              <span className="dbe-tag-neutral">{t('requiresSidebarTag')}</span>
+                            )}
+                          </div>
+                          {modDesc && <p className="dbe-row-desc">{modDesc}</p>}
+                        </div>
+                        <span className="dbe-status" data-state={mod.state} title={stateHint}>
+                          <span
+                            className="dsh-sdot"
+                            data-tone={mod.state === 'disabled' ? undefined : 'pass'}
+                            aria-hidden="true"
+                          />
+                          <span>{stateLabel}</span>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
 
-function buildRemoteCommandExecutor(ctx, sessionId) {
-  try {
-    const remoteCommands = ctx.get?.('remote.commands', false);
-    if (typeof remoteCommands?.execute === 'function') {
-      return async (commandLine) => {
-        const result = await remoteCommands.execute(sessionId, commandLine, []);
-        if (!result?.ok) {
-          return `${result?.error?.message ?? 'Command failed'}${result?.error?.code ? ` (${result.error.code})` : ''}`;
-        }
-        if (result.value === undefined) return `Unknown command: ${commandLine}`;
-        return null;
-      };
-    }
-  } catch {
-    // Optional service absent.
-  }
-  return undefined;
-}
-
-function readServiceSafe(ctx, name) {
-  try {
-    const direct = ctx?.[name];
-    if (direct !== undefined && direct !== null) return direct;
-  } catch {
-    // Uninjected Cordis property access throws; fall back to reflective ctx.get.
-  }
-  try {
-    if (typeof ctx?.get === 'function') return ctx.get(name, false);
-  } catch {
-    // Optional service absent.
-  }
-  return undefined;
-}
-
-export function buildWorkbenchOpener(ctx, sessionId, sidebarRef) {
+export function buildWorkbenchOpener(ctx, sessionId, sidebarRef, rawT) {
   if (!sessionId) return undefined;
-  return () => {
+  const t = createTranslator(rawT);
+  return (options) => {
+    const subTab = typeof options?.subTab === 'string' && options.subTab ? options.subTab : undefined;
     try {
-      const sb = sidebarRef?.current ?? readServiceSafe(ctx, 'betterSidebar');
+      const sb = sidebarRef?.current ?? readClientService(ctx, 'betterSidebar');
       if (sb) {
         if (sb.isTabEnabled?.(DEBATE_WORKBENCH_TAB_ID) === false) {
-          return '侧边栏“群聊与督导”标签页已在设置中停用';
+          return t('errWorkbenchTabDisabled');
         }
         if (typeof sb.openTab === 'function') {
-          sb.openTab({ type: DEBATE_WORKBENCH_TAB_ID }, { sessionId });
+          const seed = subTab
+            ? { type: DEBATE_WORKBENCH_TAB_ID, subTab }
+            : { type: DEBATE_WORKBENCH_TAB_ID };
+          sb.openTab(seed, { sessionId });
+          if (subTab && typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('dsh-better-automation:navigate', { detail: { sessionId, subTab } }));
+          }
           return null;
         }
         const fallbackFn = sb.activateTab ?? sb.selectTab;
         if (typeof fallbackFn === 'function') {
-          fallbackFn.call(sb, DEBATE_WORKBENCH_TAB_ID, { sessionId });
+          fallbackFn.call(sb, DEBATE_WORKBENCH_TAB_ID, subTab ? { sessionId, subTab } : { sessionId });
           return null;
         }
       }
-      const right = readServiceSafe(ctx, 'sidebarRight');
+      const right = readClientService(ctx, 'sidebarRight');
       if (right && typeof right.openTab === 'function') {
         right.openTab(DEBATE_WORKBENCH_TAB_ID);
         return null;
@@ -773,22 +1081,50 @@ export function buildWorkbenchOpener(ctx, sessionId, sidebarRef) {
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
     }
-    return '未检测到可用的侧边栏服务 (dsh-better-sidebar)';
+    return t('errSidebarMissing');
   };
 }
 
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(LOCALE_NS, { en: en.ui, zh: zh.ui }), 'dsh-better-experience: dictionaries');
+  const t = ctx.locale.bind(LOCALE_NS);
+
   ctx.effect(() => {
-    setComposerHubSignal(true);
-    return () => setComposerHubSignal(false);
+    pluginMounted = true;
+    setComposerHubActive(suiteSnapshot.config.showComposerHub);
+    void refreshSuiteStatus(ctx);
+
+    const onFocus = () => {
+      if (pluginMounted) void refreshSuiteStatus(ctx);
+    };
+    const onVisibility = () => {
+      if (pluginMounted && typeof document !== 'undefined' && !document.hidden) {
+        void refreshSuiteStatus(ctx);
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', onFocus);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      pluginMounted = false;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', onFocus);
+      }
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      setComposerHubActive(false);
+    };
   }, 'dsh-better-experience: composer hub signal');
 
-  const sidebarRef = { current: readServiceSafe(ctx, 'betterSidebar') };
+  const sidebarRef = { current: readClientService(ctx, 'betterSidebar') };
   if (typeof ctx.inject === 'function') {
     try {
       ctx.inject(['betterSidebar'], (sbScope) => {
-        const resolved = readServiceSafe(sbScope, 'betterSidebar');
+        const resolved = readClientService(sbScope, 'betterSidebar');
         if (resolved) sidebarRef.current = resolved;
         if (typeof sbScope?.effect === 'function') {
           sbScope.effect(() => () => {
@@ -801,8 +1137,6 @@ export function apply(ctx) {
     }
   }
 
-  const t = ctx.locale.bind(LOCALE_NS);
-
   ctx.slots.inject(SLOT_INPUT_RIGHT, () => ctx.slots.register({
     name: SLOT_INPUT_RIGHT,
     id: `${PLUGIN_ID}:composer-hub`,
@@ -810,8 +1144,9 @@ export function apply(ctx) {
     locale: LOCALE_NS,
     inject: (sessionId) => {
       const executeCommand = buildRemoteCommandExecutor(ctx, sessionId);
-      const openDebateWorkbench = buildWorkbenchOpener(ctx, sessionId, sidebarRef);
+      const openDebateWorkbench = buildWorkbenchOpener(ctx, sessionId, sidebarRef, t);
       return {
+        ctx,
         sessionId,
         t,
         ...(executeCommand ? { executeCommand } : {}),
@@ -825,5 +1160,5 @@ export function apply(ctx) {
     id: 'better-experience',
     order: 28,
     label: () => t('navLabel'),
-  }, () => <SuiteSettingsSection t={t} />));
+  }, () => <SuiteSettingsSection ctx={ctx} sidebarRef={sidebarRef} t={t} />));
 }

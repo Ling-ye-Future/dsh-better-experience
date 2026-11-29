@@ -21,6 +21,7 @@
     "insertSlash": "插入命令 {cmd}",
     "insertRef": "引用此文档",
     "insertedFeedback": "已插入输入框",
+    "composerUnavailable": "未找到活动输入框",
     "companionsLabel": "附属资源",
     "frontmatterToggle": "元数据",
     "carouselPrev": "上一页",
@@ -51,6 +52,7 @@
     "quoteSelection": "引用到对话",
     "annotationInsertComposer": "汇总填入输入框",
     "annotationClear": "清空",
+    "annotationClearConfirm": "确认清空？",
     "annotationSave": "保存批注",
     "annotationCancel": "取消",
     "annotationEdit": "编辑",
@@ -75,9 +77,11 @@
     "annotationCarousel": "轮播页",
     "settingAgentCardsTitle": "显示 Workflow / Skill / Rule 专属卡片",
     "settingAgentCardsDesc": "解析顶部 YAML 元数据并展示触发方式、附属目录与快捷插入按钮",
+    "settingCarouselTitle": "启用 Carousel 分页轮播卡片",
+    "settingCarouselDesc": "将 carousel 代码块按 <!-- slide --> 标记渲染为可切换轮播页",
     "settingAnnotationsTitle": "启用划选引用与逐块审阅批注栏",
     "settingAnnotationsDesc": "允许在预览态划选文字引用到会话或收集多条修订批注",
-    "settingTocTitle": "默认展开右侧浮动目录",
+    "settingTocTitle": "默认展开顶部目录浮层",
     "settingTocDesc": "当文档包含至少 2 个标题时默认展开目录面板"
   }
 }

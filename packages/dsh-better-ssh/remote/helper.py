@@ -775,13 +775,61 @@ def main(request):
         os.close(slash)
 
 
+def cache_self(raw_self):
+    if not IS_LINUX:
+        return False
+    cache_path = '/tmp/.dsh-better-ssh-helper-' + hashlib.sha256(raw_self).hexdigest()[:16] + '.py'
+    try:
+        tmp_stat = os.lstat('/tmp')
+        if not stat.S_ISDIR(tmp_stat.st_mode) or (tmp_stat.st_mode & 0o022 and not tmp_stat.st_mode & stat.S_ISVTX):
+            return False
+        try:
+            existing = os.lstat(cache_path)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            if (stat.S_ISREG(existing.st_mode) and existing.st_uid == os.geteuid()
+                    and stat.S_IMODE(existing.st_mode) == 0o600 and existing.st_size == len(raw_self)):
+                return True
+            if existing.st_uid != os.geteuid() or not stat.S_ISREG(existing.st_mode):
+                return False
+        temp_path = cache_path + '.' + secrets.token_hex(8)
+        fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                write_all(fd, raw_self)
+            finally:
+                os.close(fd)
+            os.replace(temp_path, cache_path)
+        finally:
+            try:
+                os.unlink(temp_path)
+            except FileNotFoundError:
+                pass
+        verified = os.lstat(cache_path)
+        return (stat.S_ISREG(verified.st_mode) and verified.st_uid == os.geteuid()
+                and stat.S_IMODE(verified.st_mode) == 0o600 and verified.st_size == len(raw_self))
+    except Exception:
+        return False
+
+
 def cli():
     os.umask(0o077)
+    cached = None
     try:
-        require(len(sys.argv) == 3 and len(sys.argv[2]) <= 44 * 1024)
-        payload = base64.b64decode(sys.argv[2], validate=True)
+        require(len(sys.argv) in (2, 3))
+        encoded = sys.argv[-1]
+        require(len(encoded) <= 44 * 1024)
+        if len(sys.argv) == 3:
+            try:
+                cached = cache_self(base64.b64decode(sys.argv[1], validate=True))
+            except Exception:
+                cached = False
+        payload = base64.b64decode(encoded, validate=True)
         request = json.loads(payload.decode('utf-8'))
         result = {'ok': True, 'result': main(request)}
+        if cached is False:
+            result['cached'] = False
     except Problem as exc:
         result = {'ok': False, 'code': exc.args[0]}
     except OSError as exc:

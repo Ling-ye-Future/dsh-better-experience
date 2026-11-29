@@ -52,6 +52,8 @@ export interface GitScmLocaleKeys {
   'changes.dir': string
   /** Commit the staged index. */
   'action.commit': string
+  /** Stage all unstaged/untracked changes and commit in one click. */
+  'action.stageAllAndCommit': string
   /** Leave the diff panel and return to the change list. */
   'action.back': string
   /** Cancel the dialog. */
@@ -666,6 +668,7 @@ export const en: Record<GitScmLocaleKey, string> = {
   'changes.view.tree': 'View as tree',
   'changes.dir': 'Folder {path}',
   'action.commit': 'Commit',
+  'action.stageAllAndCommit': 'Stage All & Commit',
   'action.back': 'Back to the change list',
   'action.cancel': 'Cancel',
   'action.confirmDiscard': 'Discard',
@@ -1018,6 +1021,7 @@ export const zh: Record<GitScmLocaleKey, string> = {
   'changes.view.tree': '目录树视图',
   'changes.dir': '文件夹 {path}',
   'action.commit': '提交',
+  'action.stageAllAndCommit': '全部暂存并提交',
   'action.back': '返回更改列表',
   'action.cancel': '取消',
   'action.confirmDiscard': '丢弃',

@@ -1,0 +1,23 @@
+{
+  "name": "@local/dsh-better-shared",
+  "version": "0.2.11",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Compile-time internal shared foundation for @local/dsh-better-* plugins (zero external runtime dependency).",
+  "exports": {
+    "./host": "./src/host.js",
+    "./client": "./src/client.js",
+    "./minimalist.css": "./src/minimalist.css",
+    "./workspace-path": "./src/workspace-path.js",
+    "./markdown": "./src/markdown.js",
+    "./mermaid-sanitize": "./src/mermaid-sanitize.js",
+    "./mermaid-frame": "./src/mermaid-frame.js",
+    "./mermaid-iframe-entry": "./src/mermaid-iframe-entry.js",
+    "./mermaid-ui": "./src/mermaid-ui.jsx",
+    "./mermaid.css": "./src/mermaid.css",
+    "./math.css": "./src/math.css",
+    "./math-entry": "./src/math-entry.js",
+    "./annotations-core": "./src/annotations-core.js"
+  }
+}

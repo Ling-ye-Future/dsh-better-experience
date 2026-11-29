@@ -65,7 +65,7 @@ function remove(dir) {
 }
 
 export function createPreviewStore({ config, transfers, run, hasSession, resolveScope, cacheDirectory,
-  classify = classifyPreview, format = preparePreviewFile, clock = Date.now } = {}) {
+  isRichViewerActive = () => false, classify = classifyPreview, format = preparePreviewFile, clock = Date.now } = {}) {
   const copies = new Map();
   const pending = new Map();
   const cleanup = new Map();
@@ -109,16 +109,17 @@ export function createPreviewStore({ config, transfers, run, hasSession, resolve
     const target = authorize(ssh, config, input.alias, input.path, undefined, scope);
     if (stopped.signal.aborted || signal.aborted) throw failure('cancelled');
     const kind = classify(target.path);
-    const key = JSON.stringify([input.viewId, input.sessionId, target.alias, target.root, target.path]);
+    const richViewerActive = Boolean(isRichViewerActive?.());
+    const key = JSON.stringify([input.viewId, input.sessionId, target.alias, target.root, target.path, richViewerActive ? 'rich' : 'safe']);
     if (pending.has(key)) return pending.get(key);
     if (pending.size >= 2) throw failure('busy');
     const activeSignal = AbortSignal.any([signal, stopped.signal]);
-    const task = prepare(key, input, ssh, target, kind, activeSignal);
+    const task = prepare(key, input, ssh, target, kind, richViewerActive, activeSignal);
     pending.set(key, task);
     try { return await task; } finally { pending.delete(key); }
   }
 
-  async function prepare(key, input, ssh, target, kind, signal) {
+  async function prepare(key, input, ssh, target, kind, richViewerActive, signal) {
     const root = await rootPromise;
     if (!root) throw failure('unavailable');
     const candidates = [...copies.values()].filter(item => item.expiry > clock() && item.key === key);
@@ -150,7 +151,7 @@ export function createPreviewStore({ config, transfers, run, hasSession, resolve
     try {
       // The no-follow remote snapshot is the source of both bytes and version.
       if (typeof copy.version !== 'string' || copy.version === '') throw failure('unavailable');
-      await format(copy.path, kind, config.port);
+      await format(copy.path, kind, config.port, { richViewerActive, remoteTarget: target });
       if (signal.aborted) throw failure('cancelled');
       // Do not publish if the owner revoked the host or root during download.
       const currentScope = await lookupScope(input.sessionId);

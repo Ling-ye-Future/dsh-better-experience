@@ -195,6 +195,11 @@ export async function discoverRepositories(
 
     if (hasGitMarker(entries)) {
       if (!add(record(workspaceRoot, pending.dir))) break
+      // Prune BFS descent inside already-identified .git worktrees unless a
+      // .gitmodules manifest indicates nested submodules may exist below it.
+      if (!entries.some((entry) => entry.name === '.gitmodules')) {
+        continue
+      }
     }
 
     // `isDirectory()` is false for a symbolic link to a directory, which is

@@ -109,5 +109,22 @@ test('commit UI renders two labelled fields, generation action and scope notice 
     assert.equal((html.match(/<textarea/g) ?? []).length, 2)
     assert.ok(html.includes(dict['commit.bodyLabel'])); assert.ok(html.includes(dict['commit.generate']))
     assert.ok(html.includes(dict['commit.aiNotice'].replace(/’/g, '’')))
+    assert.ok(
+      html.includes(dict['action.stageAllAndCommit'].replace(/&/g, '&amp;')),
+      'unstaged repo offers 1-click Stage All & Commit',
+    )
   }
+})
+
+test('stageAllAndCommit stages unstaged/untracked changes and commits in one click', async (t) => {
+  const h = harness(); t.after(() => h.store.dispose()); await tick()
+  h.store.setDraft('.', 'feat: quick commit')
+  h.store.stageAllAndCommit('.')
+  await tick()
+  assert.equal(h.requests.length, 2)
+  assert.ok(h.requests[0]?.path.endsWith('git.stage'))
+  assert.deepEqual(h.requests[0]?.body['paths'], ['new.txt'])
+  assert.ok(h.requests[1]?.path.endsWith('git.commit'))
+  assert.equal(h.requests[1]?.body['message'], 'feat: quick commit')
+  assert.equal(h.store.draftOf('.'), '')
 })

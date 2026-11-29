@@ -1,3 +1,5 @@
+import { readClientService } from '@local/dsh-better-shared/client';
+
 function leadFor(draft) {
   if (typeof draft !== 'string' || draft.trim() === '') return '';
   return /\s$/.test(draft) ? '' : ' ';
@@ -35,13 +37,42 @@ function appendOffset(snapshot) {
   return 1 + foldClipboardOffset(rest, offsetInRest, rest.length);
 }
 
-export function insertTextIntoComposer(ctx, sessionId, text) {
-  if (!ctx || !sessionId || typeof text !== 'string' || !text.trim()) return false;
+function normalizeContexts(ctxOrList) {
+  if (Array.isArray(ctxOrList)) return ctxOrList.filter(Boolean);
+  return ctxOrList ? [ctxOrList] : [];
+}
+
+function resolveServiceFromContexts(contexts, name) {
+  for (const ctx of contexts) {
+    const found = readClientService(ctx, name);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function resolveComposerBinding(ctxOrList, rawSessionId) {
+  const contexts = normalizeContexts(ctxOrList);
+  if (contexts.length === 0) return null;
+  const uiSession = resolveServiceFromContexts(contexts, 'uiSession');
+  const sessions = resolveServiceFromContexts(contexts, 'sessions') ?? uiSession?.sessions;
+  const conversation = resolveServiceFromContexts(contexts, 'conversation');
+  const fallbackSessionId = typeof uiSession?.activeSessionId === 'string'
+    ? uiSession.activeSessionId
+    : (typeof uiSession?.currentSessionId?.getSnapshot === 'function' ? uiSession.currentSessionId.getSnapshot() : undefined);
+  const sessionId = rawSessionId || fallbackSessionId;
+  if (!sessionId || !sessions?.scope || !conversation?.input?.for) return null;
+  const actx = sessions.scope(sessionId);
+  if (!actx) return null;
+  const input = conversation.input.for(actx);
+  return input?.state?.getSnapshot ? { actx, input } : null;
+}
+
+export function insertTextIntoComposer(ctxOrList, sessionId, text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
   try {
-    const actx = ctx.sessions?.scope?.(sessionId);
-    const conversation = ctx.get?.('conversation');
-    if (!actx || !conversation?.input?.for) return false;
-    const input = conversation.input.for(actx);
+    const binding = resolveComposerBinding(ctxOrList, sessionId);
+    if (!binding) return false;
+    const { actx, input } = binding;
     const snapshot = input.state.getSnapshot();
     const draft = snapshot?.draft ?? '';
     const occurrences = snapshot?.occurrences ?? [];
@@ -69,8 +100,8 @@ export function insertTextIntoComposer(ctx, sessionId, text) {
   }
 }
 
-export function insertQuoteReferenceIntoComposer(ctx, sessionId, { relativePath, lineStart, lineEnd, quote }) {
-  if (!ctx || !sessionId || !relativePath) return false;
+export function formatQuoteReferencePayload({ relativePath, lineStart, lineEnd, quote }) {
+  if (!relativePath) return { label: '', payload: '' };
   const lineLabel = lineStart && lineEnd
     ? (lineStart === lineEnd ? `L${lineStart}` : `L${lineStart}-L${lineEnd}`)
     : '';
@@ -78,12 +109,17 @@ export function insertQuoteReferenceIntoComposer(ctx, sessionId, { relativePath,
   const payload = quote
     ? `From \`${label}\`:\n\`\`\`\n${quote}\n\`\`\``
     : `@${/\s/.test(relativePath) ? `"${relativePath}"` : relativePath}`;
+  return { label, payload };
+}
+
+export function insertQuoteReferenceIntoComposer(ctxOrList, sessionId, refSpec) {
+  const { label, payload } = formatQuoteReferencePayload(refSpec ?? {});
+  if (!payload) return false;
 
   try {
-    const actx = ctx.sessions?.scope?.(sessionId);
-    const conversation = ctx.get?.('conversation');
-    if (actx && conversation?.input?.for) {
-      const input = conversation.input.for(actx);
+    const binding = resolveComposerBinding(ctxOrList, sessionId);
+    if (binding) {
+      const { actx, input } = binding;
       const snapshot = input.state.getSnapshot();
       if (
         typeof input.insertReference === 'function'
@@ -111,7 +147,7 @@ export function insertQuoteReferenceIntoComposer(ctx, sessionId, { relativePath,
             ref: payload,
             label,
             clipboardText: label,
-            ...(!quote ? { appearance: 'file' } : {}),
+            ...(!refSpec?.quote ? { appearance: 'file' } : {}),
           }, { draftRev: rev, start, end: start });
           if (applied) return true;
         }
@@ -120,5 +156,18 @@ export function insertQuoteReferenceIntoComposer(ctx, sessionId, { relativePath,
   } catch {
     // Fall back to plain text append.
   }
-  return insertTextIntoComposer(ctx, sessionId, `${payload} `);
+  return insertTextIntoComposer(ctxOrList, sessionId, `${payload} `);
+}
+
+export async function copyTextFallback(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') {
+    return false;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
 }

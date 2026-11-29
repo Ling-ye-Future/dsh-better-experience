@@ -806,12 +806,13 @@ interface CommitBoxProps {
   readonly busy: boolean
   readonly onDraft: (message: string) => void
   readonly onCommit: () => void
+  readonly onStageAllAndCommit?: (() => void) | undefined
 }
 
 /**
  * Compact commit box: single-row title + inline AI button (tooltip carries scope
  * notice), collapsible optional description field that auto-opens when populated,
- * and full-width primary Commit action.
+ * and full-width primary Commit (or 1-click Stage All & Commit) action.
  */
 export function CommitBox(props: CommitBoxProps): ReactNode {
   const { t, snapshot, busy } = props
@@ -819,11 +820,17 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
   const state = props.store.getSnapshot()
   const bodyValue = props.store.bodyOf(repoId)
   const [bodyExpanded, setBodyExpanded] = useState(() => bodyValue !== '')
-  const ready =
-    snapshot.hasStagedChanges &&
+  const canStageAll =
+    !snapshot.hasStagedChanges &&
+    snapshot.counts.staged === 0 &&
+    snapshot.counts.conflicted === 0 &&
+    snapshot.counts.worktree + snapshot.counts.untracked > 0
+  const draftReady =
     !busy &&
     props.draft.trim() !== '' &&
     identityChoiceIsCurrent(state, repoId)
+  const ready = snapshot.hasStagedChanges && draftReady
+  const readyStageAll = canStageAll && draftReady
   const generation = state.commitGenerations[repoId]
   const generateButton = useRef<HTMLButtonElement>(null)
 
@@ -838,7 +845,14 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
     generateButton.current?.focus()
   }
   const submit = (): void => {
-    if (ready) props.onCommit()
+    if (ready) {
+      props.onCommit()
+      return
+    }
+    if (readyStageAll) {
+      const commitAll = props.onStageAllAndCommit ?? (() => props.store.stageAllAndCommit(repoId))
+      commitAll()
+    }
   }
   const onChord = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key !== 'Enter' || (!event.ctrlKey && !event.metaKey)) return
@@ -991,7 +1005,7 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
           ),
         )
       : null,
-    !snapshot.hasStagedChanges && props.draft.trim() !== ''
+    !snapshot.hasStagedChanges && !canStageAll && props.draft.trim() !== ''
       ? dom('span', { className: 'git-scm-commit-hint' }, t('state.noStaged'))
       : null,
     dom(
@@ -1002,11 +1016,11 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
         {
           type: 'button',
           className: 'git-scm-button git-scm-button--primary git-scm-commit-submit',
-          disabled: !ready,
-          title: !snapshot.hasStagedChanges ? t('state.noStaged') : undefined,
+          disabled: !(ready || readyStageAll),
+          title: !snapshot.hasStagedChanges && !canStageAll ? t('state.noStaged') : undefined,
           onClick: submit,
         },
-        t('action.commit'),
+        t(canStageAll ? 'action.stageAllAndCommit' : 'action.commit'),
       ),
     ),
   )
@@ -1334,6 +1348,9 @@ function RepositorySection(props: RepositorySectionProps): ReactNode {
           },
           onCommit: () => {
             store.commit(repoId)
+          },
+          onStageAllAndCommit: () => {
+            store.stageAllAndCommit(repoId)
           },
         }),
         error === null ? null : h(ErrorNotice, { display: error, t }),
@@ -1705,7 +1722,13 @@ function diffContent(text: string, index: number, context: DiffRowContext): Reac
 }
 
 function partnerOf(rows: readonly GitDiffRow[], index: number): number {
-  if (rows[index]?.kind !== 'mod') return -1
+  const row = rows[index]
+  if (row?.kind !== 'mod') return -1
+  if (row.partnerIndex !== undefined) {
+    return row.partnerIndex >= 0 && row.partnerIndex < rows.length && rows[row.partnerIndex]?.kind === 'mod'
+      ? row.partnerIndex
+      : -1
+  }
   for (let cursor = index + 1; cursor < rows.length; cursor += 1) {
     const kind = rows[cursor]?.kind
     if (kind === 'mod') return cursor
@@ -1736,23 +1759,21 @@ function unitRows(rows: readonly GitDiffRow[], context: DiffRowContext): readonl
       })
       continue
     }
-    const before = Math.min(index, partner)
-    const after = Math.max(index, partner)
-    const removed = rows[before]
-    const added = rows[after]
+    const isDelSide = row.modSide !== undefined ? row.modSide === 'del' : index < partner
+    const removed = isDelSide ? row : rows[partner]
+    const added = isDelSide ? rows[partner] : row
     if (removed === undefined || added === undefined) continue
     const diff = inlineDiff(removed.text, added.text)
-    const first = index === before
     out.push({
       key: String(index),
-      kind: first ? 'mod' : 'add',
+      kind: isDelSide ? 'mod' : 'add',
       oldLine: row.oldLine,
       newLine: row.newLine,
-      marker: first ? diffMarker('mod') : '+',
+      marker: isDelSide ? diffMarker('mod') : '+',
       body: pairedContent(
-        first ? diff.old : diff.next,
+        isDelSide ? diff.old : diff.next,
         index,
-        first ? 'git-scm-diff-content' : 'git-scm-diff-content git-scm-diff-content--add',
+        isDelSide ? 'git-scm-diff-content' : 'git-scm-diff-content git-scm-diff-content--add',
         context,
       ),
     })
@@ -2110,19 +2131,31 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
     if (target !== undefined) props.onSelectFile?.(target.path)
   }
 
-  const lines = value !== null && !value.binary ? parseUnifiedDiff(value.text) : []
-  const rows = pairMods(lines)
   const lang = langOfPath(diff.path)
   const rev = diff.commit
   const revBefore = value !== null && 'parent' in value && typeof value.parent === 'string' ? value.parent : null
-  const gaps = truncated || rev === null ? [] : hunkGaps(lines)
+  const parsed = useMemo(() => {
+    const lines = value !== null && !value.binary ? parseUnifiedDiff(value.text) : []
+    const rows = pairMods(lines)
+    const gaps = truncated || rev === null ? [] : hunkGaps(lines)
+    let addedCount = 0
+    let deletedCount = 0
+    for (const line of lines) {
+      if (line.kind === 'add') addedCount += 1
+      else if (line.kind === 'del') deletedCount += 1
+    }
+    const starts: number[] = gaps.map((gap) => {
+      const wanted = gap.oldStart + gap.count
+      return rows.findIndex((row) => row.kind === 'hunk' && row.oldLine === wanted)
+    })
+    const ordered = gaps
+      .map((gap, position) => ({ gap, position, at: starts[position] ?? -1 }))
+      .filter((entry) => entry.at >= 0)
+      .sort((left, right) => left.at - right.at)
+    return { lines, rows, gaps, addedCount, deletedCount, ordered }
+  }, [value, truncated, rev])
 
-  let addedCount = 0
-  let deletedCount = 0
-  for (const line of lines) {
-    if (line.kind === 'add') addedCount += 1
-    else if (line.kind === 'del') deletedCount += 1
-  }
+  const { lines, rows, addedCount, deletedCount, ordered } = parsed
 
   const [unfolded, setUnfolded] = useState<ReadonlySet<number>>(() => new Set<number>())
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(props.expandedGaps ?? []))
@@ -2149,8 +2182,10 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
     if (rev !== null) props.onExpandGap?.(rev, revBefore, diff.path)
   }
 
-  const rowContext: DiffRowContext = { lang, wordWrap, unfolded, onToggleFold, t }
-  const rendered = unitRows(rows, rowContext)
+  const rendered = useMemo(
+    () => unitRows(rows, { lang, wordWrap, unfolded, onToggleFold, t }),
+    [rows, lang, wordWrap, unfolded, onToggleFold, t],
+  )
   const gapContext: DiffGapContext = {
     t,
     rev,
@@ -2168,6 +2203,30 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
     leadingMetaCount += 1
   }
 
+  const pushHunkBlocks = (target: ReactNode[], startIdx: number, endIdx: number): void => {
+    if (startIdx >= endIdx) return
+    let sliceStart = startIdx
+    for (let idx = startIdx + 1; idx < endIdx; idx += 1) {
+      if (rendered[idx]?.kind === 'hunk') {
+        target.push(
+          dom(
+            'div',
+            { className: 'git-scm-hunk', key: `hunk-${sliceStart}` },
+            rendered.slice(sliceStart, idx).map(diffLineRow),
+          ),
+        )
+        sliceStart = idx
+      }
+    }
+    target.push(
+      dom(
+        'div',
+        { className: 'git-scm-hunk', key: `hunk-${sliceStart}` },
+        rendered.slice(sliceStart, endIdx).map(diffLineRow),
+      ),
+    )
+  }
+
   const body: ReactNode[] = []
   if (leadingMetaCount > 0) {
     body.push(
@@ -2180,29 +2239,15 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
     )
   }
 
-  const starts: number[] = gaps.map((gap) => {
-    const wanted = gap.oldStart + gap.count
-    return rows.findIndex((row) => row.kind === 'hunk' && row.oldLine === wanted)
-  })
-  const ordered = gaps
-    .map((gap, position) => ({ gap, position, at: starts[position] ?? -1 }))
-    .filter((entry) => entry.at >= 0)
-    .sort((left, right) => left.at - right.at)
   let cursor = leadingMetaCount
   for (const entry of ordered) {
     const { gap, at } = entry
     const key = gapKey(rev ?? '', diff.path, gap)
-    for (let index = cursor; index < at; index += 1) {
-      const row = rendered[index]
-      if (row !== undefined) body.push(diffLineRow(row))
-    }
+    pushHunkBlocks(body, cursor, at)
     body.push(...gapRows(gap, key, gapContext))
     cursor = at
   }
-  for (let index = cursor; index < rendered.length; index += 1) {
-    const row = rendered[index]
-    if (row !== undefined) body.push(diffLineRow(row))
-  }
+  pushHunkBlocks(body, cursor, rendered.length)
 
   const actionBusy = props.busy === true
 
@@ -2768,7 +2813,7 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
   )
 
   const switchRow =
-    state.repositories.length === 0 || diff !== null
+    state.repositories.length === 0
       ? null
       : h(ViewSwitch, {
           t,
@@ -2834,34 +2879,35 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
             }
           },
         })
-      : dom(
-          'div',
-          { className: 'git-scm-main' },
-          h(TitleBar, {
-            t,
-            busy: panelBusy(state),
-            live: state.live,
-            workspaceRoot: state.workspaceRoot,
-            onRefresh: () => {
-              if (browse.view === 'changes') store.refresh()
-              else store.refreshBrowse()
-            },
-            onExpandAll: () => {
-              store.setAllExpanded(true)
-            },
-            onCollapseAll: () => {
-              store.setAllExpanded(false)
-            },
-            treeActionsApply: browse.view === 'changes',
-            refreshIntervalMs: state.refreshIntervalMs,
-            onRefreshInterval: (ms) => {
-              store.setRefreshInterval(ms)
-            },
-          }),
-          switchRow,
-          browse.view === 'changes' ? null : repositoryPicker(),
-          dom('div', { className: 'git-scm-scroll' }, browse.view === 'changes' ? changes() : browseBody()),
-        ),
+      : null,
+    dom(
+      'div',
+      { className: 'git-scm-main', hidden: diff !== null },
+      h(TitleBar, {
+        t,
+        busy: panelBusy(state),
+        live: state.live,
+        workspaceRoot: state.workspaceRoot,
+        onRefresh: () => {
+          if (browse.view === 'changes') store.refresh()
+          else store.refreshBrowse()
+        },
+        onExpandAll: () => {
+          store.setAllExpanded(true)
+        },
+        onCollapseAll: () => {
+          store.setAllExpanded(false)
+        },
+        treeActionsApply: browse.view === 'changes',
+        refreshIntervalMs: state.refreshIntervalMs,
+        onRefreshInterval: (ms) => {
+          store.setRefreshInterval(ms)
+        },
+      }),
+      switchRow,
+      browse.view === 'changes' ? null : repositoryPicker(),
+      dom('div', { className: 'git-scm-scroll' }, browse.view === 'changes' ? changes() : browseBody()),
+    ),
     state.repositories.length === 0
       ? null
       : h(OutputDock, {

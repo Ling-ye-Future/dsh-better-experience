@@ -1015,10 +1015,14 @@ test('remote progress is placed below the branch toolbar and failures replace it
   assert.doesNotMatch(idle, /progressbar/)
   assert.doesNotMatch(view({ busy: true }), /progressbar/, 'an unrelated write does not show remote progress')
   const running = view({ busy: true, remoteOperation: { phase: 'running' } })
-  assert.match(running, /<\/button><\/span><\/span><\/div><div class="git-scm-remote-progress" role="progressbar" aria-label="refs\.remoteProgress"/)
+  assert.match(running, /<\/div><div class="git-scm-remote-progress" role="progressbar" aria-label="refs\.remoteProgress"/)
   assert.doesNotMatch(running, /aria-valuenow/)
   assert.ok(running.includes('<span class="git-scm-toolbar-action" title="refs.hint.fetch"><button'))
   assert.match(running, /aria-label="action\.fetch"[^>]*disabled=""/)
+  // Primary actions stay inline; secondary setup actions are grouped inside the `⋯` overflow menu.
+  assert.match(idle, /class="git-scm-toolbar-more"/)
+  assert.match(idle, /aria-haspopup="menu"[^>]*aria-expanded="false"[^>]*>⋯<\/button>/)
+  assert.match(idle, /class="git-scm-toolbar-menu"[^>]*role="menu"[^>]*hidden=""/)
   const failed = view({ remoteOperation: { phase: 'failed', error: new GitScmClientError({
     kind: 'failure', code: 'git-scm/git-failed', message: 'operation failed', detail: 'remote unavailable',
   }) } })

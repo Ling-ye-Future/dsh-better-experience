@@ -1,7 +1,9 @@
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readdir } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import YAML from 'yaml';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fastMode = process.argv.includes('--fast');
@@ -30,7 +32,22 @@ async function collectTestFiles(dir, suffix) {
     .sort();
 }
 
+async function verifyPresetsSync() {
+  process.stdout.write('\n=== [presets-suite:sync-check] ===\n');
+  const presetRaw = await readFile(path.join(repoRoot, 'packages', 'dsh-better-presets', 'cordis.patch.yml'), 'utf8');
+  const suiteRaw = await readFile(path.join(repoRoot, 'packages', 'dsh-better-experience', 'cordis.patch.yml'), 'utf8');
+  const yamlOpts = { customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: str => str }] };
+  const presetCfg = YAML.parse(presetRaw, yamlOpts)?.[0]?.insert?.[0]?.config;
+  const suiteEntries = YAML.parse(suiteRaw, yamlOpts)?.[0]?.insert ?? [];
+  const suitePreset = suiteEntries.find(e => e?.id === 'exp-preset-collaboration-prompt');
+  assert.ok(presetCfg, 'Missing config in dsh-better-presets/cordis.patch.yml');
+  assert.ok(suitePreset?.config, 'Missing exp-preset-collaboration-prompt config in dsh-better-experience/cordis.patch.yml');
+  assert.deepEqual(suitePreset.config, presetCfg, 'Suite cordis.patch.yml collaboration-prompt config drifted from dsh-better-presets!');
+  process.stdout.write('✓ Collaboration preset YAML matches suite bundle patch\n');
+}
+
 const SUITES = [
+  { name: 'dsh-better-shared', dir: 'dsh-better-shared', testSubdir: 'test', suffix: '.test.mjs' },
   { name: 'dsh-better-presets', dir: 'dsh-better-presets', testSubdir: 'test', suffix: '.test.mjs' },
   {
     name: 'dsh-better-notice',
@@ -48,6 +65,8 @@ const SUITES = [
   { name: 'dsh-better-experience', dir: 'dsh-better-experience', testSubdir: 'test', suffix: '.test.mjs' },
 ];
 
+await verifyPresetsSync();
+
 for (const suite of SUITES) {
   const pkgDir = path.join(repoRoot, 'packages', suite.dir);
   if (suite.preScript) {
@@ -57,13 +76,14 @@ for (const suite of SUITES) {
   await runNode(['--test', ...files], pkgDir, suite.name);
 }
 
-if (!fastMode) {
-  const gitPkgDir = path.join(repoRoot, 'packages', 'dsh-better-git');
-  const tscBin = path.join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
-  await runNode(['scripts/clean.mjs', 'test'], gitPkgDir, 'dsh-better-git:clean-test');
-  await runNode([tscBin, '-p', 'tsconfig.test.json'], gitPkgDir, 'dsh-better-git:compile-test');
-  const gitTestFiles = await collectTestFiles(path.join(gitPkgDir, '.test-build', 'test'), '.test.js');
-  await runNode(['--test', ...gitTestFiles], gitPkgDir, 'dsh-better-git');
-}
+const gitPkgDir = path.join(repoRoot, 'packages', 'dsh-better-git');
+const tscBin = path.join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
+await runNode(['scripts/clean.mjs', 'test'], gitPkgDir, 'dsh-better-git:clean-test');
+await runNode([tscBin, '-p', 'tsconfig.test.json'], gitPkgDir, 'dsh-better-git:compile-test');
+const allGitTestFiles = await collectTestFiles(path.join(gitPkgDir, '.test-build', 'test'), '.test.js');
+const gitTestFiles = fastMode
+  ? allGitTestFiles.filter(f => !f.replaceAll('\\', '/').includes('/test/host/'))
+  : allGitTestFiles;
+await runNode(['--test', ...gitTestFiles], gitPkgDir, fastMode ? 'dsh-better-git (fast: client+shared)' : 'dsh-better-git');
 
 process.stdout.write('\n✓ All workspace test suites passed!\n');

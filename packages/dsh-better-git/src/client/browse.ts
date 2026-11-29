@@ -1292,15 +1292,49 @@ export interface RefsToolbarProps {
   readonly onStash: () => void
   readonly onAddRemote?: () => void
   readonly onPullFrom?: () => void
+  readonly onInit?: () => void
 }
 
 /**
- * Pure-text two-row toolbar for repository sync, branch, stash, remote, and clone
- * actions — every command displays its explicit text label with zero cryptic icons.
+ * Minimalist single-row toolbar: keeps primary `Fetch`, `Pull`, `Push`, and
+ * `New Branch` inline, and tucks secondary setup/sync actions (`Pull & Push`,
+ * `Pull from remote…`, `Push and set upstream`, `Stash`, `Add remote`, `Init`,
+ * `Clone…`) into a clean `⋯` overflow menu.
  */
 export function RefsToolbar(props: RefsToolbarProps): ReactNode {
   const { t, busy } = props
-  const action = (
+  const [moreOpen, setMoreOpen] = useState(false)
+  const moreRef = useRef<HTMLSpanElement | null>(null)
+
+  useEffect(() => {
+    if (busy && moreOpen) setMoreOpen(false)
+  }, [busy, moreOpen])
+
+  useEffect(() => {
+    if (!moreOpen) return
+    const node = moreRef.current
+    const doc = node?.ownerDocument
+    if (!node || !doc) return
+    const onPointerDown = (event: Event): void => {
+      const target = event.target
+      if (target instanceof Node && node.contains(target)) return
+      setMoreOpen(false)
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMoreOpen(false)
+      }
+    }
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    doc.addEventListener('keydown', onKeyDown)
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+      doc.removeEventListener('keydown', onKeyDown)
+    }
+  }, [moreOpen])
+
+  const inlineAction = (
     label: GitScmLocaleKey,
     hint: GitScmLocaleKey,
     onClick?: () => void,
@@ -1323,27 +1357,90 @@ export function RefsToolbar(props: RefsToolbarProps): ReactNode {
           ),
         )
 
-  const syncRow = [
-    action('action.fetch', 'refs.hint.fetch', props.onFetch),
-    action('action.pull', 'refs.hint.pull', props.onPull),
-    action('action.push', 'refs.hint.push', props.onPush),
-    action('action.sync', 'refs.hint.sync', props.onSync),
-    action('action.pullFrom', 'refs.hint.pullFrom', props.onPullFrom),
-    action('action.pushSetUpstream', 'refs.hint.pushSetUpstream', props.onPushSetUpstream),
+  const menuAction = (
+    label: GitScmLocaleKey,
+    hint: GitScmLocaleKey,
+    onClick?: () => void,
+  ): ReactNode =>
+    onClick === undefined
+      ? null
+      : dom(
+          'span',
+          { className: 'git-scm-toolbar-action git-scm-toolbar-menu-action', key: label, title: t(hint) },
+          dom(
+            'button',
+            {
+              type: 'button',
+              role: 'menuitem',
+              className: 'git-scm-menu-item git-scm-toolbar-menu-item',
+              'aria-label': t(label),
+              onClick: () => {
+                setMoreOpen(false)
+                onClick()
+              },
+              disabled: busy,
+            },
+            t(label),
+          ),
+        )
+
+  const primaryActions = [
+    inlineAction('action.fetch', 'refs.hint.fetch', props.onFetch),
+    inlineAction('action.pull', 'refs.hint.pull', props.onPull),
+    inlineAction('action.push', 'refs.hint.push', props.onPush),
+    inlineAction('action.newBranch', 'refs.hint.newBranch', props.onNewBranch),
   ].filter((item): item is ReactNode => item !== null)
 
-  const repoRow = [
-    action('action.newBranch', 'refs.hint.newBranch', props.onNewBranch),
-    action('action.stash', 'refs.hint.stash', props.onStash),
-    action('remote.add', 'refs.hint.addRemote', props.onAddRemote),
-    action('action.clone', 'refs.hint.clone', props.onClone),
+  const secondaryActions = [
+    menuAction('action.pullFrom', 'refs.hint.pullFrom', props.onPullFrom),
+    menuAction('action.pushSetUpstream', 'refs.hint.pushSetUpstream', props.onPushSetUpstream),
+    menuAction('action.sync', 'refs.hint.sync', props.onSync),
+    menuAction('action.stash', 'refs.hint.stash', props.onStash),
+    menuAction('remote.add', 'refs.hint.addRemote', props.onAddRemote),
+    menuAction('action.initRepository', 'action.initRepository', props.onInit),
+    menuAction('action.clone', 'refs.hint.clone', props.onClone),
   ].filter((item): item is ReactNode => item !== null)
 
   return dom(
     'div',
     { className: 'git-scm-refs-toolbar', role: 'toolbar', 'aria-label': t('refs.actionsLabel') },
-    syncRow.length === 0 ? null : dom('span', { className: 'git-scm-refs-toolbar-row' }, ...syncRow),
-    repoRow.length === 0 ? null : dom('span', { className: 'git-scm-refs-toolbar-row' }, ...repoRow),
+    dom(
+      'span',
+      { className: 'git-scm-refs-toolbar-row git-scm-refs-toolbar-primary' },
+      ...primaryActions,
+      secondaryActions.length === 0
+        ? null
+        : dom(
+            'span',
+            { className: 'git-scm-toolbar-more', ref: moreRef },
+            dom(
+              'button',
+              {
+                type: 'button',
+                className: moreOpen
+                  ? 'git-scm-toolbar-btn git-scm-toolbar-more-btn git-scm-button--active'
+                  : 'git-scm-toolbar-btn git-scm-toolbar-more-btn',
+                'aria-haspopup': 'menu',
+                'aria-expanded': moreOpen,
+                'aria-label': t('action.more'),
+                title: t('action.more'),
+                disabled: busy,
+                onClick: () => setMoreOpen((open) => !open),
+              },
+              '⋯',
+            ),
+            dom(
+              'div',
+              {
+                className: 'git-scm-toolbar-menu',
+                role: 'menu',
+                'aria-label': t('action.more'),
+                hidden: !moreOpen,
+              },
+              ...secondaryActions,
+            ),
+          ),
+    ),
   )
 }
 

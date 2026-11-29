@@ -36,10 +36,10 @@ async function readJson(request, signal, limit = maxJson) {
   }
 }
 
-export function createRoutes({ config, getSsh, bridge, inbox, run, hasSession, resolveScope, cacheDirectory }) {
+export function createRoutes({ config, getSsh, bridge, inbox, run, hasSession, resolveScope, cacheDirectory, isRichViewerActive }) {
   const controller = new AbortController();
   const transfers = createTransfers(run);
-  const previews = createPreviewStore({ config, transfers, run, hasSession, resolveScope, cacheDirectory });
+  const previews = createPreviewStore({ config, transfers, run, hasSession, resolveScope, cacheDirectory, isRichViewerActive });
   const consuming = new Set();
 
   async function lookupSessionScope(sessionId) {

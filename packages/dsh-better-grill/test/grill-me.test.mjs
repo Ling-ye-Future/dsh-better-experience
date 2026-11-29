@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   apply as applyHost,
   applyGrillAssembly,
+  createGrillProjectionDefinition,
   effectiveProjectionActive,
   grillProjectionDefinition,
   GRILL_PROJECTION_KEY,
@@ -17,13 +18,13 @@ import {
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function foldEvents(events) {
-  let state = grillProjectionDefinition.init();
+function foldEvents(events, projDef = grillProjectionDefinition) {
+  let state = projDef.init();
   for (const event of events) {
-    state = grillProjectionDefinition.apply(state, event);
-    state = grillProjectionDefinition.stateSchema.parse(state);
+    state = projDef.apply(state, event);
+    state = projDef.stateSchema.parse(state);
   }
-  const view = grillProjectionDefinition.wire.viewSchema.parse(grillProjectionDefinition.wire.view(state));
+  const view = projDef.wire.viewSchema.parse(projDef.wire.view(state));
   return { state, view };
 }
 
@@ -61,7 +62,7 @@ test('grill projection folds /grill-me, /grill-me off, in-step queueing, and lin
   ]);
   assert.deepEqual(nextStepApplied.view, { active: false, pending: false });
 
-  // When Plan Mode exits (plan/mode { active: false } on Approve), Grill-Me auto-exits!
+  // When Plan Mode exits (plan/mode { active: false } on Approve) with default autoExitWithPlan=true, Grill-Me auto-exits!
   const autoExitedByPlan = foldEvents([
     { type: 'plan/mode', data: { active: true } },
     { type: 'command/run', data: { commandId: 'c3', name: 'grill-me', args: 'build feature X' } },
@@ -69,6 +70,145 @@ test('grill projection folds /grill-me, /grill-me off, in-step queueing, and lin
     { type: 'plan/mode', data: { active: false } },
   ]);
   assert.deepEqual(autoExitedByPlan.view, { active: false, pending: false });
+});
+
+test('autoExitWithPlan: false keeps Grill-Me active when Plan Mode exits and updates dynamically', async () => {
+  let dynamicAutoExit = false;
+  const customProj = createGrillProjectionDefinition(() => dynamicAutoExit);
+
+  const keptActiveAfterPlanExit = foldEvents([
+    { type: 'plan/mode', data: { active: true } },
+    { type: 'command/run', data: { commandId: 'c1', name: 'grill-me', args: '' } },
+    { type: 'command/done', data: { commandId: 'c1', kind: 'success' } },
+    { type: 'plan/mode', data: { active: false } },
+  ], customProj);
+  assert.deepEqual(keptActiveAfterPlanExit.view, { active: true, pending: false });
+
+  // Verify applyHost wires rawConfig.autoExitWithPlan into the registered session projection
+  let registeredProj = null;
+  let registeredCmd = null;
+  const routes = new Map();
+  let planActive = false;
+  let grillState = null;
+
+  const mockSession = { header: { id: 's-keep' }, seq: 0 };
+  const mockAgent = {
+    session: mockSession,
+    steer() {},
+    ctx: { get: key => (key === 'commands' ? mockCommands : undefined) },
+  };
+  const mockCommands = {
+    register(def) {
+      registeredCmd = def;
+      return () => {};
+    },
+    async execute(_agent, line) {
+      if (line === '/plan') {
+        planActive = true;
+        grillState = registeredProj.apply(grillState, { type: 'plan/mode', data: { active: true } });
+      }
+      if (line === '/plan off') {
+        planActive = false;
+        grillState = registeredProj.apply(grillState, { type: 'plan/mode', data: { active: false } });
+      }
+      if (line.startsWith('/grill-me')) {
+        const args = line.slice('/grill-me'.length).trim();
+        grillState = registeredProj.apply(grillState, {
+          type: 'command/run',
+          data: { commandId: 'cmd-keep', name: 'grill-me', args },
+        });
+        const res = await registeredCmd.handler({ agent: mockAgent, rawInput: args, attachments: [] });
+        grillState = registeredProj.apply(grillState, {
+          type: 'command/done',
+          data: { commandId: 'cmd-keep', kind: res.kind },
+        });
+        return res;
+      }
+      return { kind: 'success', text: 'ok' };
+    },
+  };
+  const mockCtx = {
+    sessions: { get: id => (id === 's-keep' ? mockSession : undefined) },
+    agents: { get: id => (id === 's-keep' ? mockAgent : undefined) },
+    sessionProjections: {
+      register(def) {
+        registeredProj = def;
+        grillState = def.init();
+      },
+      stateOf(_s, key) {
+        return key === GRILL_PROJECTION_KEY ? grillState : undefined;
+      },
+      snapshot() {
+        return {
+          asOfSeq: 1,
+          values: {
+            plan: { active: planActive, pending: false },
+            [GRILL_PROJECTION_KEY]: registeredProj.wire.view(grillState),
+          },
+        };
+      },
+    },
+    commands: mockCommands,
+    webServer: {
+      register(route) {
+        routes.set(route.path, route.handler);
+        return () => routes.delete(route.path);
+      },
+    },
+    on: () => () => {},
+    effect(fn) { fn(); },
+    inject(_deps, fn) { fn(mockCtx); },
+  };
+
+  let volatileAutoExit = false;
+  applyHost(mockCtx, { autoExitWithPlan: { get: () => volatileAutoExit } });
+  assert.ok(registeredProj);
+
+  async function invokeRoute(routePath, body) {
+    const handler = routes.get(routePath);
+    let status = 200;
+    let out = '';
+    const req = {
+      method: 'POST',
+      headers: {},
+      async *[Symbol.asyncIterator]() {
+        yield JSON.stringify(body);
+      },
+    };
+    const res = {
+      writeHead(code) { status = code; },
+      end(str) { out = str ?? ''; },
+    };
+    await handler(req, res);
+    return { status, json: JSON.parse(out) };
+  }
+
+  // Enable both Plan and Grill
+  const bothOn = await invokeRoute('/grill-me/api/toggle', { sessionId: 's-keep', target: 'both', active: true });
+  assert.equal(bothOn.json.plan.active, true);
+  assert.equal(bothOn.json.grill.active, true);
+
+  // Turn off ONLY Plan while autoExitWithPlan === false -> Grill MUST remain active!
+  const planOffOnly = await invokeRoute('/grill-me/api/toggle', { sessionId: 's-keep', target: 'plan', active: false });
+  assert.equal(planOffOnly.json.plan.active, false);
+  assert.equal(planOffOnly.json.grill.active, true);
+
+  const stateCheck = await invokeRoute('/grill-me/api/state', { sessionId: 's-keep' });
+  assert.equal(stateCheck.json.config.autoExitWithPlan, false);
+  assert.equal(stateCheck.json.grill.active, true);
+
+  // Explicit target="both" active=false still turns off Grill cleanly even when autoExitWithPlan === false!
+  await invokeRoute('/grill-me/api/toggle', { sessionId: 's-keep', target: 'plan', active: true });
+  const bothOff = await invokeRoute('/grill-me/api/toggle', { sessionId: 's-keep', target: 'both', active: false });
+  assert.equal(bothOff.json.plan.active, false);
+  assert.equal(bothOff.json.grill.active, false);
+
+  // Dynamic volatile switch back to true restores linked Plan exit
+  volatileAutoExit = true;
+  await invokeRoute('/grill-me/api/toggle', { sessionId: 's-keep', target: 'both', active: true });
+  const linkedExit = await invokeRoute('/grill-me/api/toggle', { sessionId: 's-keep', target: 'plan', active: false });
+  assert.equal(linkedExit.json.plan.active, false);
+  assert.equal(linkedExit.json.grill.active, false);
 });
 
 test('applyGrillAssembly injects interview rules right after plan:policy without duplication', () => {
@@ -101,6 +241,7 @@ test('applyGrillAssembly injects interview rules right after plan:policy without
 
 test('host plugin registers /grill-me command, steers message, and handles HTTP toggle', async () => {
   let registeredCmd;
+  let registeredProj;
   let assembleHook;
   const routes = new Map();
   const steered = [];
@@ -130,16 +271,16 @@ test('host plugin registers /grill-me command, steers message, and handles HTTP 
       if (line === '/plan') planActive = true;
       if (line === '/plan off') {
         planActive = false;
-        grillState = grillProjectionDefinition.apply(grillState, { type: 'plan/mode', data: { active: false } });
+        grillState = registeredProj.apply(grillState, { type: 'plan/mode', data: { active: false } });
       }
       if (line.startsWith('/grill-me')) {
         const args = line.slice('/grill-me'.length).trim();
-        grillState = grillProjectionDefinition.apply(grillState, {
+        grillState = registeredProj.apply(grillState, {
           type: 'command/run',
           data: { commandId: 'cmd-x', name: 'grill-me', args },
         });
         const res = await registeredCmd.handler({ agent: mockAgent, rawInput: args, attachments: [] });
-        grillState = grillProjectionDefinition.apply(grillState, {
+        grillState = registeredProj.apply(grillState, {
           type: 'command/done',
           data: { commandId: 'cmd-x', kind: res.kind },
         });
@@ -150,7 +291,10 @@ test('host plugin registers /grill-me command, steers message, and handles HTTP 
   };
 
   const mockProjections = {
-    register() {},
+    register(def) {
+      registeredProj = def;
+      grillState = def.init();
+    },
     stateOf(_s, key) {
       if (key === GRILL_PROJECTION_KEY) return grillState;
       return undefined;
@@ -160,7 +304,7 @@ test('host plugin registers /grill-me command, steers message, and handles HTTP 
         asOfSeq: 1,
         values: {
           plan: { active: planActive, pending: false },
-          [GRILL_PROJECTION_KEY]: grillProjectionDefinition.wire.view(grillState),
+          [GRILL_PROJECTION_KEY]: registeredProj.wire.view(grillState),
         },
       };
     },
@@ -210,7 +354,6 @@ test('host plugin registers /grill-me command, steers message, and handles HTTP 
   assert.equal(steered.length, 1);
   assert.equal(steered[0].content[0].text, 'design plugin architecture');
 
-  // Test HTTP /grill-me/api/toggle target="both"
   async function invokeRoute(routePath, body) {
     const handler = routes.get(routePath);
     let status = 200;
@@ -246,8 +389,13 @@ test('host plugin registers /grill-me command, steers message, and handles HTTP 
   assert.equal(toggledOff.json.grill.active, false);
 });
 
-test('built client bundle loads via __ModuleLoader__ and renders capsule buttons', async () => {
-  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+test('built client bundle loads via __ModuleLoader__, uses .dsh-sdot & ARIA semantics, and yields without CSS injection when hubActive', async () => {
+  const [clientCode, cssText] = await Promise.all([
+    readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8'),
+    readFile(path.join(pkgRoot, 'src', 'grill-me.css'), 'utf8'),
+  ]);
+  assert.doesNotMatch(cssText, /#7c3aed|#2563eb|#1f2328|#111827/, 'grill-me.css must not use flashy tinted or mismatched hardcoded hexes');
+
   let captured;
   const sandbox = {
     window: {
@@ -283,16 +431,20 @@ test('built client bundle loads via __ModuleLoader__ and renders capsule buttons
   );
   assert.match(html, /data-both-active="true"/);
   assert.match(html, /P&amp;G/);
+  assert.match(html, /dsh-sdot/);
+  assert.match(html, /data-tone="active"/);
+  assert.match(html, /aria-haspopup="menu"/);
   assert.doesNotMatch(html, /dgm-btn-plan/);
 
-  // Single-mode active auto-exposes the active sub-mode badge beside P&G
+  // Single-mode active with pending pulse auto-exposes the active sub-mode badge beside P&G
   const singlePlanHtml = renderToStaticMarkup(
     React.createElement(exportsObj.GrillCapsuleControl, {
       sessionId: 'session-demo',
-      useProjection: key => (key === 'plan' ? { active: true, pending: false } : { active: false, pending: false }),
+      useProjection: key => (key === 'plan' ? { active: false, pending: true } : { active: false, pending: false }),
     }),
   );
   assert.match(singlePlanHtml, /dgm-btn-plan/);
+  assert.match(singlePlanHtml, /data-pending="true"/);
 
   // Yields cleanly when Suite Composer Hub is active
   sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__ = true;

@@ -17,7 +17,7 @@ function ensureTheme(theme) {
 
 async function handleRender(data) {
   const source = typeof data.code === 'string' ? data.code : '';
-  const targetId = 'dbp-mmd-' + data.id;
+  const targetId = 'dsh-mmd-' + data.id;
   try {
     ensureTheme(data.theme);
     const result = await mermaid.render(targetId, source);
@@ -35,7 +35,6 @@ window.addEventListener('message', (event) => {
   if (event.source !== window.parent) return;
   const data = event.data;
   if (!data || data.type !== 'mermaid-render' || typeof data.id !== 'number') return;
-  // Serialize renders because mermaid.initialize mutates global configuration.
   renderQueue = renderQueue.then(() => handleRender(data), () => handleRender(data));
 });
 

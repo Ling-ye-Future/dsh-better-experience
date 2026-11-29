@@ -1,6 +1,14 @@
 import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
+import {
+  checkAdmission,
+  readJsonBody,
+  readService,
+  readVolatile,
+  resolveSessionCwd,
+  sendJson,
+} from '@local/dsh-better-shared/host';
 
 const COMPANION_DIRS = ['scripts', 'references', 'examples', 'resources', 'assets', 'docs'];
 
@@ -14,47 +22,6 @@ export const Config = z.object({
   defaultShowToc: z.boolean().default(false).volatile()
     .description('Expand the floating table-of-contents outline by default when a document has headings.'),
 });
-
-function readVolatile(value, fallback) {
-  const resolved = typeof value?.get === 'function' ? value.get() : value;
-  return resolved === undefined ? fallback : resolved;
-}
-
-function checkAdmission(connection, req) {
-  if (!connection) return undefined;
-  if (typeof connection.admit === 'function') {
-    const outcome = connection.admit(req);
-    if (outcome && typeof outcome === 'object' && typeof outcome.rejection === 'number') {
-      return outcome.rejection;
-    }
-    return undefined;
-  }
-  if (typeof connection.requestRejection === 'function') {
-    return connection.requestRejection(req);
-  }
-  return undefined;
-}
-
-async function readJsonBody(req, maxBytes = 16_384) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
-    total += buf.byteLength;
-    if (total > maxBytes) throw new Error('Request payload too large');
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? JSON.parse(raw) : {};
-}
-
-function sendJson(res, status, payload) {
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  });
-  res.end(JSON.stringify(payload));
-}
 
 function isInsideRoot(rootReal, targetReal) {
   const rel = path.relative(rootReal, targetReal);
@@ -117,16 +84,18 @@ export function apply(ctx, rawConfig) {
       kind: 'exact',
       path: '/better-view/api/doc-meta',
       handler: async (req, res) => {
-        const rejection = checkAdmission(webScope.get?.('connection'), req);
+        const rejection = checkAdmission(readService(webScope, 'connection'), req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
+        if (req.method === 'GET') {
+          return sendJson(res, 200, { ok: true, config: readHostConfig(), companions: [] });
+        }
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
         try {
-          const { sessionId, path: docPath, cwd: fallbackCwd } = await readJsonBody(req);
-          const sessionCwd = typeof sessionId === 'string' && sessionId
-            ? webScope.sessions?.get?.(sessionId)?.header?.cwd
-            : undefined;
+          const { sessionId, path: docPath, cwd: fallbackCwd, kind } = await readJsonBody(req, 16_384);
+          const sessionCwd = await resolveSessionCwd(webScope, sessionId);
           const effectiveCwd = sessionCwd || (typeof fallbackCwd === 'string' ? fallbackCwd : '');
-          const companions = effectiveCwd && docPath
+          const shouldScanCompanions = kind === undefined || kind === 'skill' || kind === 'workflow';
+          const companions = shouldScanCompanions && effectiveCwd && docPath
             ? await inspectCompanionDirs(effectiveCwd, docPath)
             : [];
           return sendJson(res, 200, {

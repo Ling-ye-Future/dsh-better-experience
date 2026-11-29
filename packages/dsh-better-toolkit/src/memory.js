@@ -1,10 +1,44 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, realpath, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const PREFS_HEADING = '## Learned Preferences';
 const INDEX_HEADING = '## Learned Rules Index';
 const FRONTMATTER_RE = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+const workspaceQueues = new Map();
+
+function enqueueWorkspaceWrite(root, task) {
+  const key = process.platform === 'win32' ? root.toLowerCase() : root;
+  const prev = workspaceQueues.get(key) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  const settled = next.then(() => undefined, () => undefined);
+  workspaceQueues.set(key, settled);
+  settled.finally(() => {
+    if (workspaceQueues.get(key) === settled) workspaceQueues.delete(key);
+  });
+  return next;
+}
+
+async function writeAtomicText(filePath, content) {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const backoffs = [25, 60];
+  try {
+    await writeFile(tmpPath, content, 'utf8');
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rename(tmpPath, filePath);
+        break;
+      } catch (err) {
+        const retryable = err && (err.code === 'EPERM' || err.code === 'EACCES');
+        if (!retryable || attempt >= backoffs.length) throw err;
+        await new Promise(resolve => setTimeout(resolve, backoffs[attempt]));
+      }
+    }
+  } finally {
+    await rm(tmpPath, { force: true }).catch(() => {});
+  }
+}
 
 async function resolveSafeWorkspaceRoot(cwd) {
   if (typeof cwd !== 'string' || !cwd.trim()) return null;
@@ -125,55 +159,86 @@ export async function addRememberedRule(cwd, rawText) {
   const rule = normalizeSingleLineRule(rawText);
   if (!rule) return { ok: false, error: 'empty-rule' };
 
-  const agentsPath = path.join(root, 'AGENTS.md');
-  const existing = existsSync(agentsPath) ? await readFile(agentsPath, 'utf8') : '';
-  const currentPrefs = extractLearnedPreferences(existing);
-  if (currentPrefs.some(p => p.text.toLowerCase() === rule.toLowerCase())) {
-    const overview = await readMemoryOverview(root);
-    return { ok: true, duplicate: true, rule, ...overview };
-  }
-
-  let nextContent;
-  if (!existing.trim()) {
-    nextContent = `# Workspace Guidelines\n\n${PREFS_HEADING}\n\n- ${rule}\n`;
-  } else {
-    const lines = existing.replace(/\r\n/g, '\n').split('\n');
-    const range = findMarkdownSectionRange(lines, PREFS_HEADING);
-    if (!range) {
-      const trimmedEnd = existing.replace(/\s+$/, '');
-      nextContent = `${trimmedEnd}\n\n${PREFS_HEADING}\n\n- ${rule}\n`;
-    } else {
-      let insertAt = range.end;
-      while (insertAt > range.start + 1 && lines[insertAt - 1].trim() === '') {
-        insertAt -= 1;
-      }
-      lines.splice(insertAt, 0, `- ${rule}`);
-      nextContent = lines.join('\n').replace(/\s*$/, '\n');
+  return enqueueWorkspaceWrite(root, async () => {
+    const agentsPath = path.join(root, 'AGENTS.md');
+    const existing = existsSync(agentsPath) ? await readFile(agentsPath, 'utf8') : '';
+    const currentPrefs = extractLearnedPreferences(existing);
+    if (currentPrefs.some(p => p.text.toLowerCase() === rule.toLowerCase())) {
+      const overview = await readMemoryOverview(root);
+      return { ok: true, duplicate: true, rule, ...overview };
     }
-  }
 
-  await mkdir(path.dirname(agentsPath), { recursive: true });
-  await writeFile(agentsPath, nextContent, 'utf8');
-  const overview = await readMemoryOverview(root);
-  return { ok: true, duplicate: false, rule, ...overview };
+    let nextContent;
+    if (!existing.trim()) {
+      nextContent = `# Workspace Guidelines\n\n${PREFS_HEADING}\n\n- ${rule}\n`;
+    } else {
+      const lines = existing.replace(/\r\n/g, '\n').split('\n');
+      const range = findMarkdownSectionRange(lines, PREFS_HEADING);
+      if (!range) {
+        const trimmedEnd = existing.replace(/\s+$/, '');
+        nextContent = `${trimmedEnd}\n\n${PREFS_HEADING}\n\n- ${rule}\n`;
+      } else {
+        let insertAt = range.end;
+        while (insertAt > range.start + 1 && lines[insertAt - 1].trim() === '') {
+          insertAt -= 1;
+        }
+        lines.splice(insertAt, 0, `- ${rule}`);
+        nextContent = lines.join('\n').replace(/\s*$/, '\n');
+      }
+    }
+
+    await writeAtomicText(agentsPath, nextContent);
+    const overview = await readMemoryOverview(root);
+    return { ok: true, duplicate: false, rule, ...overview };
+  });
 }
 
-export async function removeRememberedRule(cwd, index) {
+function parseRemovalSpec(targetOrIndex, fallbackIndex) {
+  if (typeof targetOrIndex === 'string') {
+    return {
+      text: normalizeSingleLineRule(targetOrIndex),
+      index: fallbackIndex !== undefined && fallbackIndex !== null && fallbackIndex !== '' ? Number(fallbackIndex) : undefined,
+    };
+  }
+  if (targetOrIndex && typeof targetOrIndex === 'object') {
+    const rawText = typeof targetOrIndex.text === 'string' ? normalizeSingleLineRule(targetOrIndex.text) : '';
+    const rawIdx = targetOrIndex.index !== undefined && targetOrIndex.index !== null && targetOrIndex.index !== ''
+      ? Number(targetOrIndex.index)
+      : undefined;
+    return { text: rawText, index: rawIdx };
+  }
+  return {
+    text: '',
+    index: targetOrIndex !== undefined && targetOrIndex !== null && targetOrIndex !== '' ? Number(targetOrIndex) : undefined,
+  };
+}
+
+export async function removeRememberedRule(cwd, targetOrIndex, fallbackIndex) {
   const root = await resolveSafeWorkspaceRoot(cwd);
   if (!root) return { ok: false, error: 'invalid-workspace' };
-  const agentsPath = path.join(root, 'AGENTS.md');
-  if (!existsSync(agentsPath)) return { ok: false, error: 'agents-not-found' };
 
-  const raw = await readFile(agentsPath, 'utf8');
-  const lines = raw.replace(/\r\n/g, '\n').split('\n');
-  const prefs = extractLearnedPreferences(lines.join('\n'));
-  const target = prefs.find(item => item.index === Number(index));
-  if (!target) return { ok: false, error: 'rule-not-found' };
+  return enqueueWorkspaceWrite(root, async () => {
+    const agentsPath = path.join(root, 'AGENTS.md');
+    if (!existsSync(agentsPath)) return { ok: false, error: 'agents-not-found' };
 
-  lines.splice(target.lineIndex, 1);
-  await writeFile(agentsPath, lines.join('\n').replace(/\s*$/, '\n'), 'utf8');
-  const overview = await readMemoryOverview(root);
-  return { ok: true, removed: target.text, ...overview };
+    const raw = await readFile(agentsPath, 'utf8');
+    const lines = raw.replace(/\r\n/g, '\n').split('\n');
+    const prefs = extractLearnedPreferences(lines.join('\n'));
+    const spec = parseRemovalSpec(targetOrIndex, fallbackIndex);
+
+    let target;
+    if (spec.text) {
+      target = prefs.find(item => item.text === spec.text);
+    } else if (Number.isInteger(spec.index) && spec.index >= 0) {
+      target = prefs.find(item => item.index === spec.index);
+    }
+    if (!target) return { ok: false, error: 'rule-not-found' };
+
+    lines.splice(target.lineIndex, 1);
+    await writeAtomicText(agentsPath, lines.join('\n').replace(/\s*$/, '\n'));
+    const overview = await readMemoryOverview(root);
+    return { ok: true, removed: target.text, ...overview };
+  });
 }
 
 export async function buildInitPrompt(cwd, extraHint = '') {

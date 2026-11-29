@@ -24,7 +24,7 @@ import { gfm } from 'micromark-extension-gfm';
 import { parse as parseHtml, serialize as serializeHtml } from 'parse5';
 import * as saxesModule from 'saxes';
 import yauzlModule from 'yauzl';
-import { codec, errorStatus, failure } from './policy.js';
+import { codec, errorStatus, failure, pathUnder, remoteTarget as isValidRemoteTarget } from './policy.js';
 
 // A failure raised by this module (as opposed to a host error such as ENOENT).
 const isFailure = error => typeof error?.code === 'string' && Object.hasOwn(errorStatus, error.code);
@@ -143,8 +143,12 @@ function normalizeFormat(target, format, linkPort) {
 }
 
 /** Verify (and for Markdown/HTML rewrite) the staged local file in place. */
-export async function preparePreviewFile(target, format, linkPort = codec.port) {
+export async function preparePreviewFile(target, format, linkPort = codec.port, options = {}) {
   if (typeof target !== 'string' || target.length === 0 || target.length > 32768 || CONTROL.test(target)) throw failure('invalid');
+  const richViewerActive = options?.richViewerActive === true;
+  const remoteCtx = options?.remoteTarget ?? (options?.alias && options?.root && (options?.remotePath || options?.path)
+    ? { alias: options.alias, root: options.root, path: options.remotePath ?? options.path }
+    : null);
   const spec = normalizeFormat(target, format, linkPort);
   const info = await lstat(target).catch(() => { throw failure('not_found'); });
   if (!info.isFile() || info.isSymbolicLink()) throw failure('invalid');
@@ -160,9 +164,20 @@ export async function preparePreviewFile(target, format, linkPort = codec.port) 
   let output;
   switch (spec.kind) {
     case 'markdown':
-      output = Buffer.from(sanitizeMarkdown(decodeText(bytes), linkPort), 'utf8');
+      if (richViewerActive) {
+        const rawText = decodeRichMarkdown(bytes);
+        const richText = rewriteRichMarkdownLinks(rawText, linkPort, remoteCtx);
+        if (richText === rawText) return;
+        output = Buffer.from(richText, 'utf8');
+      } else {
+        output = Buffer.from(sanitizeMarkdown(decodeText(bytes), linkPort), 'utf8');
+      }
       break;
     case 'html':
+      if (richViewerActive) {
+        decodeText(bytes);
+        return;
+      }
       output = Buffer.from(sanitizeHtml(decodeText(bytes), linkPort), 'utf8');
       break;
     case 'text':
@@ -225,6 +240,178 @@ function decodeText(bytes) {
   try { text = utf8.decode(bytes); } catch { throw failure('binary'); }
   if (text.includes('\u0000')) throw failure('binary');
   return text;
+}
+
+function decodeRichMarkdown(bytes) {
+  const text = decodeText(bytes);
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(text)) throw failure('binary');
+  return text;
+}
+
+function resolveRelativeRemotePath(baseDir, relHref) {
+  if (typeof relHref !== 'string') return null;
+  const trimmed = relHref.trim();
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('/') || trimmed.startsWith('\\')) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(trimmed)) return null;
+  const cleanHref = trimmed.split(/[?#]/u)[0];
+  if (!cleanHref) return null;
+  let decoded;
+  try { decoded = decodeURIComponent(cleanHref); } catch { decoded = cleanHref; }
+  if (decoded.includes('\\') || CONTROL.test(decoded)) return null;
+  const stack = baseDir === '/' ? [] : baseDir.slice(1).split('/');
+  for (const part of decoded.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (stack.length === 0) return null;
+      stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+  return '/' + stack.join('/');
+}
+
+/**
+ * Rewrite relative file links into authorized loopback links when rich viewer is active,
+ * preserving YAML frontmatter, Mermaid fences, HTML slide comments, and clean URLs.
+ */
+export function rewriteRichMarkdownLinks(markdown, linkPort = codec.port, remoteCtx = null) {
+  if (!remoteCtx || !isValidRemoteTarget(remoteCtx.alias, remoteCtx.root) ||
+      !isValidRemoteTarget(remoteCtx.alias, remoteCtx.path) || !pathUnder(remoteCtx.root, remoteCtx.path)) {
+    return markdown;
+  }
+  const slash = remoteCtx.path.lastIndexOf('/');
+  const baseDir = slash <= 0 ? '/' : remoteCtx.path.slice(0, slash);
+  let out = '';
+  let index = 0;
+  const length = markdown.length;
+
+  // Preserve leading YAML frontmatter untouched.
+  const fm = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u.exec(markdown);
+  if (fm) {
+    out += fm[0];
+    index = fm[0].length;
+  }
+
+  let lineStart = true;
+  while (index < length) {
+    const char = markdown[index];
+    if (lineStart) {
+      const fence = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/u.exec(markdown.slice(index, index + 256));
+      if (fence && fence[1][0] !== '`'.repeat(0) && !fence[2].trim().startsWith('carousel')) {
+        const marker = fence[1];
+        let cursor = markdown.indexOf('\n', index);
+        cursor = cursor === -1 ? length : cursor + 1;
+        while (cursor < length) {
+          const end = markdown.indexOf('\n', cursor);
+          const line = markdown.slice(cursor, end === -1 ? length : end).replace(/\r$/u, '');
+          const close = /^ {0,3}(`{3,}|~{3,})\s*$/u.exec(line);
+          cursor = end === -1 ? length : end + 1;
+          if (close && close[1][0] === marker[0] && close[1].length >= marker.length) break;
+        }
+        out += markdown.slice(index, cursor);
+        index = cursor;
+        lineStart = true;
+        continue;
+      }
+    }
+    if (char === '`') {
+      let runEnd = index;
+      while (markdown[runEnd] === '`') runEnd++;
+      const run = runEnd - index;
+      if (lineStart && run >= 4) {
+        out += markdown.slice(index, runEnd);
+        index = runEnd;
+        lineStart = false;
+        continue;
+      }
+      let search = runEnd;
+      let closing = -1;
+      while (closing === -1) {
+        const found = markdown.indexOf('`', search);
+        if (found === -1) break;
+        let end = found;
+        while (markdown[end] === '`') end++;
+        if (end - found === run) closing = end;
+        else search = end;
+      }
+      if (closing !== -1) {
+        out += markdown.slice(index, closing);
+        index = closing;
+        lineStart = false;
+        continue;
+      }
+      out += markdown.slice(index, runEnd);
+      index = runEnd;
+      lineStart = false;
+      continue;
+    }
+    if (char === '<' && markdown.startsWith('<!--', index)) {
+      const commentEnd = markdown.indexOf('-->', index + 4);
+      const endPos = commentEnd === -1 ? length : commentEnd + 3;
+      const chunk = markdown.slice(index, endPos);
+      out += chunk;
+      index = endPos;
+      lineStart = chunk.endsWith('\n');
+      continue;
+    }
+    if (char === '[' && markdown[index - 1] !== '!' && markdown[index - 1] !== '\\') {
+      let labelEnd = index + 1;
+      let depth = 1;
+      while (labelEnd < length && depth > 0) {
+        const c = markdown[labelEnd];
+        if (c === '\n') { depth = -1; break; }
+        if (c === '\\') { labelEnd += 2; continue; }
+        if (c === '[') depth++;
+        else if (c === ']') depth--;
+        labelEnd++;
+      }
+      if (depth === 0 && markdown[labelEnd] === '(') {
+        let destCursor = labelEnd + 1;
+        let parenDepth = 1;
+        while (destCursor < length && parenDepth > 0) {
+          const c = markdown[destCursor];
+          if (c === '\n' || c === '\r') { parenDepth = -1; break; }
+          if (c === '\\') { destCursor += 2; continue; }
+          if (c === '(') parenDepth++;
+          else if (c === ')') parenDepth--;
+          destCursor++;
+        }
+        if (parenDepth === 0) {
+          const inner = markdown.slice(labelEnd + 1, destCursor - 1).trim();
+          let rawUrl = inner;
+          let titleSuffix = '';
+          if (inner.startsWith('<')) {
+            const gt = inner.indexOf('>');
+            if (gt > 0) {
+              rawUrl = inner.slice(1, gt);
+              titleSuffix = inner.slice(gt + 1);
+            }
+          } else {
+            const spaceMatch = /^(\S+)(\s+[\s\S]+)$/u.exec(inner);
+            if (spaceMatch) {
+              rawUrl = spaceMatch[1];
+              titleSuffix = spaceMatch[2];
+            }
+          }
+          const resolved = resolveRelativeRemotePath(baseDir, rawUrl);
+          if (resolved && pathUnder(remoteCtx.root, resolved) && isValidRemoteTarget(remoteCtx.alias, resolved)) {
+            const formatted = codec.format({ alias: remoteCtx.alias, path: resolved }, linkPort);
+            if (formatted) {
+              out += markdown.slice(index, labelEnd) + '(' + formatted + titleSuffix + ')';
+              index = destCursor;
+              lineStart = false;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    out += char;
+    lineStart = char === '\n';
+    index += 1;
+  }
+  return out;
 }
 
 // A viewer that re-parses our Markdown may turn bare URLs and e-mail addresses

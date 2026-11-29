@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  buildRemoteCommandExecutor,
+  ensureStyles,
+  getComposerHubActive,
+  resolveHostApiUrl,
+  subscribeComposerHubActive,
+} from '@local/dsh-better-shared/client';
+import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
 import css from './grill-me.css';
@@ -6,47 +14,9 @@ import css from './grill-me.css';
 const PLUGIN_ID = '@local/dsh-better-grill';
 const LOCALE_NS = 'grillMe';
 const SLOT_NAME = 'conversation.input.right';
-const COMPOSER_HUB_FLAG = '__DSH_EXPERIENCE_COMPOSER_HUB__';
-const COMPOSER_HUB_EVENT = 'dsh-experience-composer-hub';
+const COMBINED_CSS = `${minimalistCss}\n${css}`;
 
 export const inject = ['slots', 'locale'];
-
-function ensureStyles() {
-  if (typeof document === 'undefined' || !document.head) return;
-  const selector = `style[data-plugin-css=${JSON.stringify(PLUGIN_ID)}]`;
-  if (document.head.querySelector(selector)) return;
-  const tag = document.createElement('style');
-  tag.dataset.plugin = PLUGIN_ID;
-  tag.dataset.pluginCss = PLUGIN_ID;
-  tag.textContent = css;
-  document.head.appendChild(tag);
-}
-
-function resolveApiUrl(routePath) {
-  const clean = routePath.replace(/^\/+/, '');
-  if (typeof window !== 'undefined' && window.location?.href) {
-    try {
-      return new URL(clean, window.location.href).href;
-    } catch {
-      // Fall back to relative path.
-    }
-  }
-  return `/${clean}`;
-}
-
-function useComposerHubActive() {
-  const [hubActive, setHubActive] = useState(
-    () => typeof window !== 'undefined' && Boolean(window[COMPOSER_HUB_FLAG]),
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
-    const sync = () => setHubActive(Boolean(window[COMPOSER_HUB_FLAG]));
-    sync();
-    window.addEventListener(COMPOSER_HUB_EVENT, sync);
-    return () => window.removeEventListener(COMPOSER_HUB_EVENT, sync);
-  }, []);
-  return hubActive;
-}
 
 export function effectiveActive(projection) {
   if (!projection || typeof projection !== 'object') return false;
@@ -76,6 +46,7 @@ function ChevronIcon({ open }) {
 
 export function GrillCapsuleControl(props) {
   const {
+    ctx = null,
     sessionId: injectedSessionId,
     useProjection,
     executeCommand,
@@ -84,9 +55,17 @@ export function GrillCapsuleControl(props) {
   } = props;
   const sessionId = injectedSessionId ?? props.session?.id;
   const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
-  const hubActive = useComposerHubActive();
+  const hubActive = useSyncExternalStore(
+    subscribeComposerHubActive,
+    getComposerHubActive,
+    getComposerHubActive,
+  );
 
-  useEffect(ensureStyles, []);
+  // Do NOT inject grill-me.css into <head> while Suite Composer Hub is active!
+  useEffect(() => {
+    if (hubActive) return;
+    ensureStyles(PLUGIN_ID, COMBINED_CSS);
+  }, [hubActive]);
 
   const projectedPlan = typeof useProjection === 'function' ? useProjection('plan') : undefined;
   const projectedGrill = typeof useProjection === 'function' ? useProjection('grill') : undefined;
@@ -97,6 +76,7 @@ export function GrillCapsuleControl(props) {
     grill: { active: false, pending: false },
   });
   const [showCapsuleInConfig, setShowCapsuleInConfig] = useState(true);
+  const [autoExitWithPlan, setAutoExitWithPlan] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -108,10 +88,18 @@ export function GrillCapsuleControl(props) {
     return () => { mountedRef.current = false; };
   }, []);
 
+  useEffect(() => {
+    if (!error || typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setError(''), 4000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
   const refreshFallback = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
     try {
-      const response = await fetch(resolveApiUrl('grill-me/api/state'), {
+      const response = await fetch(resolveHostApiUrl(ctx, 'grill-me/api/state'), {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
@@ -123,6 +111,9 @@ export function GrillCapsuleControl(props) {
         if (typeof payload.config?.showComposerCapsule === 'boolean') {
           setShowCapsuleInConfig(payload.config.showComposerCapsule);
         }
+        if (typeof payload.config?.autoExitWithPlan === 'boolean') {
+          setAutoExitWithPlan(payload.config.autoExitWithPlan);
+        }
         setFallbackState({
           plan: payload.plan ?? { active: false, pending: false },
           grill: payload.grill ?? { active: false, pending: false },
@@ -131,7 +122,7 @@ export function GrillCapsuleControl(props) {
     } catch {
       // Ignore transient network errors on background poll.
     }
-  }, [sessionId]);
+  }, [ctx, sessionId]);
 
   useEffect(() => {
     if (!sessionId || hubActive) return undefined;
@@ -140,7 +131,7 @@ export function GrillCapsuleControl(props) {
       return undefined;
     }
     const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      if (typeof document === 'undefined' || (!document.hidden && document.visibilityState !== 'hidden')) {
         void refreshFallback();
       }
     }, 3000);
@@ -174,6 +165,7 @@ export function GrillCapsuleControl(props) {
   const bothOn = planOn && grillOn;
   const singlePlanOnly = planOn && !grillOn;
   const singleGrillOnly = grillOn && !planOn;
+  const comboPending = Boolean(planView?.pending || grillView?.pending);
 
   const toggleMode = async (target) => {
     if (busy || locked) return;
@@ -186,14 +178,16 @@ export function GrillCapsuleControl(props) {
           const err = await executeCommand(desired ? '/plan' : '/plan off');
           if (err) throw new Error(err);
         }
-        const grillAfterPlan = (target === 'both' && !desired && planOn) ? false : grillOn;
+        const grillAfterPlan = (target === 'both' && !desired && planOn && autoExitWithPlan && !planView?.pending)
+          ? false
+          : grillOn;
         if ((target === 'both' || target === 'grill') && grillAfterPlan !== desired) {
           const err = await executeCommand(desired ? '/grill-me' : '/grill-me off');
           if (err) throw new Error(err);
         }
         if (!hasLiveProjections) await refreshFallback();
       } else if (typeof fetch === 'function') {
-        const res = await fetch(resolveApiUrl('grill-me/api/toggle'), {
+        const res = await fetch(resolveHostApiUrl(ctx, 'grill-me/api/toggle'), {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'content-type': 'application/json' },
@@ -227,8 +221,8 @@ export function GrillCapsuleControl(props) {
   const grillTitle = `${grillOn ? t('grillTitleOn') : t('grillTitleOff')}${grillView?.pending ? t('pendingSuffix') : ''}`;
 
   return (
-    <span ref={wrapRef} className="dgm-capsule-wrap" data-plugin={PLUGIN_ID}>
-      <div className="dgm-capsule" role="group" aria-label="Plan and Grill-Me collaboration modes" data-both-active={String(bothOn)}>
+    <span ref={wrapRef} className="dgm-capsule-wrap" data-plugin={PLUGIN_ID} data-menu-open={String(menuOpen)}>
+      <div className="dgm-capsule" role="group" aria-label={t('menuHeading')} data-both-active={String(bothOn)}>
         <button
           type="button"
           className="dgm-btn dgm-btn-combo"
@@ -239,6 +233,14 @@ export function GrillCapsuleControl(props) {
           onMouseDown={keepFocus}
           onClick={() => { void toggleMode('both'); }}
         >
+          {bothOn && (
+            <span
+              className="dsh-sdot"
+              data-tone="active"
+              data-pending={comboPending ? 'true' : undefined}
+              aria-hidden="true"
+            />
+          )}
           <BoltIcon />
           <span>{t('comboLabel')}</span>
         </button>
@@ -255,7 +257,12 @@ export function GrillCapsuleControl(props) {
             onMouseDown={keepFocus}
             onClick={() => { void toggleMode('plan'); }}
           >
-            <span className="dgm-dot" aria-hidden="true" />
+            <span
+              className="dsh-sdot"
+              data-tone="active"
+              data-pending={planView?.pending ? 'true' : undefined}
+              aria-hidden="true"
+            />
             <span>{t('planLabel')}</span>
           </button>
         )}
@@ -272,7 +279,12 @@ export function GrillCapsuleControl(props) {
             onMouseDown={keepFocus}
             onClick={() => { void toggleMode('grill'); }}
           >
-            <span className="dgm-dot" aria-hidden="true" />
+            <span
+              className="dsh-sdot"
+              data-tone="active"
+              data-pending={grillView?.pending ? 'true' : undefined}
+              aria-hidden="true"
+            />
             <span>{t('grillLabel')}</span>
           </button>
         )}
@@ -281,6 +293,7 @@ export function GrillCapsuleControl(props) {
           type="button"
           className="dgm-btn dgm-btn-more"
           data-open={String(menuOpen)}
+          aria-haspopup="menu"
           aria-expanded={menuOpen}
           title={t('moreTitle')}
           disabled={Boolean(locked)}
@@ -292,10 +305,12 @@ export function GrillCapsuleControl(props) {
       </div>
 
       {menuOpen && (
-        <div className="dgm-popover" role="menu">
+        <div className="dgm-popover" role="menu" aria-label={t('menuHeading')}>
           <div className="dgm-popover-title">{t('menuHeading')}</div>
           <button
             type="button"
+            role="menuitemcheckbox"
+            aria-checked={planOn}
             className="dgm-menu-item"
             data-active={String(planOn)}
             disabled={disabled}
@@ -303,13 +318,20 @@ export function GrillCapsuleControl(props) {
             onClick={() => { void toggleMode('plan'); }}
           >
             <span className="dgm-menu-label">
-              <span className="dgm-dot" aria-hidden="true" />
+              <span
+                className="dsh-sdot"
+                data-tone={planOn ? 'active' : undefined}
+                data-pending={planView?.pending ? 'true' : undefined}
+                aria-hidden="true"
+              />
               <span>{t('planLabel')}</span>
             </span>
             <span className="dgm-menu-cmd">/plan</span>
           </button>
           <button
             type="button"
+            role="menuitemcheckbox"
+            aria-checked={grillOn}
             className="dgm-menu-item"
             data-active={String(grillOn)}
             disabled={disabled}
@@ -317,7 +339,12 @@ export function GrillCapsuleControl(props) {
             onClick={() => { void toggleMode('grill'); }}
           >
             <span className="dgm-menu-label">
-              <span className="dgm-dot" aria-hidden="true" />
+              <span
+                className="dsh-sdot"
+                data-tone={grillOn ? 'active' : undefined}
+                data-pending={grillView?.pending ? 'true' : undefined}
+                aria-hidden="true"
+              />
               <span>{t('grillLabel')}</span>
             </span>
             <span className="dgm-menu-cmd">/grill-me</span>
@@ -334,25 +361,6 @@ export function GrillCapsuleControl(props) {
   );
 }
 
-function buildRemoteCommandExecutor(ctx, sessionId) {
-  try {
-    const remoteCommands = ctx.get?.('remote.commands', false);
-    if (typeof remoteCommands?.execute === 'function') {
-      return async (commandLine) => {
-        const result = await remoteCommands.execute(sessionId, commandLine, []);
-        if (!result?.ok) {
-          return `${result?.error?.message ?? 'Command failed'}${result?.error?.code ? ` (${result.error.code})` : ''}`;
-        }
-        if (result.value === undefined) return `Unknown command: ${commandLine}`;
-        return null;
-      };
-    }
-  } catch {
-    // Optional service not mounted.
-  }
-  return undefined;
-}
-
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(LOCALE_NS, { en: en.ui, zh: zh.ui }), 'dsh-grill-me: dictionaries');
   const t = ctx.locale.bind(LOCALE_NS);
@@ -365,6 +373,7 @@ export function apply(ctx) {
     inject: (sessionId) => {
       const executeCommand = buildRemoteCommandExecutor(ctx, sessionId);
       return {
+        ctx,
         sessionId,
         t,
         ...(executeCommand ? { executeCommand } : {}),

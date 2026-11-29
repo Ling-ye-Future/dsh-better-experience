@@ -68,7 +68,7 @@ export function SupervisorView({
           <div className="dad-row-nowrap">
             <button
               type="button"
-              className={`dad-btn-ghost dad-btn-xs ${!superviseState.active ? 'dad-btn-primary' : ''}`}
+              className={superviseState.active ? 'dad-btn-ghost dad-btn-xs' : 'dad-btn dad-btn-xs dad-btn-primary'}
               disabled={busy}
               onClick={() => void onToggleSupervise()}
             >

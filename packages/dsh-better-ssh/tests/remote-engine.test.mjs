@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { runRemote } from '../remote/index.js';
+import { helperCachePath, runRemote } from '../remote/index.js';
 
 const helperPath = fileURLToPath(new URL('../remote/helper.py', import.meta.url));
 const python = process.platform === 'win32' ? 'python' : 'python3';
@@ -77,6 +77,58 @@ test('Node sanitizes denied, timeout, malformed, signal, dropped, and clipped ex
   ctrl.abort('PRIVATE cancellation');
   await assert.rejects(runRemote({ exec() { assert.fail('called exec after abort'); } }, 'fixture', requested, ctrl.signal),
     expectedFailure('cancelled'));
+});
+
+test('real SSH sessions cache /tmp helper after bootstrap and fall back cleanly when /tmp is wiped or read-only', async () => {
+  const result = { kind: 'file', size: 12, version: 'v1' };
+  const commands = [];
+  let failCachedOnce = false;
+  const ssh = {
+    apiVersion: 1,
+    async exec(alias, command) {
+      commands.push([alias, command]);
+      if (command.startsWith(`python3 -I -B ${helperCachePath} `)) {
+        if (failCachedOnce) {
+          failCachedOnce = false;
+          return { exitCode: 2, stdout: '', stderr: "python3: can't open file" };
+        }
+        const encoded = command.split(' ').at(-1);
+        assert.deepEqual(JSON.parse(Buffer.from(encoded, 'base64')), requested);
+        return success(result);
+      }
+      const [, , encoded] = decode(command);
+      assert.deepEqual(JSON.parse(Buffer.from(encoded, 'base64')), requested);
+      return success(result);
+    },
+  };
+  assert.deepEqual(await runRemote(ssh, 'gpu-1', requested), result);
+  assert.equal(commands.length, 1);
+  assert.ok(commands[0][1].startsWith("python3 -I -B -c '"));
+
+  assert.deepEqual(await runRemote(ssh, 'gpu-1', requested), result);
+  assert.equal(commands.length, 2);
+  assert.ok(commands[1][1].startsWith(`python3 -I -B ${helperCachePath} `));
+
+  // Simulated /tmp cleanup mid-session transparently re-bootstraps in the same call.
+  failCachedOnce = true;
+  assert.deepEqual(await runRemote(ssh, 'gpu-1', requested), result);
+  assert.equal(commands.length, 4);
+  assert.ok(commands[2][1].startsWith(`python3 -I -B ${helperCachePath} `));
+  assert.ok(commands[3][1].startsWith("python3 -I -B -c '"));
+
+  // Read-only /tmp reporting cached:false disables cached path for that host immediately.
+  const roCommands = [];
+  const roSsh = {
+    apiVersion: 1,
+    async exec(_alias, command) {
+      roCommands.push(command);
+      return { exitCode: 0, stdout: `DSH_REMOTE_1\n${JSON.stringify({ ok: true, result, cached: false })}\n` };
+    },
+  };
+  assert.deepEqual(await runRemote(roSsh, 'ro-host', requested), result);
+  assert.deepEqual(await runRemote(roSsh, 'ro-host', requested), result);
+  assert.equal(roCommands.length, 2);
+  assert.ok(roCommands.every(cmd => cmd.startsWith("python3 -I -B -c '")));
 });
 
 test('fixed helper parses with local Python 3', t => {
