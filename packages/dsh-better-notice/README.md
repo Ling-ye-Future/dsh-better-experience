@@ -1,49 +1,59 @@
-# Better Notice (`@local/dsh-better-notice`)
+# Better Notice · 后台桌面通知
 
-DSH 通知插件：当 **DSH 桌面客户端不在前台** 时，让 DSH 的任务栏图标黄色闪烁，并由桌面客户端弹出 **简体中文系统通知**。
+DSH 桌面端不在前台时，把等待回答、回合结束、目标完成和任务卡片结算显示为简体中文系统通知。受支持的 Windows 环境还会闪烁 DSH 的任务栏按钮。它不需要修改 DSH 核心或 `app.asar`。
 
-纯插件实现，**不修改 DSH 核心、`app.asar` 或任何 profile**。
+## 依赖与安装
 
-**本包只有一套实现，入口是 `lib/`。** `package.json` 的 `main` 与 `exports` 均指向 `lib/`，`files` 只发布 `lib`、`cordis.patch.yml`、`README.md`。测试只跑 `tests/*.test.mjs`。
+在桌面客户端使用。按[包清单](./package.json)版本安装 `dsh-better-notice-<版本>.tgz`，或使用已内嵌本模块的聚合套件，不必重复安装。「需要重启」时退出并重开桌面端，普通浏览器刷新不能代替重启。通用步骤见[仓库安装指南（源码仓库）](../../README.md#安装)。
 
----
+## 第一次使用
 
-## 行为
+打开 DSH 会话发出一个无副作用的请求，在回合结束前切到其他窗口。等待桌面通知；在 Windows 上任务栏闪烁需要宿主窗口和原生依赖均可用。任务看板不是前提，未挂载时仍可处理普通会话通知。
 
-| 触发事件 | 通知内容 | 说明 |
-| --- | --- | --- |
-| 模型调用 `ask_user_question` | 模型正在等待你的回答 | 立即通知 |
-| 同一回合后续的普通完成 | —— | 被提问**抑制** |
-| 目标完成（`goal/change` 且 `operation === 'complete'`） | 目标已完成 | 优先于回合完成，并抑制随后的 `turn/end` |
-| 回合完成（`turn/end` 且 reason 正常） | 回合已完成 | |
-| 回合异常结束（`error`/`blocked`/`max-tokens`/`aborted`） | 回合异常结束 等 | 提问后**仍会**通知；并使该回合成为终态 |
-| 任务看板卡片结算 | 任务执行成功／失败／已取消 | 仅卡片整体结算 |
+| 事件 | 通知行为 |
+| --- | --- |
+| Agent 调用 `ask_user_question` | 立即提示等待回答；同回合之后的普通完成不再提醒。 |
+| 活跃目标完成 | 提示「目标已完成」，正常情况下抑制同回合随后到达的普通回合完成。 |
+| 回合正常完成 | 提示「回合已完成」，已由提问或目标通知覆盖时不重复提示。 |
+| 回合异常结束 | 例如错误、阻塞、达到 token 上限或中止。即使已经发出提问或目标提示，最终错误仍可通知。 |
+| 任务看板卡片结算 | 仅在卡片整体成功、失败或取消时通知；未结算执行会话自身的回合及目标事件不单独通知。 |
 
-优先级（无提问时，同一回合只发一条）：**错误 > 目标完成 > 回合完成**。
+## 使用边界
 
-**不通知**的情况：
+- 普通浏览器 Web GUI 不订阅；DSH 在前台时不通知。子代理和委派派生会话不单独通知。通知仅含固定事件文案和会话或任务标题，不含问题正文、回答或错误详情。
+- 点击通知只尝试聚焦 DSH，不保证恢复最小化窗口。客户端重新聚焦会关闭自己尚未消失的通知。完全刷新或重启不是补看历史通知的入口。
+- Windows 任务栏闪烁是可选能力；原生绑定或窗口识别失败会告警并降级，能用的系统通知仍继续工作。系统通知 API 不可用或拒绝权限时不另弹应用内 toast。
 
-- `session.header.origin === 'subagent'` 的子代理会话；
-- 任务板 execution 对应会话**自身**的 turn / goal 事件（只保留卡片整体结算）；仅**未结算**的 execution 参与排除；
-- DSH 处于前台时（Host 用 `GetForegroundWindow` 与自身窗口比对，Client 再用 `document.hasFocus()` 防竞态）；
-- 普通浏览器 Web GUI（只有桌面 Electron 客户端会订阅）。
+## 开发与验证
 
-**通知只包含「事件类型 + 会话/任务标题」，绝不包含问题内容、回答内容或错误详情。** 错误原因在 Host 侧就被替换为固定短语（见 `lib/policy.js` 的 `turnEndBody`），原始 `reason.error.message` 从不进入载荷。
+只发布一套运行入口 `lib/`。以下命令在本包目录运行；测试和冒烟脚本位于源码仓库，不随归档分发。
 
-### 精确去重（同一回合只弹一条）
+```bash
+npm test             # 全部测试（仅 tests/*.test.mjs）
+npm run check        # 契约检查（含真实执行 client factory）+ 全部测试
+npm run smoke:win32  # 实际 Windows 冒烟（会闪烁本应用窗口，见下）
+```
 
-真实事件顺序是 `turn/start` → `goal/change`（完成）→ `turn/end`。`goal/change` 的载荷**没有 turn 字段**，所以：
+### 测试覆盖
 
-- Host 维护 `Map<sessionId, turn>`，从 `turn/start` 以及**任何**带安全整数 `event.data.turn` 的事件更新；目标完成用**当前跟踪到的 turn**归档。**不存在 `session.header.turn` / `session.turn` 这种回退**——`SessionHeader` 里没有 turn。
-- 提问立即发出，并认领该 `(sessionId, turn)`；
-- 提问后的普通完成被抑制，**最终错误仍可追加**；
-- 目标完成与随后的 `turn/end` 落在**同一个 key** 上，因此 `turn/end` 的普通完成被抑制；
-- `turn/end` 之后**迟到的**目标完成由终态保护（terminal guard）抑制，不会弹第二条；
-- 不同 session 完全独立。
+| 文件 | 覆盖 |
+| --- | --- |
+| `tests/policy.test.mjs` | TurnTracker、真实 `goal/change` 无 turn、事件映射、子代理过滤、提问后抑制/错误升级、目标抑制 `turn/end`、终态保护、优先级、会话隔离、TTL/容量 |
+| `tests/bus.test.mjs` | SSE 序列化、全新连接不重放、有效 Last-Event-ID 补发、容量/TTL 清理、客户端释放、**敏感字段不外泄** |
+| `tests/host.test.mjs` | 真实 `apply()` 接线、**真实事件序列**（`turn/start`→`goal/change`→`turn/end` 只一条；`turn/end`→迟到 goal 只一条；ask→`turn/end`；ask→error）、**仅未结算 execution 参与排除**、结算事件无 sessionId 时按 `executionId` 取会话、路由、dispose |
+| `tests/win32.test.mjs` | 常量、**仅告警一次**、调用序列、`GetLastError` 处理、进程表缓存、**窗口选择安全规则** |
+| `tests/client.test.mjs` | **真实执行 factory 并断言 `exports.apply`**、`apply(ctx)` 生命周期、仅桌面端订阅、焦点竞态、聚焦关闭活动通知、监听释放、无 API 降级、dispose/reapply |
+| `tests/degradation.test.mjs` | koffi 不可用时**通知仍然送达**、无传输/注册失败时不崩 |
 
----
+`scripts/check-contract.mjs` 在 `vm` 沙箱里求值 `lib/client.js`、取出注册的 factory、**执行它**并断言 `exports.apply` / `exports.dispose` 都是函数，同时校验 `files` 不发布第二套源码树。
 
-## 架构
+### Windows 冒烟脚本
+
+`scripts/smoke-win32.mjs` 只闪烁**本进程树拥有的**窗口，并断言 `FLASHWINFO` 大小为 32、start/stop 后 `GetLastError === 0`；每次 start 都在同一次运行内 stop。
+
+在 DSH 之外运行会以 **SKIP（退出码 0）** 结束，绝不去猜一个窗口。
+
+## 维护参考：Host 与 Client
 
 ```
 DSH Host 进程
@@ -54,7 +64,7 @@ DSH Host 进程
 └── lib/client.js       Electron 渲染进程：__ModuleLoader__ 注册 → apply(ctx) → EventSource → Notification
 ```
 
-Host 只做**决策**，Client 只做**呈现**：只有 Electron 渲染进程能弹系统通知，也只有它知道当前是不是桌面端。因此普通浏览器不需要 Host 做任何按客户端记账。
+Host 做通知决策、注册传输并负责 Windows 任务栏闪烁；Electron Client 订阅后显示系统通知。SSE 路由依赖 `webServer` 注册和 `connection` 访问校验；会话事件监听与可选的任务看板集成不以路由挂载成功为前提。普通浏览器不订阅。
 
 ### client 加载器契约（`apply` 是必需的）
 
@@ -68,7 +78,7 @@ object && typeof object === 'object' && typeof object.apply === 'function'
 
 ### 桌面端判定
 
-以 **`location.protocol === 'dsh-app:' && location.hostname === 'app'`** 为主信号，并要求 `globalThis.dshDesktop?.protocolVersion === 1` 作为第二信号。原因见下文「已核实的技术事实」：preload 对**每个**页面都写入 `dshDesktop`，非 shell 页面写的是桩 `{ protocolVersion: 1 }`，因此**只看该全局是否存在是不够的**；而 `protocolVersion` 是唯一对桩也成立的检查。普通 `http` 浏览器不满足 origin，永不连接，也**不调用不存在的 `dshDesktop.notify`**。
+以 **`location.protocol === 'dsh-app:' && location.hostname === 'app'`** 为主信号，并要求 `globalThis.dshDesktop?.protocolVersion === 1` 作为第二信号。原因见下文的历史兼容性记录：preload 对**每个**页面都写入 `dshDesktop`，非 shell 页面写的是桩 `{ protocolVersion: 1 }`，因此**只看该全局是否存在是不够的**；而 `protocolVersion` 是唯一对桩也成立的检查。普通 `http` 浏览器不满足 origin，永不连接，也**不调用不存在的 `dshDesktop.notify`**。
 
 ### 系统通知是如何弹出的
 
@@ -103,56 +113,20 @@ Host 是 Electron 主进程的**子进程**，而任务栏按钮属于**主进�
 
 `Notification` API 不可用或权限被拒时同样只告警一次，**不做 toast 兜底**。通知点击只做能力范围内的 `window.focus()`，**不承诺恢复最小化窗口**。
 
----
+### 回合去重键与异常升级
 
-## 安装
+真实事件顺序是 `turn/start` → `goal/change`（完成）→ `turn/end`。`goal/change` 的载荷**没有 turn 字段**，所以：
 
-本机 desktop profile 已通过本地 junction 安装本插件；其他环境安装时，把本包放入 profile 的 `node_modules` 并在 profile 的 `cordis.patch.yml` 中加入：
+- Host 维护 `Map<sessionId, turn>`，从 `turn/start` 以及**任何**带安全整数 `event.data.turn` 的事件更新；目标完成用**当前跟踪到的 turn**归档。**不存在 `session.header.turn` / `session.turn` 这种回退**——`SessionHeader` 里没有 turn。
+- 提问立即发出，并认领该 `(sessionId, turn)`；
+- 提问后的普通完成被抑制，**最终错误仍可追加**；
+- 目标完成与随后的 `turn/end` 落在**同一个 key** 上，因此 `turn/end` 的普通完成被抑制；
+- `turn/end` 之后**迟到的**目标完成由终态保护（terminal guard）抑制，不会弹第二条；
+- 不同 session 完全独立。
 
-```yaml
-- insert:
-    - id: dsh-notice
-      name: 'dsh-notice'
-```
+## 历史兼容性与验收记录
 
-插件自带的 `cordis.patch.yml` 已含该内容。
-
----
-
-## 开发
-
-```bash
-npm test             # 全部测试（仅 tests/*.test.mjs）
-npm run check        # 契约检查（含真实执行 client factory）+ 全部测试
-npm run smoke:win32  # 真实 Windows 冒烟（安全，见下）
-```
-
-### 测试覆盖
-
-| 文件 | 覆盖 |
-| --- | --- |
-| `tests/policy.test.mjs` | TurnTracker、真实 `goal/change` 无 turn、事件映射、子代理过滤、提问后抑制/错误升级、目标抑制 `turn/end`、终态保护、优先级、会话隔离、TTL/容量 |
-| `tests/bus.test.mjs` | SSE 序列化、全新连接不重放、有效 Last-Event-ID 补发、容量/TTL 清理、客户端释放、**敏感字段不外泄** |
-| `tests/host.test.mjs` | 真实 `apply()` 接线、**真实事件序列**（`turn/start`→`goal/change`→`turn/end` 只一条；`turn/end`→迟到 goal 只一条；ask→`turn/end`；ask→error）、**仅未结算 execution 参与排除**、结算事件无 sessionId 时按 `executionId` 取会话、路由、dispose |
-| `tests/win32.test.mjs` | 常量、**仅告警一次**、调用序列、`GetLastError` 处理、进程表缓存、**窗口选择安全规则** |
-| `tests/client.test.mjs` | **真实执行 factory 并断言 `exports.apply`**、`apply(ctx)` 生命周期、仅桌面端订阅、焦点竞态、聚焦关闭活动通知、监听释放、无 API 降级、dispose/reapply |
-| `tests/degradation.test.mjs` | koffi 不可用时**通知仍然送达**、无传输/注册失败时不崩 |
-
-`scripts/check-contract.mjs` 在 `vm` 沙箱里求值 `lib/client.js`、取出注册的 factory、**执行它**并断言 `exports.apply` / `exports.dispose` 都是函数，同时校验 `files` 不发布第二套源码树。
-
-### Windows 冒烟脚本
-
-`scripts/smoke-win32.mjs` 只闪烁**本进程树拥有的**窗口，并断言 `FLASHWINFO` 大小为 32、start/stop 后 `GetLastError === 0`；每次 start 都在同一次运行内 stop。
-
-在 DSH 之外运行会以 **SKIP（退出码 0）** 结束，绝不去猜一个窗口。
-
-**实测记录**：在 DSH 桌面客户端进程树内运行时，本脚本成功解析到真实窗口（hwnd `655594`），并断言通过 `FLASHWINFO size is 32`、`start leaves GetLastError = 0`、`stop leaves GetLastError = 0`，退出码 `0`。
-
----
-
-## 已核实的技术事实
-
-以下均对**本机 DSH 分发实测确认**（源码级读取 `app.asar`，非推测）：
+下列宿主行为来自当时 DSH 桌面分发的源码检查，并非对所有受支持版本的保证：
 
 - **client 加载器**：`window.__ModuleLoader__` 是 HTML 注入的引导门面 `{ mode:"queue", pendingQueue, load(registration), create(options) }`；`load` 只是入队，模块系统随后调用 `factory(require)`。cordis 判定插件用 `object && typeof object === 'object' && typeof object.apply === 'function'`（`isApplicable`），否则抛 “invalid plugin, expect function or object with an \"apply\" method”。
 - **`goal/change` 载荷没有 turn**：其唯一构造点是 `{ kind:'goal/change', version:1, operation, goal, roundsStarted, createdAt, updatedAt }`。同理 `SessionHeader` 无 turn。turn 只能从 `turn/start`（`event.data.turn`）等事件跟踪。
@@ -168,15 +142,17 @@ npm run smoke:win32  # 真实 Windows 冒烟（安全，见下）
 - 桌面渲染进程为普通沙箱渲染器，主进程权限处理器对**所有非 media 权限**直接放行，Web `Notification` API 在桌面端**可用且已获授权**。preload **未暴露任何通知 IPC 通道**。
 - 从插件路径 `require('@koromix/koffi-win32-x64')`（裸包名）**实测失败**（`MODULE_NOT_FOUND`：JS 封装在 asar 内、二进制在 asar 外）；按**绝对路径** `require` 落盘的 `koffi.node` **实测成功**。因此必须自行推导 `resources/app.asar.unpacked/...` 下的 `.node` 路径。
 
----
+### 当时的端到端观测与剩余边界
 
-## 运行时验收与剩余边界
-
-本机 desktop profile 已完成端到端验收：真实任务板 execution 成功结算后，Host SSE 输出 `task` notice，用户确认 DSH 任务栏黄色闪烁且系统通知正常弹出。另有真实 SSE 探针验证 Host 路由返回 200 并传送 ask、turn、task 事件。
+此前曾在一个桌面 Profile 完成端到端验收：真实任务板 execution 成功结算后，Host SSE 输出 `task` notice，用户确认 DSH 任务栏黄色闪烁且系统通知正常弹出。另有真实 SSE 探针验证 Host 路由返回 200 并传送 ask、turn、task 事件。
 
 仍保留以下边界：
 
 1. 通知点击只做 renderer 能力范围内的 `window.focus()`，不承诺恢复最小化窗口。
 2. 多窗口/多桌面场景仍只选择当前 DSH 进程树内第一个可见顶层窗口。
-3. 全新 Client 连接有意不补发历史事件；如果通知恰好发生在页面完整重载的短窗口内，该通知可能被放弃，以换取已读通知绝不重复弹出。
+3. 全新 Client 连接有意不补发历史事件；如果通知恰好发生在页面完整重载的短窗口内，该通知可能被放弃，以免已读历史在新的订阅中重放。
 4. 插件复用 DSH 私有 koffi native binding；DSH 升级改变布局时会告警一次并降级为仅系统通知。
+
+## 许可证
+
+[MIT](./LICENSE)。

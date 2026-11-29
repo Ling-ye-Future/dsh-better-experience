@@ -1,37 +1,38 @@
-# Better Grill
+# Better Grill · 澄清访谈
 
-在 DeepSeek Harness（DSH）中先查清事实，再逐项澄清会影响方案的决定。Better Grill 可以单独使用，也可以和 DSH 的计划模式一起开启。
+当需求里还有会改变方案的选择时，用 Grill 引导 Agent 先验证事实，再按依赖顺序问清关键取舍。它可以独立运行，也能和 DeepSeek Harness（DSH）的计划模式配合。
 
-## 安装
+## 依赖与安装
 
-包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。在支持计划模式的 DSH 会话中使用；组合控件位于 Web 会话的输入框。
-
-已取得本地 `.tgz` 时，可在 PowerShell 中执行：
-
-```powershell
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-grill-0.2.1.tgz" -ErrorAction Stop).Path
-dsh plugin --profile desktop add "$archive"
-```
-
-示例从仓库根目录运行，要求 `dsh` 在 PATH 中。归档不在 `dist/` 时使用实际文件路径，`desktop` 替换为你的目标 profile。
+在支持计划模式的 DSH Profile 中安装 `dsh-better-grill-<版本>.tgz`。版本和兼容范围以[包清单](./package.json)为准；已有聚合套件时不必重复安装。添加归档和重启方法见[仓库安装指南（源码仓库）](../../README.md#安装)。
 
 ## 第一次使用
 
-输入框右侧展示紧凑极简的 `[P&G | ▾]` 组合胶囊（可通过 `showComposerCapsule` 配置隐藏）：
+在会话输入框发送 `/grill-me` 开始访谈，也可直接发送 `/grill-me [需求]`，其中方括号表示可选参数。例如：
 
-| 开关 | 用途 |
+```text
+/grill-me 梳理导出功能的使用对象、格式和默认行为
+```
+
+也可以使用输入框右侧的组合控件：
+
+| 入口 | 行为 |
 | --- | --- |
-| `P&G` | 同时切换计划模式和 Grill-Me。适合需要先澄清再提交计划的任务。 |
-| `▾ → Plan` | 只切换 DSH 计划模式（单开时自动外露 `Plan` 状态圆点徽章）。 |
-| `▾ → Grill` | 只切换 Grill-Me（单开时自动外露 `Grill` 状态圆点徽章）。适合先梳理取舍，不急于起草计划。 |
+| `P&G` | 一起开关计划模式和访谈，适合先澄清再交审。 |
+| 菜单 → Plan | 仅切换 DSH 计划模式。 |
+| 菜单 → Grill | 仅切换访谈，暂不进入计划模式。 |
 
-在新会话点击 `P&G`，再发出需求。Grill-Me 会提示 Agent 先查可核实的事实，沿决策树一次澄清一个关键问题，并把推荐项放在前面。只想使用访谈时，在输入框发送 `/grill-me`，也可在命令后直接附上需求。
+独立安装时可用 `showComposerCapsule` 隐藏控件，斜杠命令仍可用。套件启用统一控件时，从套件菜单切换。
 
-### 退出与限制
+## 使用边界
 
-- 发送 `/grill-me off` 手动退出访谈；关闭命令不接受附件。
-- 默认开启 `autoExitWithPlan = true`：两种模式同时开启时，计划获批或 `/plan off` 使计划模式退出后，Grill-Me 也随之自动关闭；若在设置中将 `autoExitWithPlan` 设为 `false`，计划模式退出后仍会保持 Grill-Me 激活。
-- Grill-Me 引导提问和澄清，不代替 DSH 的计划审批。
+- `/grill-me off` 退出访谈；关闭命令不接受附件。
+- `autoExitWithPlan` 默认开启。两种模式同时开启时，原生计划获批或 `/plan off` 退出计划模式，访谈也会关闭；改为 `false` 可保留访谈。
+- Grill 只引导事实查证和提问，不替你决定取舍，也不代替 DSH 的计划审批。想审阅已经起草的计划，用 [Better Plan（源码仓库）](../dsh-better-plan/README.md)。
+
+## 开发与验证
+
+从仓库根目录安装依赖后，在本包目录运行 `npm run build` 和 `npm test`。在 DSH 中验收时分别核对命令、组合开关以及退出计划模式后的状态。
 
 ## 许可证
 

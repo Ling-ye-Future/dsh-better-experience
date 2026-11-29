@@ -1,36 +1,35 @@
-# Better Experience · 聚合套件
+# Better Experience · 体验增强套件
 
-用一份 DeepSeek Harness（DSH）安装包启用十一个增强插件和一个分级协作预设（共 12 款模块），并在设置中按分类查看模块状态与说明、在输入框通过极简高对比度状态圆点中枢管理会话模式。如果只需要某项能力，可改装对应的 `@local/dsh-better-*` 独立包。
+一次安装 DeepSeek Harness（DSH）的规划、协作、工作区与通知增强功能。套件提供设置总览和统一的会话模式入口；如果只需要某项能力，安装单独的功能包即可。
 
-## 安装
+## 依赖与安装
 
-包清单声明的 DSH 版本范围为 `>=0.2.2-rc.5 <0.3.0-0`。安装时需要能从配置的 npm 源解析未内嵌的运行依赖（如 `dsh-better-sidebar`、`dsh-capability-panel`、`dsh-context` 及 Markdown/归档解析库）；其余 9 个 `@local/dsh-better-*` 模块均已完整内嵌在归档包内。
+选用 `dsh-better-experience-<版本>.tgz`，版本以本包清单为准。清单声明 DSH `>=0.2.2-rc.5 <0.3.0-0`，不是对整个范围的验收结论。初装、重启和保留旧归档升级的方法见[仓库安装指南（源码仓库）](../../README.md#安装)。
 
-在仓库根目录构建后，使用以下命令按包清单版本安装；`desktop` 为目标 Profile 示例。已有安装时，脚本仅在能验证独立旧归档的情况下原地升级，并在失败后检查是否需要恢复。详细行为见[仓库安装说明](../../README.md)。
-
-```powershell
-node scripts/install-dsh.mjs --profile desktop
-```
-
-手动安装时，按[包清单](./package.json)的版本选择 `dsh-better-experience-<版本>.tgz`。套件不会沿用独立 Better SSH 条目的授权；如授权只存在于旧条目，请在当前 Profile 的「远程文件」中重新确认。
+归档内嵌本仓库的 9 个独立包。Better Sidebar、Capability Panel 和 Context 是从配置的 npm 源解析的 3 个外部模块；其他未缓存的 npm 依赖也须能从该源获取。拿到套件归档不等于可以完全离线安装。
 
 ## 第一次使用
 
-1. 在目标 profile 中打开 DSH 设置，进入「体验增强套件」，确认 4 大分类共 `12/12 已生效`（可通过 `showSettingsOverview` 控制是否展示总览面板）。
-2. 打开新会话，使用输入框右侧的 `[P&G | ▾]` 组合胶囊（可通过 `showComposerHub` 实时启停，关闭后自动让出给独立胶囊）：点击 `P&G` 一键同开/同关计划与访谈模式；点击 `▾` 展开「会话模式」切换单开 `Plan`、`Grill`、`Boost` 与 `督导`，或点击「查看审计详情 →」/「打开更好的自动化」直达侧栏面板。
+1. 打开「设置 → 体验增强套件」，查看各模块的生效状态。这里统计下表的 12 个模块，不代表所有功能都已获得运行所需的权限。可以用 `showSettingsOverview` 隐藏总览。
+2. 在会话输入框右侧点击 `P&G`：同时开关计划与访谈。展开相邻菜单可分别切换 Plan、Grill、Boost、督导，或进入自动化工作台。`showComposerHub` 可隐藏此入口，不会卸载对应模块。
 
-## 包含内容
-
-| 分类 | 模块 |
+| 分类 | 模块及用途 |
 | --- | --- |
-| 规划与澄清 | Better Grill（`/grill-me`）、Better Plan、Better Presets（分级规划协作预设） |
-| 自动化与工具 | Better Automation（全链路编排画布、自动推进/巡检、`/debate` 协作与 `/supervise` 督导）、Better Toolkit（快照/审查/记忆/Boost）、Capability Panel |
-| 文档与工作区 | Better Sidebar、Better View、Better Git、Better SSH |
-| 上下文与通知 | Context、Better Notice |
+| 规划与澄清 | [Grill](../dsh-better-grill/README.md) 问清设计取舍；[Plan](../dsh-better-plan/README.md) 预览和批注待审计划；[Presets](../dsh-better-presets/README.md) 提供「分级规划」会话预设。 |
+| 自动化与工具 | [Automation](../dsh-better-automation/README.md) 管理探讨、巡检和督导；[Toolkit](../dsh-better-toolkit/README.md) 提供快照、只读审查和 Boost；Capability Panel 汇总可用能力。 |
+| 文档与工作区 | Better Sidebar 提供侧栏；[View](../dsh-better-view/README.md) 预览工作区文档；[Git](../dsh-better-git/README.md) 操作 Git 仓库；[SSH](../dsh-better-ssh/README.md) 访问授权的远端文件。 |
+| 上下文与通知 | Context 增强上下文体验；[Notice](../dsh-better-notice/README.md) 发送后台桌面通知。 |
 
-## 与独立插件共存
+## 使用边界
 
-套件与全部 `@local/dsh-better-*` 独立包均内置双向防重挂载守卫（同时兼容旧包名 `@local/dsh-git-scm`、`dsh-notice`、`@local/dsh-grill-me` 等），并共享输入框胶囊中枢实时让出协议。建议卸载已被聚合套件覆盖的独立包以保持 profile 精简。
+- 同一 Profile 不必重复安装套件和独立包。挂载守卫用于防止重复注册，不负责卸载独立包或迁移其设置。SSH 只使用当前生效条目的授权；切换后在「远程文件」重新确认工作区、会话和目录权限。
+- `P&G` 只是切换模式，计划仍需在 DSH 原生卡片审批。「分级规划」是在会话预设选择器单独选择的预设，不是打开套件就改变所有会话。
+
+## 开发与验证
+
+从仓库根目录运行 `npm ci`、`npm run build`，获得独立归档和聚合归档；运行根目录 `npm test` 还能检查内嵌包清单和打包。套件的[包清单（源码仓库）](./package.json)列出外部依赖及每个内嵌包的版本。
+
+模块表中的相对链接是源码仓库导航；独立的套件归档不包含这些同级目录。
 
 ## 许可证
 

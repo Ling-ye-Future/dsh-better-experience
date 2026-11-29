@@ -1,63 +1,78 @@
 # DSH Better Experience
 
-DSH Better Experience 是面向 DeepSeek Harness（DSH）的**全量自包含增强插件工作区**，覆盖需求澄清访谈、计划预览与行级批注、富文档与交互式 HTML 预览、按轮 Git 快照与代码审查、多 Agent 防误导科研探讨与实验督导、可视化 Git 面板、远程 SSH 浏览、后台通知及分级协作预设。想一步到位启用整套能力就装聚合套件；只需单项能力就装对应独立包。
+DSH Better Experience 是一组面向 DeepSeek Harness（DSH）的增强插件。它把需求澄清、计划审阅、代码与远程文件操作，以及多 Agent 协作和后台通知接到 DSH 的会话里。**想一次启用整套功能，安装 Better Experience；只缺某项能力，安装对应的独立包。** 两种方式不必重复安装。
 
-## 选哪个包（`packages/*` 全量 10 包对照）
+## 按使用场景选包
 
-| 你需要什么 | 子包说明与归档文件 |
-| --- | --- |
-| **一次安装整套 12 项增强功能（推荐）** | [Better Experience](./packages/dsh-better-experience/README.md) · `dsh-better-experience-<版本>.tgz` |
-| 先决策树澄清需求，再一键联动计划模式 | [Better Grill](./packages/dsh-better-grill/README.md) · `dsh-better-grill-<版本>.tgz` |
-| Git 快照与 `/rewind` 恢复、`/review` 审查、项目记忆和 Boost | [Better Toolkit](./packages/dsh-better-toolkit/README.md) · `dsh-better-toolkit-<版本>.tgz` |
-| 更好的自动化（全链路编排画布、自动推进/巡检、多 Agent 协作与督导） | [Better Automation](./packages/dsh-better-automation/README.md) · `dsh-better-automation-<版本>.tgz` |
-| 在侧栏预览、批注和编辑 Markdown / Skill / Workflow / HTML | [Better View](./packages/dsh-better-view/README.md) · `dsh-better-view-<版本>.tgz` |
-| 将原生计划卡片升级为右栏 Antigravity 风格富文档与行级批注 | [Better Plan](./packages/dsh-better-plan/README.md) · `dsh-better-plan-<版本>.tgz` |
-| 在桌面端侧栏浏览、跳转与预览远程 SSH 工作区文件 | [Better SSH](./packages/dsh-better-ssh/README.md) · `dsh-better-ssh-<版本>.tgz` |
-| 右栏可视化 Git 变更审阅、分支管理、历史图谱与提交 | [Better Git](./packages/dsh-better-git/README.md) · `dsh-better-git-<版本>.tgz` |
-| DSH 处于后台时闪烁任务栏图标并弹出中文系统通知 | [Better Notice](./packages/dsh-better-notice/README.md) · `dsh-better-notice-<版本>.tgz` |
-| L0/L1/L2 分级分诊、澄清、委派与独立验收 Agent 协作预设 | [Better Presets](./packages/dsh-better-presets/README.md) · `dsh-better-presets-<版本>.tgz` |
+下面的链接分别说明每个可安装包的依赖、上手步骤和使用边界。只想看内部共享库或构建产物数量，跳到[工作区结构、构建和测试](#工作区结构构建和测试)。
 
-聚合套件已内嵌上述全部 9 个工作区子包，并自动声明 npm 上的 `dsh-better-sidebar`、`dsh-capability-panel` 与 `dsh-context`，无需重复安装独立包。
+| 场景 | 子包 | 安装后从哪里开始 |
+| --- | --- | --- |
+| 一次装齐下列功能 | [Better Experience · 聚合套件](./packages/dsh-better-experience/README.md) | 打开「设置 → 体验增强套件」确认模块状态；从输入框右侧的 `P&G` 菜单切换 Plan、Grill、Boost 或执行督导。 |
+| 需求还没说清，先逐项确认设计取舍 | [Better Grill · 澄清访谈](./packages/dsh-better-grill/README.md) | 用 `/grill-me` 开始访谈，或用 `P&G` 同时开启访谈和计划模式。它负责澄清，不代替计划审批。 |
+| 计划已起草，需要逐段审阅和反馈 | [Better Plan · 计划预览](./packages/dsh-better-plan/README.md) | 在 `/plan` 的待审卡片点「查看完整计划」，可读代码块、公式和图表，并带批注返回继续规划。缺少匹配的 Better Sidebar 时回到原生预览。 |
+| 阅读或编辑工作区里的文档 | [Better View · 文档预览](./packages/dsh-better-view/README.md) | 在 Better Sidebar 打开 Markdown、Skill、Workflow、Rule 或本地 HTML，按文件类型查看、引用或批注。编辑由 Better Sidebar 提供；交互 HTML 只打开可信文件。 |
+| 查看 Git 状态，自己暂存、提交或管理分支 | [Better Git · 版本控制](./packages/dsh-better-git/README.md) | 在「源代码管理」侧栏查看差异和提交历史，管理暂存、分支及远端。它操作 Git 仓库，不是 Agent 的代码审查命令。 |
+| 在 Agent 执行前留存现场，或请它审查改动 | [Better Toolkit · 执行辅助](./packages/dsh-better-toolkit/README.md) | `/checkpoint` 保存工作区快照，`/rewind` 恢复，`/review` 发起只读审查；还提供 `/remember`、`/init`、`/learn` 管理项目记忆，及 `/boost` 强化验证提示。 |
+| 组织多 Agent 评审，或持续跟进执行 | [Better Automation · 自动化工作台](./packages/dsh-better-automation/README.md) | 在 Better Sidebar 打开「更好的自动化」查看主会话和子代理编排；用 `/debate` 发起群组探讨，用 `/supervise` 开启独立执行督导。自动推进 Bot 和定时巡检在「自动」页签分别配置。 |
+| 在 DSH 里打开远程项目文件 | [Better SSH · 远程文件](./packages/dsh-better-ssh/README.md) | 在侧栏添加「远程文件」标签，使用原 SSH 插件管理主机和凭据。先为当前工作区和会话开放主机，再为文件访问授予目录；随后可浏览、预览、编辑和传输。 |
+| DSH 在后台，不想错过提问或完成通知 | [Better Notice · 桌面通知](./packages/dsh-better-notice/README.md) | DSH 不在前台时，符合条件的事件会触发中文桌面通知；Windows 在支持时也会闪烁任务栏图标。 |
+| 希望 Agent 默认按任务复杂度协作 | [Better Presets · 分级规划](./packages/dsh-better-presets/README.md) | 在会话预设选择器切换到「分级规划」。预设为 Agent 提供分诊、澄清、委派和独立验收规则，不是自动推进 Bot。 |
 
-## 从本地归档安装（或一键构建直装）
+### 容易混淆的入口
 
-套件版本以[包清单](./packages/dsh-better-experience/package.json)为准（DSH 兼容范围 `>=0.2.2-rc.5 <0.3.0-0`）。在仓库根目录可构建并安装到 `desktop` Profile，或安装已构建的归档：
+- **Grill 看需求，Plan 看计划，View 看文件。** Grill 帮你在拟计划前问清取舍；Plan 批注的是 DSH 的待审计划；View 打开的是工作区里的文档。
+- **Git 管仓库，Toolkit 管 Agent 的执行现场。** Git 面板可以实际暂存或提交；Toolkit 的快照不写入当前分支的提交历史，`/rewind` 不改暂存区或 `HEAD`，但会改工作区文件。被 Git 忽略的文件不在常规快照内，重要内容另做备份。
+- **Automation 管执行，Presets 规定协作方式。** 需要讨论线程、巡检或督导记录，用 Automation；需要会话默认按复杂度决定澄清、规划和委派方式，选「分级规划」预设。
 
-```powershell
-npm run build:install
-# 或只安装已构建的归档；多个 Profile 可用逗号分隔
-node scripts/install-dsh.mjs --profile desktop
-```
+## 安装
 
-脚本验证目标归档后原地安装，不会先卸载，也不会迁移 SSH 授权或改写 Profile 的 `cordis.patch.yml`。升级需保留当前安装所引用的旧归档；该归档必须可读，且不能与新归档是同一个文件。新安装失败时，脚本会检查原安装是否仍在；若已改变，会尝试用旧归档恢复并核对结果，但命令仍返回失败。不符合预检条件时，脚本停止，不改动该 Profile。
+套件要求 DSH `>=0.2.2-rc.5 <0.3.0-0`，以[套件清单](./packages/dsh-better-experience/package.json)为准；独立包的版本与兼容范围以各自的包清单为准。安装和构建是两回事：已有 `.tgz` 可以直接装；没有归档才需要从源码构建。
 
-也可在仓库根目录用 DSH CLI 手动安装（不使用仓库脚本的回退检查）：
+### 安装整套功能
+
+将 `dsh-better-experience-<版本>.tgz` 加入目标 Profile。下面是从本地归档首次安装的 CLI 示例（在仓库根目录运行，`desktop` 换成实际 Profile）：
 
 ```powershell
 dsh --version
 $meta = Get-Content -LiteralPath './packages/dsh-better-experience/package.json' -Raw | ConvertFrom-Json
 $archive = (Resolve-Path -LiteralPath "./dist/dsh-better-experience-$($meta.version).tgz" -ErrorAction Stop).Path
-dsh plugin --profile desktop add --force "$archive"
+dsh plugin --profile desktop add "$archive"
 ```
 
-将 `desktop` 替换为目标 Profile。安装独立子包时，参考上表链接，按子包清单版本选取归档。可用 `Get-FileHash -Algorithm SHA256` 与 `dist/SHA256SUMS.txt` 校验归档完整性。
+套件内嵌 9 个独立功能包，并从 npm 源解析 `dsh-better-sidebar`（侧栏）、`dsh-capability-panel`（能力面板）、`dsh-context`（上下文）等外部依赖。**本地归档不等于完全离线安装**：没有缓存的外部依赖仍须能从配置的源获取。若 DSH 提示需要重启，完全退出并重新打开桌面端，仅刷新网页不够。
 
-安装聚合包后，打开新会话可看到输入框右侧极简克制的 `[P&G | ▾]` 组合胶囊（点击 `▾` 可切换 `Plan`、`Grill`、`Boost` 与 `执行督导`，并配备高明度信号指示灯），并在 **设置 → 体验增强套件** 中按分组查看 `12/12` 模块状态。
+### 只安装一个功能
 
-## 从源码自包含构建与测试
+按上表选包，用对应的 `dsh-better-…-<版本>.tgz` 安装。文件名中的版本以对应子包清单为准。可复用上面的 CLI 命令，用独立包的实际归档路径替换 `$archive`；再按子包说明准备依赖。View 的文档接入、Plan 的增强预览和 Automation 的工作台使用 Better Sidebar；SSH 还需原 SSH 插件、可用主机及显式授权。**套件和独立包之间切换不会继承其他条目的 SSH 授权**，请在当前条目的「远程文件」中重新确认。
 
-本仓库所有子包源码均已完整收敛于 `packages/dsh-better-*`，不依赖任何外部本机目录。准备 Node.js `>=20`、npm 与 `tar` 后，在仓库根目录执行：
+### 升级已安装的套件
+
+保留当前 Profile 引用的旧归档，再用**不同路径**的新归档更新。不要先卸载，也不要先运行会覆盖旧归档的同版本构建；若旧包位于 `dist/`，应先将构建输出与当前引用隔离，或在另一份工作区构建新包。替换已安装套件后，建议完全退出并重新打开 DSH。
+
+若新包是当前工作区 `dist/` 中按清单版本命名的归档，而旧包仍可从当前 Profile 的引用读到，可运行 `node scripts/install-dsh.mjs --profile desktop`。该脚本校验两份归档的包名和版本，旧包不可用或两者指向同一文件时会拒绝升级。安装失败后会检查原安装是否仍在，必要时尝试用旧包恢复；命令仍返回失败。插件管理器或直接 CLI 安装不走此脚本的回退检查。归档的 SHA-256 可对照构建生成的 `dist/SHA256SUMS.txt`。
+
+## 工作区结构、构建和测试
+
+仓库包含 **11 个工作区包**：上表的 9 个独立功能包和 1 个聚合包，以及内部编译期共享库 [dsh-better-shared](./packages/dsh-better-shared/package.json)。共享库提供 Host、Client 和 Markdown 等复用代码，不单独发布，也不在 DSH 中安装。Better Sidebar、能力面板和上下文不是本工作区的子包。
+
+准备 Node.js `>=20`、npm 和 `tar`；运行 Git 相关功能和测试时还需 `git`。在仓库根目录运行：
 
 ```powershell
-npm install
+npm ci
 npm run build
 ```
 
-`npm run build` 会依次编译各子包、内嵌暂存全部工作区模块、构建聚合套件并在 `dist/` 输出上表全部 **10 份** `.tgz` 归档及 `SHA256SUMS.txt`。
+构建会在 `dist/` 生成 **10 份 `.tgz`**（聚合包 1 份、独立包 9 份）和 `SHA256SUMS.txt`，归档版本取各包清单。构建不会安装到 DSH。
 
-- 运行完整构建与全部 10 包单测/集成测试：`npm test`
-- 跳过 `dsh-better-git` 真 Git 进程耗时集成测试的快速回归：`npm run test:fast`
+| 目标 | 命令 |
+| --- | --- |
+| 重新构建、打包，并运行全部工作区测试 | `npm test` |
+| 直接测试已构建的产物 | `npm run test:unit` |
+| 快速回归，跳过 Better Git 的 Host 集成测试 | `npm run test:fast`（先构建） |
+
+Windows 下会跳过需要本地 Linux 和 Python 3 的 SSH 文件系统测试；本地测试不等于实测 SFTP 或桌面阅读器。
 
 ## 许可证
 
-本仓库使用 [MIT 许可证](./LICENSE)。
+[MIT](./LICENSE)。

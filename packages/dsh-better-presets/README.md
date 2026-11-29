@@ -1,17 +1,29 @@
-# Better Presets · 分级协作预设
+# Better Presets · 分级规划预设
 
-为 DeepSeek Harness（DSH）提供 L0/L1/L2 分级需求分诊、决策树澄清、计划审批、自包含任务书委派与独立验收的官方 PTC Agent 预设（`@local/dsh-better-presets`）。
+给 DeepSeek Harness（DSH）的 Agent 一套按实际影响处理任务的约定：简单请求直接完成，复杂任务先把决策、实施边界和验收弄清楚。这个包注册的是会话预设，不新增工具窗口，也不会安排后台任务。
 
-## 安装
+## 依赖与安装
 
-若已安装 `@local/dsh-better-experience`（`>=0.2.0`），无需单独安装。单独安装时在仓库根目录执行：
+使用支持 Agent 预设的 DSH Profile。按[包清单](./package.json)版本安装 `dsh-better-presets-<版本>.tgz`；聚合套件已内嵌该预设。添加归档和重启方法见[仓库安装指南（源码仓库）](../../README.md#安装)。
 
-```powershell
-$archive = (Resolve-Path -LiteralPath "./dist/dsh-better-presets-1.0.0.tgz" -ErrorAction Stop).Path
-dsh plugin --profile desktop add "$archive"
-```
+## 第一次使用
 
-安装后在 DSH 会话预设选择器中切换至「分级规划」（`collaboration-prompt`）即可生效。
+从会话预设选择器选择「分级规划」（`collaboration-prompt`），再提出需求。比如请 Agent 更新一条明确的说明，和请它调整多个模块的对外接口，应走不同流程。
+
+| 分级 | 预设引导的处理方式 |
+| --- | --- |
+| L0 · 简单 | 明确、可逆的单点任务直接处理；不为小事启动访谈或委派。 |
+| L1 · 中等 | 局部改动先说明方案和验收标准；只问会改变结果的问题，必要时有限委派。 |
+| L2 · 复杂 | 已定且可逆的决策给出可执行计划；涉及未定产品、UI、外部契约或重大不可逆风险时，先澄清，再走原生计划审批。 |
+
+## 使用边界
+
+- 主代理按 Host 提供的身份和权限决定是否委派。委派时先写清目标、可写范围、停手条件和回报证据，再由主代理独立验收。预设不扩大工具权限或子代理边界。
+- 聊天里表示同意不代替 DSH 原生计划审批；预设也不会自动开启访谈、启动协作线程或配置巡检。后者使用 [Better Automation（源码仓库）](../dsh-better-automation/README.md)。
+
+## 开发与验证
+
+预设内容在 [Cordis 补丁](./cordis.patch.yml)，无需编译客户端。在本包目录运行 `npm test` 校验预设注册和防重复规则；用对应会话预设核对任务分级及审批行为。
 
 ## 许可证
 

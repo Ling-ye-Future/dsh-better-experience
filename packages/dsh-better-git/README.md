@@ -1,143 +1,40 @@
-# Better Git (`@local/dsh-better-git`)
+# Better Git · 源代码管理
 
-## 0.4.6 — display saved commit bodies in history
+在 DeepSeek Harness（DSH）的右侧栏查看 Git 差异和提交历史，自行暂存、提交及管理分支。它是操作真实 Git 仓库的面板，不是 Agent 的只读代码审查；后者用 [Better Toolkit（源码仓库）](../dsh-better-toolkit/README.md) 的 `/review`。
 
-History now reads Git's actual `%b` body and shows it below the subject, retaining
-paragraphs and newlines. Only a confirmed empty body shows the no-body notice;
-older responses without the field no longer claim the commit has no body.
-NUL-delimited records prevent multiline bodies and former separator characters
-from corrupting adjacent commits. Existing commits are not rewritten, and the AI
-and commit-writing logic are unchanged. Restart DSH and refresh the existing GUI
-to load both the updated Host reader and client display.
+## 依赖与安装
 
-## 0.4.5 — commit body and AI suggestions
+需要可执行的 `git`、DSH 会话工作区及相应仓库权限。按[包清单](./package.json)版本安装 `dsh-better-git-<版本>.tgz`；清单的 DSH 版本下限为 `0.2.0-rc.1`，不是所有版本组合的验收记录。原生侧栏可独立使用；安装了 Better Sidebar 时也可从它的标签菜单打开。聚合套件已内嵌本包，通用步骤见[仓库安装指南（源码仓库）](../../README.md#安装)。
 
-The commit form now has a required title and an optional multiline body. A body is
-separated from the title by one empty line; successful commits clear both fields,
-while failures preserve them. Ctrl/Cmd+Enter works in either field.
+## 第一次使用
 
-**AI generate** below the fields reads all current changes (staged, unstaged and
-untracked), sends bounded change context to the current Session model, and produces
-an editable title and body in the UI language. Existing text is replaced only after
-confirmation. Cancel, failure, or editing during confirmation preserves the user's
-text. Generation never stages files or commits, and the commit action still uses
-only the staged index. Review suggestions before committing: their scope may be wider.
+1. 用包含 Git 仓库的目录启动会话，从右侧栏标签菜单选「源代码管理」（Source Control）。有多个仓库时先选目标仓库；嵌套仓库的发现有扫描上限。空工作区也可以初始化根目录，或克隆到工作区内。
+2. 点开改动看差异，核对目标后把要提交的文件加入暂存区。分开查看已暂存和未暂存的版本；还可查看未跟踪或冲突路径。
+3. 填写提交标题和可选正文，确认提交身份后提交。历史里显示保存到 Git 的正文，可展开或折叠。提交只包含 Git 暂存区的内容。
 
-Generation requires the Host LLM service and readable Session model history; a
-missing capability does not disable manual commits. Limits: 60 seconds, 2048 output
-tokens, 64 KiB total input, 100 paths, and 16 KiB per diff. Binary files contribute
-metadata only, symlink paths are omitted, and truncated context is disclosed.
+| 面板入口 | 可执行的操作 |
+| --- | --- |
+| 改动 | 暂存、取消暂存、丢弃已跟踪文件的未暂存改动；查看统一差异。 |
+| 历史 | 查看提交、图线、分支和标签；部分排序不显示图线，列表分页面。 |
+| 分支与远端 | 切换、创建、改名或删除分支；添加或编辑远端；抓取、仅快进拉取、推送及同步。也可用「从远端拉取」选择远端分支，按需记录上游。 |
+| 其他仓库操作 | 储藏与取回改动；显式合并、变基或回退提交时，先阅读确认提示和冲突信息。 |
 
-The desktop profile currently links this workspace. Rebuild and **restart DSH** to
-load the new Host route and client bundle; a page refresh alone is insufficient.
-No profile configuration or DSH installation files are edited by this release.
+## 写操作及 AI 建议的边界
 
+- 确认仓库、分支和暂存区后再写入。丢弃不是恢复未跟踪文件的办法；插件拒绝用该操作处理未跟踪路径。合并、变基或逆向提交可能产生冲突，请先检查工作树和命令结果。
+- 提交表单的「提交身份」可使用当前 Profile 保存的姓名和邮箱。临时选择只用于一次成功的提交，不改既有默认值、远端认证或历史；姓名和邮箱会进入可读取的提交元数据。初始化时编辑的 Git 身份默认值只写入该仓库。
+- **AI 生成**会把受限的已暂存、未暂存和未跟踪改动上下文发送给当前会话模型，建议可能超出实际提交范围。替换已有草稿前会请求确认，取消或失败保留草稿；生成不会自动暂存或提交。缺少模型能力仍可手工提交。包含敏感内容时，先检查发送给模型的范围或不用此功能。
+- 输出视图是有限的诊断记录，不是审计日志。差异和搜索历史也有上限；截断不表示没有更多改动。工作区事件不会递归覆盖全部路径，可手动刷新或按需配置轮询。
 
-A Git source-control panel for the DSH web client: a right-Sidebar tab that
-reads a repository's working tree and performs the everyday local operations —
-stage, unstage, discard a tracked edit, and commit — plus a unified diff view,
-a commit history with a lane graph, branch/tag/remote listings, and a
-diagnostic view of the git commands the Host has run, network/branch/stash/clone
-operations, in-place `git init`, platform-event-driven live refresh, and an
-optional timed refresh.
+## 开发与验证
 
-Built for **DSH 0.2.0-rc.1**. The manifest declares `engines.dsh` accordingly, and
-enforces it through a `@deepseek-ai/dsh` peer dependency — the field DSH's
-`evaluatePluginCompatibility` actually checks. 0.4.3 was exercised against
-**DSH 0.2.0-rc.2** (desktop), including the runtime-enable path that 0.4.2 failed;
-0.4.4 adds its two features on top of that activation path and has not yet been
-run on the desktop build.
+先从仓库根目录安装依赖。在本包目录运行 `npm run typecheck`、`npm run build`、`npm run pack:check`；要跑 Git Host 和 Client 测试，从仓库根目录运行 `npm run test:unit`（先构建），或 `npm test`（构建后测试）。根目录 `npm run test:fast` 跳过本包的 Host 集成测试，不用于验收 Git 写操作。真机验收应在临时仓库核对差异、确认弹窗、提交范围和失败提示。
 
-**0.4.6 validation:** current-release automated checks are listed below. The user
-confirmed AI generation after the 0.4.5 restart; GUI acceptance of this history-body
-fix still requires a 0.4.6 Host restart and verification. Older independent
-verification scripts remain available but are not claimed as rerun for this release.
+## 维护参考（源码仓库）
 
-| Check | Command | Result |
-|---|---|---|
-| Type check | `npm run typecheck` | pass |
-| Build | `npm run build` (also runs before tests) | pass — 21 client modules, sole external: `react` |
-| Tests | `npm test` | pass — 730/730 |
-| Package contents | `npm run pack:check` | pass — 72 files, exports resolve, no source or tests shipped |
+以下保留 Host、Client、协议、测试与兼容性的技术说明；其中历史版本、文件数和运行记录不代表当前归档已逐项重新实测。
 
----
-
-## Scope
-
-In scope:
-
-- Discover Git repositories inside the Session workspace, including nested ones.
-- Read status (staged, unstaged, untracked, conflicted) and unified diffs.
-- Stage, unstage, discard tracked working-tree edits, and commit.
-- **Commit identity:** Confirm or edit the Git name and email when initializing
-  a repository. This saves only that repository's Git default. In the commit
-  form, open *Commit identity* → *Manage identities* to save names and emails
-  shared within the current DSH profile. A selection applies to one successful
-  commit (both author and committer) and does not change defaults, remote
-  credentials, or previous commits. People who can read a commit can see its
-  author name and email.
-- **Stage 2 — browsing and diagnostics:** commit history with a lane graph,
-  sorting/filtering, branch/remote/tag listings, and bounded git output. Expanding
-  a commit lists the files it touched — as a tree or a flat list, with the section
-  and every folder in the tree collapsible — and any of them opens its diff against
-  the commit's first parent in the same panel, coloured line by line with a file
-  selector to step between the commit's changed files. Each file carries its own
-  added/removed line counts, taken from git's `--numstat`; a binary body has none
-  rather than a misleading `+0 −0`.
-- **Stage 3 — repository operations:** fetch, fast-forward-only pull, push,
-  pull-and-push sync, checkout, branch create/rename/delete, stash/pop, and clone
-  inside the Session workspace; destructive actions require confirmation.
-  **Pull from remote…** in the same toolbar pulls a named remote branch into the
-  current branch in one step, which is how an empty repository gets its history:
-  add the remote first, then pull. It is a fast-forward-only merge and never
-  creates a merge commit; turn on *Record this branch as the upstream* to make
-  later pulls follow it without asking again.
-  In **Branches**, use **Add remote** to save a name and fetch URL. Use **Edit
-  address** next to a remote to change its fetch URL, set a separate push URL,
-  or clear that override and let Git choose its default push address. Saving
-  never connects or changes branch tracking. The settings live in the repository
-  and are shared by its worktrees. For multi-valued or inherited addresses, edit
-  the relevant Git configuration in the terminal.
-- **Stage 4 — live refresh:** the Client platform's workspace change stream
-  watches each repository's `.git` directory and root. Event bursts are
-  debounced; every data set is refreshed, and a missing watch service degrades
-  to the manual refresh button. An optional **timed refresh** covers what the
-  watch cannot see, polling on the user's own choice of interval (off, 30s, 1m,
-  5m); the choice is remembered across reloads and the timer is suspended while
-  the tab is hidden. The platform `remote` service is forwarded to the panel
-  **untouched** and narrowed only when a panel mounts: the `workspaceFiles`
-  namespace belongs to another client plugin and a Cordis service *throws* for a
-  member it does not hold yet, so probing it during `apply()` can only fail the
-  plugin's activation.
-- **Stage 5 — rollback:** `revert` (appends the inverse commit; a conflict is a
-  reported success, never auto-aborted) and `reset` (soft/mixed/hard; refused
-  for a commit not reachable from the current branch).
-- **Initialize a repository in place**, at the Session workspace root. The panel
-  offers the button whenever no repository was found; the Host refuses it when the
-  workspace already belongs to a repository (including a subdirectory of an outer
-  one), because `git init` there would create a nested repository nobody asked for.
-
-Out of scope, deliberately absent rather than stubbed: merge/rebase, amend,
-signed commits, hunk-level staging, deleting untracked files, and managing
-directories outside the Session workspace.
-
-## Commands
-
-| Command | What it does |
-|---|---|
-| `npm run typecheck` | Type-check `src/` with no emit. |
-| `npm run build` | Clean, compile `src/` to `lib/`, then build the browser bundle `lib/client.js`. |
-| `npm test` | Build, compile the suites to `.test-build/`, then run them under `node --test`. |
-| `npm run pack:check` | Run the real `npm pack --dry-run` and assert the published file set. `--json` for machine-readable output. |
-| `npm run clean` | Remove `lib/` and `.test-build/`. |
-| `node verify-independent.mjs` | Adversarial acceptance check against the built `lib/` (not part of the package). |
-
-The only devDependencies are `typescript`, `@types/node`, and `@types/react`.
-`react` is a peer, not a dependency — the client module loader supplies it. Tests
-use Node's built-in `node:test` and `node:assert`, so no test framework is
-installed.
-
-## Architecture
+### Architecture
 
 ```
 src/
@@ -176,10 +73,10 @@ test/                 contract, client, and Host suites (host/ runs real git)
 scripts/              build-client, clean, pack-check
 ```
 
-### How it plugs into DSH
+#### How it plugs into DSH
 
 Everything below follows the patterns shipped with DSH 0.2.2-rc.1; sources are
-listed in [Research basis](#research-basis) so they can be re-checked against a
+listed in [Research basis](#research-basis-recorded-dsh-baseline) so they can be re-checked against a
 future release. The Host-side service shapes in particular were verified against
 that installed payload rather than inferred, after an earlier revision of this
 plugin got them wrong and its sidebar failed on every request.
@@ -218,7 +115,7 @@ plugin got them wrong and its sidebar failed on every request.
 - **Icon.** `package.json`'s `icon` points at `icon.svg`, which draws with
   `stroke="currentColor"` and hardcodes no theme colour.
 
-### Why HTTP routes, and not a Remote namespace
+#### Why HTTP routes, and not a Remote namespace
 
 The first design used a Typert Remote namespace (`ctx.remote.gitScm.*`). Reading
 the installed runtime showed that route could not work for a third-party plugin:
@@ -242,7 +139,7 @@ fence plus browser-cookie authentication — **before** dispatching to a registe
 Fetch route, so a handler only ever sees an authenticated request. The browser
 needs no credential code; its same-origin cookie is sent automatically.
 
-### The Session boundary
+#### The Session boundary
 
 The browser **never** names a filesystem path or a working directory. Every
 request carries a `sessionId`, and the Host resolves that Session's working
@@ -266,7 +163,7 @@ repository root refuses the whole path rather than being clamped. Validated path
 are always passed to git after `--`, so a path beginning with `-` cannot become an
 option.
 
-### Safety of the destructive operation
+#### Safety of the destructive operation
 
 `discardTracked` is the one operation git cannot undo. It is gated twice: against
 the status snapshot the client's own list came from, **and** against
@@ -279,13 +176,13 @@ it regardless.
 Commit never stages implicitly: an empty message is refused before git runs, and
 so is an empty index.
 
-### Concurrency
+#### Concurrency
 
 The Host serializes writes to the same canonical worktree even across Sessions.
 Different worktrees can proceed independently, and each queued write revalidates
 its Session before running. Reads are concurrent and use `GIT_OPTIONAL_LOCKS=0`.
 
-### Building the browser bundle
+#### Building the browser bundle
 
 `tsc` cannot emit the `window.__ModuleLoader__.load` shape, so
 `scripts/build-client.mjs` produces `lib/client.js` using only the installed
@@ -303,7 +200,7 @@ any relative require outside its module list, so the bundle cannot silently
 depend on a module the client table does not have. A hygiene test greps the
 artifact for both properties.
 
-### DSH types without a DSH dependency
+#### DSH types without a DSH dependency
 
 DSH ships as an installed runtime payload, not as npm packages a plugin resolves
 from its own tree. Rather than depend on that path, this project declares the
@@ -320,7 +217,7 @@ and are erased by the compiler, so the emitted JavaScript contains no DSH import
 If DSH later publishes these packages to npm, the ambient files can be deleted and
 the imports pointed at the real packages; no other file changes.
 
-## Testing
+### Testing
 
 `test/host/` drives **real git** in real temporary repositories through the
 plugin's own code path — the only substituted piece is the transport to the
@@ -335,44 +232,9 @@ clipping.
 classification and localization, change grouping, branch labels, request
 generation and write guards.
 
-`verify-independent.mjs` is a separate, adversarial check written **after** the
-implementation, against the built `lib/`. It re-tests the security-critical claims
-from outside: path escape attempts, an untracked file surviving a discard, an
-inert `repoId`, a dash-leading path not being read as an option, commit refusals,
-the Session boundary, and that every route answers with an envelope rather than a
-throw.
+早期独立验收脚本补充核对过路径越界、未跟踪文件保护、提交约束、会话隔离、历史分页及诊断缓冲区。脚本未随当前仓库分发；维护时使用上面的测试入口，不把历史结果当作当前版本结果。
 
-`verify-stage2.mjs` does the same for the browsing half, against a real
-repository built to exercise every parse branch: a merge commit with two
-parents, a tag landing on the commit it points at, a Unicode author and subject,
-a `branch` filter refused when it names a non-ref and accepted when it names a
-real one, paging with `truncated`, and the diagnostics ring recording the
-invocations the requests themselves made.
-
-## Install
-
-If the desktop profile already links this workspace, run `npm run build`,
-**restart DSH**, then refresh the existing GUI to load the new Host routes and
-client bundle. No replacement server or profile edit is needed for a linked
-installation.
-
-For another profile or a standalone package, use Plugin Manager:
-
-- Install the package into a DSH profile with `plugin_manager`
-  (`action: install_bundle`, absolute package directory as `target`). That tool
-  performs package installation and bundle selection; do not reproduce those
-  steps with shell commands.
-- Enable the `git-scm` bundle in Plugin Manager.
-- Replacing an already-installed package requires a restart to load a fresh
-  JavaScript module generation. Do not infer updated browser code from an
-  unchanged tab id.
-- After a refresh of the page, the **Source Control** tab appears in the right
-  Sidebar's guide.
-
-Prerequisites: `git` must be resolvable in the Session's execution environment,
-and the Session must have a working directory.
-
-## Research basis
+### Research basis (recorded DSH baseline)
 
 Patterns were taken from the pinned DSH 0.2.2-rc.1 payload (read-only) rather
 than from memory. References are paths relative to the DSH installation root
@@ -395,13 +257,8 @@ than from memory. References are paths relative to the DSH installation root
 | Session working directory via the live `sessions` store's `header.cwd`, falling back to `sessionPersistence.stat()` for a cold Session | `@deepseek-ai/dsh-session/lib/types/index.d.ts` (the `sessions` store); `@deepseek-ai/dsh-session-persistence-jsonl/lib/types/index.d.ts` (persistence) |
 | `@Remote` marker descriptors and the `src-json` fallback (why the Remote path was rejected) | `@deepseek-ai/dsh-typert-protocol/lib/index.js`; `@deepseek-ai/dsh-api-gateway/lib/index.js`, `lib/client.js`; `@deepseek-ai/dsh-typert-loader/README.md` |
 
-## Known limitations
+### Operational limits
 
-- **Not installed, and not visually verified.** Nothing has been loaded into a
-  running DSH, so the panel's appearance in the real Sidebar — light/dark
-  theming, spacing beside comparable host pages — is unverified. The styling uses
-  only `--dsw-alias-*` theme tokens and no literal colours, but that is a
-  property of the source, not an observation of the rendered result.
 - **Discovery is bounded.** Depth, directory count, and repository count are
   capped (`GIT_SCM_SCAN_LIMITS`), and a few directory names are pruned. A
   repository nested deeper than the cap, or inside a pruned directory, is not
@@ -464,8 +321,7 @@ than from memory. References are paths relative to the DSH installation root
   requested direction before paging and loads bodies only for the returned page.
   Older commits are reported as outside the window. Paging is still by position:
   Git changes between reads can shift the boundary; the client de-duplicates overlaps.
-- **An unborn branch has no refs, so the branch filter cannot name one.** `git
-  init` leaves HEAD pointing at a branch name, but `for-each-ref` is empty until
+- **An unborn branch has no refs, so the branch filter cannot name one.** `git init` leaves HEAD pointing at a branch name, but `for-each-ref` is empty until
   the first commit, so that name is not a ref the Host will accept. The unfiltered
   history read is what reports the empty repository; the client has no ref to
   offer in the filter either, so it never sends the request.
@@ -474,7 +330,61 @@ than from memory. References are paths relative to the DSH installation root
   stream, is never persisted, and records no credential material.
 - **Ambient types can drift.** They transcribe one DSH version and are not
   checked against the real packages at build time.
-- **The empty-state button is unverified in a browser.** The initialize control
-  renders in the empty notice and is asserted at the component level, but no test
-  clicks it against a real Host, so its focus and hover behaviour in the real
-  Sidebar is unobserved.
+- **Browser verification is separate.** Component tests do not establish that
+  empty-state focus, hover, or initialization works against a live DSH Host.
+
+### 历史版本记录
+
+以下是旧版本的功能与验证记录，不是当前安装步骤。
+
+#### 0.4.6 — display saved commit bodies in history
+
+History now reads Git's actual `%b` body and shows it below the subject, retaining
+paragraphs and newlines. Only a confirmed empty body shows the no-body notice;
+older responses without the field no longer claim the commit has no body.
+NUL-delimited records prevent multiline bodies and former separator characters
+from corrupting adjacent commits. Existing commits are not rewritten, and the AI
+and commit-writing logic are unchanged. Restart DSH and refresh the existing GUI
+to load both the updated Host reader and client display.
+
+#### 0.4.5 — commit body and AI suggestions
+
+The commit form now has a required title and an optional multiline body. A body is
+separated from the title by one empty line; successful commits clear both fields,
+while failures preserve them. Ctrl/Cmd+Enter works in either field.
+
+**AI generate** below the fields reads all current changes (staged, unstaged and
+untracked), sends bounded change context to the current Session model, and produces
+an editable title and body in the UI language. Existing text is replaced only after
+confirmation. Cancel, failure, or editing during confirmation preserves the user's
+text. Generation never stages files or commits, and the commit action still uses
+only the staged index. Review suggestions before committing: their scope may be wider.
+
+Generation requires the Host LLM service and readable Session model history; a
+missing capability does not disable manual commits. Limits: 60 seconds, 2048 output
+tokens, 64 KiB total input, 100 paths, and 16 KiB per diff. Binary files contribute
+metadata only; symlink paths are omitted, and truncated context is disclosed.
+
+#### 早期兼容性与测试记录
+
+Built for **DSH 0.2.0-rc.1**. The manifest declares `engines.dsh` accordingly, and
+enforces it through a `@deepseek-ai/dsh` peer dependency — the field DSH's
+`evaluatePluginCompatibility` actually checks. 0.4.3 was exercised against
+**DSH 0.2.0-rc.2** (desktop), including the runtime-enable path that 0.4.2 failed;
+0.4.4 adds its two features on top of that activation path and has not yet been
+run on the desktop build.
+
+**0.4.6 validation:** current-release automated checks are listed below. The user
+confirmed AI generation after the 0.4.5 restart; GUI acceptance of this history-body
+fix still requires a 0.4.6 Host restart and verification. This observation is historical rather than validation of the current workspace archive.
+
+| Check | Command | Result |
+|---|---|---|
+| Type check | `npm run typecheck` | pass |
+| Build | `npm run build` (also runs before tests) | pass — 21 client modules, sole external: `react` |
+| Tests | `npm test` | pass — 730/730 |
+| Package contents | `npm run pack:check` | pass — 72 files, exports resolve, no source or tests shipped |
+
+## 许可证
+
+[MIT](./LICENSE)。
