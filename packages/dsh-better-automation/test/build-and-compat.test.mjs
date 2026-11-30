@@ -345,18 +345,23 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.doesNotMatch(autoLiveHtml, /── 第 1 次自动推进/);
     assert.doesNotMatch(autoLiveHtml, /已完成核查/);
 
-    // Verify top-level "督导" tab renders 4-dot guardrail strip & inline Audits / Verification Ledger switch
+    // Verify top-level "督导" tab renders 4-dot guardrail strip, default-open aligned rule fields & bottom collapsible drawer
     const supHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
         defaultSubTab: 'supervise',
       }),
     );
-    assert.match(supHtml, /测试防篡改/);
-    assert.match(supHtml, /变更范围/);
-    assert.match(supHtml, /契约对齐/);
-    assert.match(supHtml, /巡检记录 \(0\)/);
-    assert.match(supHtml, /验证台账 \(0\)/);
+    assert.match(supHtml, /保护文件/);
+    assert.match(supHtml, /改动范围/);
+    assert.match(supHtml, /按要求实现/);
+    assert.match(supHtml, /防反复试错/);
+    assert.match(supHtml, /本轮目标/);
+    assert.match(supHtml, /保护文件（禁止修改，逗号分隔）/);
+    assert.match(supHtml, /改动范围（可选，逗号分隔）/);
+    assert.match(supHtml, /按要求实现（每行一条）/);
+    assert.match(supHtml, /dad-sup-drawer-toggle/);
+    assert.match(supHtml, /巡检记录 \(0\) · 测试记录 \(0\)/);
 
     // Verify Gear "预设" view renders domain-grouped roles & custom role creator
     const presetHtml = renderToStaticMarkup(
@@ -388,6 +393,9 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.equal(registeredDicts?.zh?.subTabAuto, '自动');
     assert.equal(registeredDicts?.zh?.subTabSupervise, '督导');
     assert.equal(registeredDicts?.zh?.presetsTitle, '角色与模型预设');
+    assert.equal(registeredDicts?.zh?.immutableLabel, '保护文件（禁止修改，逗号分隔）');
+    assert.equal(registeredDicts?.zh?.allowedLabel, '改动范围（可选，逗号分隔）');
+    assert.equal(registeredDicts?.zh?.invariantsLabel, '按要求实现（每行一条）');
     assert.equal(registeredDicts?.zh?.handoffDeliveredBanner, '已将结论发送至主对话');
 
     // Verify structured Markdown blocks, neutral hairline tags + bright `.dad-sdot`, auto-resizing `<textarea>` composer, and `@mention` chips

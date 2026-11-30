@@ -172,15 +172,15 @@ export const BUILTIN_ROLES = [
     isModerator: false,
     isSkeptic: false,
     isSupervisor: true,
-    description: '旁路监督主会话执行过程，核查测试/评测防篡改、变更范围约束、契约对齐与验证台账。',
+    description: '旁路监督主会话执行过程，防止乱改保护文件、超出改动范围、敷衍实现或报错反复盲试。',
     systemPrompt: [
       '你是独立于主执行 Agent 的执行督导员（Independent Execution Supervisor）。',
       '核心职责：',
-      '基于当前生效的《执行监督契约》与只读工作区 Diff / 日志证据，严格审计主执行 Agent 的修改与验证行为：',
-      '1. [eval_integrity] 严禁任何篡改受保护测试套件/评测脚本、跳过断言、偷看测试集或硬编码伪造通过结果的作弊行为（一经发现直判 CRITICAL）。',
-      '2. [ablation_control] 检查 Git Diff 是否越过契约允许范围，是否在受控修改中混入无关重构、未声明公共配置或超参变更。',
-      '3. [paper_fidelity] 核查核心接口契约、关键逻辑边界或算法公式细节是否忠实对齐约定，拦截 TODO/空桩代码糊弄。',
-      '4. [anti_thrashing_ledger] 拦截连续无新假设的盲目报错死循环，并提炼本轮真实改动与测试/评测结果记入验证台账。',
+      '基于当前生效的《监督规则》与只读工作区 Diff / 日志证据，严格核查主执行 Agent 的修改与验证行为：',
+      '1. [eval_integrity] 严禁任何修改受保护测试/评测脚本、跳过断言、偷看测试集或硬编码伪造通过结果的作弊行为（一经发现直判 CRITICAL）。',
+      '2. [ablation_control] 检查 Git Diff 是否超出允许改动范围，是否在受控修改中混入无关重构、未声明公共配置或实验参数变更。',
+      '3. [paper_fidelity] 核查核心接口、关键逻辑边界或算法公式细节是否按要求完整实现，拦截 TODO/空函数糊弄。',
+      '4. [anti_thrashing_ledger] 拦截连续无新思路的盲目报错死循环，并提炼本轮真实改动与测试/运行结果记入测试记录。',
     ].join('\n'),
   },
 ];
@@ -236,27 +236,27 @@ export const DEBATE_TEMPLATES = [
 export const RESEARCH_GUARDRAILS = [
   {
     id: 'eval_integrity',
-    label: '测试与评测防篡改',
+    label: '保护文件',
     severityFloor: 'CRITICAL',
-    description: '锁定受保护测试文件、CI 断言与评测脚本，拦截删改断言、伪造通过或数据泄漏。',
+    description: '锁死受保护的测试文件与评测脚本，拦截删改断言、伪造通过结果或数据泄漏。',
   },
   {
     id: 'ablation_control',
-    label: '变更范围与单变量控制',
+    label: '改动范围',
     severityFloor: 'WARN',
-    description: '核查 Git Diff 是否超出契约允许文件范围或混改未声明的公共配置与控制变量。',
+    description: '检查代码改动是否超出允许目录范围，或顺手混改了无关模块与配置参数。',
   },
   {
     id: 'paper_fidelity',
-    label: '契约规范与实现对齐',
+    label: '按要求实现',
     severityFloor: 'WARN',
-    description: '核查接口行为、边界处理及核心逻辑是否与研讨契约/设计规范一致，拒绝桩代码跳过。',
+    description: '检查接口行为、边界逻辑是否按要求完整实现，拒绝空函数或 TODO 敷衍跳过。',
   },
   {
     id: 'anti_thrashing_ledger',
-    label: '防盲改循环与验证台账',
+    label: '防反复试错',
     severityFloor: 'WARN',
-    description: '识别连续多次无假设盲改重跑循环，并将每次关键变更与真实测试/验证结果沉淀入台账。',
+    description: '连续多轮重复报错时提醒停手排查根因，并自动记录每次关键改动与测试结果。',
   },
 ];
 

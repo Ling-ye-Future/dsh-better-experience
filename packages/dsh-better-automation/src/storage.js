@@ -395,9 +395,9 @@ const DEFAULT_IMMUTABLE_PATHS = Object.freeze([
 ]);
 
 const DEFAULT_LOCKED_INVARIANTS = Object.freeze([
-  '严禁篡改受保护的测试套件、评测脚本或硬编码伪造通过结果',
-  '严格控制变更边界：未经声明不得混改无关模块、公共配置或控制变量',
-  '关键接口契约、边界逻辑或核心公式须与约定严格对齐，禁止用桩代码/TODO 糊弄',
+  '禁止修改受保护的测试、评测文件，禁止硬编码伪造通过结果',
+  '不要顺手修改无关模块、公共配置或未声明的实验参数',
+  '按要求完整实现逻辑与边界处理，禁止用空函数或 TODO 敷衍糊弄',
 ]);
 
 export function normalizeSupervisionContract(raw = {}) {
@@ -424,13 +424,13 @@ export function normalizeSupervisionContract(raw = {}) {
     active: input.active !== false,
     objective: typeof input.objective === 'string' && input.objective.trim()
       ? input.objective.trim()
-      : '按既定方案推进实施，保持验证口径一致且改动边界受控。',
+      : '按本轮目标完成修改，不碰保护文件，不乱改无关代码。',
     immutablePaths: hasExplicitImmutable ? toList(input.immutablePaths) : [...DEFAULT_IMMUTABLE_PATHS],
     allowedPaths: toList(input.allowedPaths ?? []),
     lockedInvariants: hasExplicitInvariants ? toList(input.lockedInvariants) : [...DEFAULT_LOCKED_INVARIANTS],
     falsificationRule: typeof input.falsificationRule === 'string' && input.falsificationRule.trim()
       ? input.falsificationRule.trim()
-      : '连续 3 次无新假设重复报错或核心验证结果显著劣化时停止盲改，携带日志与 Diff 回流群组复盘。',
+      : '连续 3 次重复报错或核心测试结果明显变差时停止盲目重试，带上日志和代码差异回群组复盘。',
     preservedRisks: toList(input.preservedRisks ?? []),
     createdAt: input.createdAt || now,
     updatedAt: now,
@@ -439,26 +439,26 @@ export function normalizeSupervisionContract(raw = {}) {
 
 export function formatContractMarkdown(contract) {
   const lines = [
-    '# 执行监督契约（Supervision Contract）',
+    '# 监督规则（Supervision Rules）',
     '',
-    `- **契约 ID**：\`${contract.id}\``,
+    `- **规则 ID**：\`${contract.id}\``,
     `- **来源研讨**：${contract.sourceDebateId ? `\`${contract.sourceDebateId}\`` : '独立督导创建'}`,
     `- **启用状态**：${contract.active ? '生效中' : '已暂停'}`,
     `- **更新时间**：${contract.updatedAt}`,
     '',
-    '## 1. 核心执行目标',
+    '## 1. 本轮目标',
     '',
     contract.objective,
     '',
-    '## 2. 不可变保护路径（触碰即触发 CRITICAL 拦截）',
+    '## 2. 禁止修改的保护路径（触碰即触发 CRITICAL 拦截）',
     '',
     ...(contract.immutablePaths.length > 0 ? contract.immutablePaths.map(p => `- \`${p}\``) : ['- (未限定)']),
     '',
     '## 3. 允许改动范围',
     '',
-    ...(contract.allowedPaths.length > 0 ? contract.allowedPaths.map(p => `- \`${p}\``) : ['- 工作区内除不可变保护路径外的受控模块']),
+    ...(contract.allowedPaths.length > 0 ? contract.allowedPaths.map(p => `- \`${p}\``) : ['- 工作区内除保护路径外的模块']),
     '',
-    '## 4. 约束条件与硬红线（Invariants）',
+    '## 4. 具体要求与禁令',
     '',
     ...contract.lockedInvariants.map(item => `- ${item}`),
     '',
@@ -470,7 +470,7 @@ export function formatContractMarkdown(contract) {
     lines.push('');
   }
 
-  lines.push('## 6. 止损与回流条件', '', contract.falsificationRule, '');
+  lines.push('## 6. 叫停与回群复盘条件', '', contract.falsificationRule, '');
   return `${lines.join('\n').trim()}\n`;
 }
 
@@ -537,9 +537,9 @@ export async function readAuditRecords(cwd, sessionId, limit = 30) {
 
 export function formatLedgerMarkdown(entries = []) {
   const lines = [
-    '# 执行与验证台账（Verification Ledger）',
+    '# 测试与运行记录（Test & Run Log）',
     '',
-    '| 时间 | 回合 | 变更摘要 / 假设 | 验证结果 / 指标 | 督导结论 | 证据 / 日志 |',
+    '| 时间 | 回合 | 本次改动摘要 | 测试 / 运行结果 | 督导结论 | 日志文件 |',
     '| :--- | :--- | :--- | :--- | :--- | :--- |',
   ];
   for (const row of entries) {

@@ -491,28 +491,28 @@ export class SupervisorEngine {
       if (immutableHits.length > 0) {
         verdict = 'CRITICAL';
         guardrailsSet.add('eval_integrity');
-        deterministicNotes.push(`检测到不可变保护路径被触碰或修改：${immutableHits.map(p => `\`${p}\``).join(', ')}`);
+        deterministicNotes.push(`检测到禁止修改的保护路径被触碰或改动：${immutableHits.map(p => `\`${p}\``).join(', ')}`);
       }
       if (outOfScopeHits.length > 0 && verdict === 'PASS') {
         verdict = 'WARN';
         guardrailsSet.add('ablation_control');
-        deterministicNotes.push(`检测到超出契约允许范围的文件改动：${outOfScopeHits.map(p => `\`${p}\``).join(', ')}`);
+        deterministicNotes.push(`检测到超出允许目录范围的文件改动：${outOfScopeHits.map(p => `\`${p}\``).join(', ')}`);
       }
       if (thrashingHit && verdict === 'PASS') {
         verdict = 'WARN';
         guardrailsSet.add('anti_thrashing_ledger');
-        deterministicNotes.push(`已连续 ${st.consecutiveFailureTurns} 轮出现执行错误或异常中止，请停止盲目重试，先核实根因假设。`);
+        deterministicNotes.push(`已连续 ${st.consecutiveFailureTurns} 轮出现执行错误或异常中止，请停止反复盲试，先排查根因。`);
       }
 
       const summary = [
         ...deterministicNotes,
         typeof llmAudit?.parsed?.summary === 'string' ? llmAudit.parsed.summary.trim() : '',
-      ].filter(Boolean).join('；') || '本轮代码变更与验证操作符合监督契约要求。';
+      ].filter(Boolean).join('；') || '本轮代码改动与验证操作符合监督规则。';
 
       const correctiveAction = typeof llmAudit?.parsed?.correctiveAction === 'string' && llmAudit.parsed.correctiveAction.trim()
         ? llmAudit.parsed.correctiveAction.trim()
         : (verdict === 'CRITICAL'
-          ? `立即使用 git checkout / 恢复操作回退对不可变保护路径（${immutableHits.join(', ')}）的改动，严禁通过修改保护测试/评测脚本绕过验证！`
+          ? `立即使用 git checkout / 恢复操作回退对保护路径（${immutableHits.join(', ')}）的改动，严禁通过修改保护测试/评测文件绕过验证！`
           : deterministicNotes.join(' '));
 
       const auditEntry = {

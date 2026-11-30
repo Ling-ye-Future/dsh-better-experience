@@ -83,7 +83,7 @@ function useComposerHubActive() {
 
 function parseCsvList(raw) {
   return String(raw ?? '')
-    .split(',')
+    .split(/[\r\n,]+/)
     .map(s => s.trim())
     .filter(Boolean);
 }

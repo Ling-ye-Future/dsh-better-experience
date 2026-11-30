@@ -1289,3 +1289,77 @@
   padding-block-end: 8px;
   border-block-end: 1px solid var(--dad-hairline);
 }
+
+.dad-sup-main {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  padding: 8px 10px 12px;
+}
+
+.dad-sup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dad-sup-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dad-textarea-auto {
+  field-sizing: content;
+  min-block-size: 30px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.dad-sup-drawer {
+  flex: none;
+  margin-block-start: auto;
+  border-block-start: 1px solid var(--dad-hairline);
+  background: var(--dsw-alias-bg-base, transparent);
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.dad-sup-drawer[data-open="true"] {
+  block-size: min(240px, 45%);
+  min-block-size: 132px;
+}
+
+.dad-sup-drawer-toggle {
+  appearance: none;
+  border: 0;
+  background: var(--dad-soft-bg);
+  color: var(--dsw-alias-label-secondary);
+  inline-size: 100%;
+  min-block-size: 31px;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.dad-sup-drawer-toggle:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dad-hover-bg);
+}
+
+.dad-sup-drawer-head {
+  background: var(--dad-soft-bg);
+}
+
+.dad-sup-drawer-list {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+}

@@ -741,7 +741,7 @@ export function apply(ctx, rawConfig) {
           });
           return {
             kind: 'success',
-            text: `已携带最新 Diff、台账与运行日志拉回群组 [${debateId}] 启动二轮会诊（请打开右侧“群聊与督导”面板查看实时流）。`,
+            text: `已携带最新代码改动、测试记录与运行日志拉回群组 [${debateId}] 启动二轮会诊（请在右侧“更好的自动化”面板查看实时流）。`,
           };
         }
 
@@ -759,8 +759,8 @@ export function apply(ctx, rawConfig) {
 
     reg({
       name: 'supervise',
-      description: '开启/关闭独立 Agent 执行督导，或立即触发代码与验证红线巡检',
-      input: { hint: '[on | off | audit | <自定义监督目标与约束条件>]' },
+      description: '开启/关闭独立 Agent 执行督导，或立即检查代码改动与保护规则',
+      input: { hint: '[on | off | audit | <自定义本轮目标>]' },
       handler: async ({ agent, rawInput }) => {
         if (!getCfg().enableSupervisor) {
           return { kind: 'error', text: '执行督导功能已在插件设置中关闭。' };
@@ -795,7 +795,7 @@ export function apply(ctx, rawConfig) {
         });
         return {
           kind: 'success',
-          text: `独立执行督导已开启（契约目标：${contract?.objective || '默认执行保护红线'}）。使用 /supervise audit 可立即巡检，/supervise off 关闭。`,
+          text: `独立执行督导已开启（本轮目标：${contract?.objective || '默认监督规则'}）。使用 /supervise audit 可立即巡检，/supervise off 关闭。`,
         };
       },
     });
