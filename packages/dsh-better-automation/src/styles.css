@@ -521,6 +521,20 @@
   font-size: 12px;
 }
 
+.dad-select {
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+:where(body[data-ds-dark-theme]) .dad-select {
+  color-scheme: dark;
+}
+
+.dad-select option,
+.dad-select optgroup {
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+}
+
 .dad-select-compact {
   inline-size: auto;
   max-inline-size: 168px;

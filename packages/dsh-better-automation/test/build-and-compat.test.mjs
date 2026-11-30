@@ -36,6 +36,9 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
 
   // 1. Smoke-test compiled browser bundle inside window.__ModuleLoader__
   const clientCode = await readFile(clientBundlePath, 'utf8');
+  assert.match(clientCode, /\.dad-select\s*\{\s*background:\s*var\(--dsw-alias-bg-layer-1\)/);
+  assert.match(clientCode, /body\[data-ds-dark-theme\].*\.dad-select\s*\{\s*color-scheme:\s*dark/);
+  assert.match(clientCode, /\.dad-select option,\s*\.dad-select optgroup/);
   let loadedClientModule = null;
   const sandbox = {
     window: {
