@@ -38,7 +38,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 0;
+      padding: 4px 2px;
       font-family: var(--font-sans);
       font-size: 14px;
       line-height: 1.45;
@@ -47,7 +47,7 @@
       -webkit-font-smoothing: antialiased;
       user-select: none;
     }
-    body.is-standalone {
+    body.is-framed {
       padding: 16px;
       background: var(--background);
     }
@@ -55,9 +55,9 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
-      padding: 6px 0;
+      padding: 4px 0;
     }
-    body.is-standalone #root-wrap {
+    body.is-framed #root-wrap {
       padding: 16px;
       border-radius: 12px;
       background: var(--card);
@@ -149,9 +149,12 @@
     #viewport {
       position: relative;
       width: 100%;
-      overflow: hidden;
+      overflow: visible;
     }
-    #viewport.is-draggable { cursor: grab; }
+    #viewport.is-draggable {
+      overflow: hidden;
+      cursor: grab;
+    }
     #viewport.is-dragging { cursor: grabbing; }
     #stage {
       position: relative;
@@ -264,6 +267,17 @@
       font-family: var(--font-mono);
       color: var(--foreground);
     }
+    .wf-error-box {
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--error);
+      background: color-mix(in srgb, var(--error) 10%, var(--card));
+      color: var(--foreground);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      white-space: pre-wrap;
+      user-select: text;
+    }
   </style>
 </head>
 <body id="page-body">
@@ -295,60 +309,59 @@
     </div>
   </div>
 
-  <script>
-    // ============================================================================
-    // REPLACE ONLY THIS DECLARATIVE `GRAPH` OBJECT WHEN GENERATING A NEW DIAGRAM
-    // ============================================================================
-    const GRAPH = {
-      mode: "inline", // "inline" (<=4 cols, compact) | "standalone" (>=5 cols or pan/zoom canvas)
-      views: [
-        { id: "all", label: "全景视图", badge: "离线模板 · 3 阶段", tag: "S1 -> S2 -> S3", desc: "悬停节点查看说明，点击上方视图按钮高亮对应执行链路。" },
-        { id: "fast", label: "① 直通路径", badge: "1 轮直达", tag: "S1 -> S3", desc: "无遮挡跨列连接或热缓存直调。" },
-        { id: "hydrate", label: "② 绕障水合", badge: "自动走廊绕行", tag: "Store -> S2 -> S3", desc: "自动检测中间卡片碰撞并改走底部正交走廊与外侧轨。" }
-      ],
-      columns: [
-        {
-          id: "c1",
-          title: "Stage 1 · 入口",
-          nodes: [
-            { id: "n-entry", row: 1, rowSpan: 2, title: "请求入口网关", metric: "Gate", metricTone: "primary", lines: ["解析上下文与路由规则", "分流快慢路径"], paths: ["fast", "hydrate"], tip: "入口网关节点，自动按出边数量在右侧边框均匀分配端口。" },
-            { id: "n-store", row: 3, title: "本地配置缓存", dashed: true, lines: ["schema/*.json"], paths: ["hydrate"], tip: "底部缓存节点，跨列连线遇阻时自动下探走底部走廊。" }
-          ]
-        },
-        {
-          id: "c2",
-          title: "Stage 2 · 处理",
-          nodes: [
-            { id: "n-proc", row: 2, title: "按需水合处理", lines: ["读取本地缓存定义", "组装执行参数"], paths: ["hydrate"], tip: "位于第 2 行，第 1 行留空供上方直通路径水平穿过。" },
-            { id: "n-guard", row: 3, title: "策略审计节点", metric: "Guard", metricTone: "warning", lines: ["校验沙箱与权限"], paths: ["hydrate"], tip: "位于第 3 行，底部走廊会自动从该卡片下方安全绕行。" }
-          ]
-        },
-        {
-          id: "c3",
-          title: "Stage 3 · 落盘",
-          nodes: [
-            { id: "n-exec", row: 1, title: "主执行器", metric: "OK", metricTone: "success", lines: ["并发执行目标动作"], paths: ["fast", "hydrate"], tip: "前往底部归档节点时自动走右侧外轨，绝不穿过中间卡片。" },
-            { id: "n-mid", row: 2, title: "异步旁路任务", lines: ["独立子会话隔离"], paths: ["hydrate"], tip: "夹在主执行器与归档节点之间，验证同列隔行绕障。" },
-            { id: "n-sink", row: 3, title: "状态归档闭环", surface: "secondary", lines: ["写入缓存与检查点"], paths: ["fast", "hydrate"], tip: "汇聚上方直连与外侧轨回流。" }
-          ]
-        }
-      ],
-      edges: [
-        { from: "n-entry", to: "n-exec", tone: "success", paths: ["fast"] },
-        { from: "n-entry", to: "n-proc", tone: "primary", paths: ["hydrate"] },
-        { from: "n-entry", to: "n-guard", tone: "warning", paths: ["hydrate"] },
-        { from: "n-entry", to: "n-store", tone: "muted", dashed: true, paths: ["hydrate"] },
-        { from: "n-store", to: "n-proc", tone: "muted", dashed: true, paths: ["hydrate"] },
-        { from: "n-proc", to: "n-exec", tone: "primary", paths: ["hydrate"] },
-        { from: "n-guard", to: "n-mid", tone: "primary", paths: ["hydrate"] },
-        { from: "n-mid", to: "n-sink", tone: "success", paths: ["hydrate"] },
-        { from: "n-exec", to: "n-sink", tone: "success", paths: ["fast", "hydrate"] }
+  <!-- ========================================================================== -->
+  <!-- REPLACE ONLY THE PURE JSON INSIDE #flow-graph-data (DO NOT EDIT #flow-engine) -->
+  <!-- ========================================================================== -->
+  <script id="flow-graph-data" type="application/json">
+{
+  "mode": "standalone",
+  "views": [
+    { "id": "all", "label": "全景视图", "badge": "离线模板 · 3 阶段", "tag": "S1 -> S2 -> S3", "desc": "悬停节点查看说明，点击上方视图按钮高亮对应执行链路。" },
+    { "id": "fast", "label": "① 直通路径", "badge": "1 轮直达", "tag": "S1 -> S3", "desc": "无遮挡跨列连接或热缓存直调。" },
+    { "id": "hydrate", "label": "② 绕障水合", "badge": "自动走廊绕行", "tag": "Store -> S2 -> S3", "desc": "自动检测中间卡片碰撞并改走底部正交走廊与外侧轨。" }
+  ],
+  "columns": [
+    {
+      "id": "c1",
+      "title": "Stage 1 · 入口",
+      "nodes": [
+        { "id": "n-entry", "row": 1, "rowSpan": 2, "title": "请求入口网关", "metric": "Gate", "metricTone": "primary", "lines": ["解析上下文与路由规则", "分流快慢路径"], "paths": ["fast", "hydrate"], "tip": "入口网关节点，自动按出边数量在右侧边框均匀分配端口。" },
+        { "id": "n-store", "row": 3, "title": "本地配置缓存", "dashed": true, "lines": ["schema/*.json"], "paths": ["hydrate"], "tip": "底部缓存节点，跨列连线遇阻时自动下探走底部走廊。" }
       ]
-    };
+    },
+    {
+      "id": "c2",
+      "title": "Stage 2 · 处理",
+      "nodes": [
+        { "id": "n-proc", "row": 2, "title": "按需水合处理", "lines": ["读取本地缓存定义", "组装执行参数"], "paths": ["hydrate"], "tip": "位于第 2 行，第 1 行留空供上方直通路径水平穿过。" },
+        { "id": "n-guard", "row": 3, "title": "策略审计节点", "metric": "Guard", "metricTone": "warning", "lines": ["校验沙箱与权限"], "paths": ["hydrate"], "tip": "位于第 3 行，底部走廊会自动从该卡片下方安全绕行。" }
+      ]
+    },
+    {
+      "id": "c3",
+      "title": "Stage 3 · 落盘",
+      "nodes": [
+        { "id": "n-exec", "row": 1, "title": "主执行器", "metric": "OK", "metricTone": "success", "lines": ["并发执行目标动作"], "paths": ["fast", "hydrate"], "tip": "前往底部归档节点时自动走右侧外轨，绝不穿过中间卡片。" },
+        { "id": "n-mid", "row": 2, "title": "异步旁路任务", "lines": ["独立子会话隔离"], "paths": ["hydrate"], "tip": "夹在主执行器与归档节点之间，验证同列隔行绕障。" },
+        { "id": "n-sink", "row": 3, "title": "状态归档闭环", "surface": "secondary", "lines": ["写入缓存与检查点"], "paths": ["fast", "hydrate"], "tip": "汇聚上方直连与外侧轨回流。" }
+      ]
+    }
+  ],
+  "edges": [
+    { "from": "n-entry", "to": "n-exec", "tone": "success", "paths": ["fast"] },
+    { "from": "n-entry", "to": "n-proc", "tone": "primary", "paths": ["hydrate"] },
+    { "from": "n-entry", "to": "n-guard", "tone": "warning", "paths": ["hydrate"] },
+    { "from": "n-entry", "to": "n-store", "tone": "muted", "dashed": true, "paths": ["hydrate"] },
+    { "from": "n-store", "to": "n-proc", "tone": "muted", "dashed": true, "paths": ["hydrate"] },
+    { "from": "n-proc", "to": "n-exec", "tone": "primary", "paths": ["hydrate"] },
+    { "from": "n-guard", "to": "n-mid", "tone": "primary", "paths": ["hydrate"] },
+    { "from": "n-mid", "to": "n-sink", "tone": "success", "paths": ["hydrate"] },
+    { "from": "n-exec", "to": "n-sink", "tone": "success", "paths": ["fast", "hydrate"] }
+  ]
+}
+  </script>
 
-    // ============================================================================
-    // OFFLINE RUNTIME LAYOUT, PORT SLOTTING & OBSTACLE-AVOIDING ROUTER
-    // ============================================================================
+  <script id="flow-engine">
     (() => {
       const TONE_VAR = {
         primary: "var(--primary)",
@@ -370,6 +383,22 @@
       const captionEl = document.getElementById("caption-text");
       const tagEl = document.getElementById("tag-text");
       const zoomWrapEl = document.getElementById("zoom-controls");
+      const dataEl = document.getElementById("flow-graph-data");
+
+      let GRAPH;
+      try {
+        GRAPH = JSON.parse(dataEl ? dataEl.textContent : "{}");
+        if (!GRAPH || !Array.isArray(GRAPH.columns) || GRAPH.columns.length === 0) {
+          throw new Error('Missing non-empty "columns" array in #flow-graph-data.');
+        }
+      } catch (err) {
+        const errBox = document.createElement("div");
+        errBox.className = "wf-error-box";
+        errBox.textContent = "Flow Diagram JSON 解析失败：\n" + (err && err.message ? err.message : String(err));
+        gridEl.appendChild(errBox);
+        setTimeout(() => { throw err; }, 0);
+        return;
+      }
 
       const views = Array.isArray(GRAPH.views) && GRAPH.views.length > 0
         ? GRAPH.views
@@ -377,11 +406,21 @@
       let activeView = views[0].id;
       let scale = 1, panX = 0, panY = 0;
 
+      // Adaptive coordination with Better View:
+      // - In Better View inline sidebar (`data-dbv-surface="inline"`), omit outer frame padding & inner zoom buttons
+      //   so Better View's own Fit/100%/Zoom bar controls layout cleanly without duplicate toolbars.
+      // - In Better View fullscreen Zoom modal (`data-dbv-surface="modal"`) or standalone browser open, enable pan/zoom.
+      const dbvSurface = document.documentElement.getAttribute("data-dbv-surface");
+      const isInlineHostPreview = dbvSurface === "inline";
+      const enableInteractiveCanvas = GRAPH.mode === "standalone" && !isInlineHostPreview;
+
       const numCols = GRAPH.columns.length;
       if (GRAPH.mode === "standalone") {
-        bodyEl.classList.add("is-standalone");
+        stageEl.style.minWidth = `${Math.max(680, numCols * 180)}px`;
+      }
+      if (enableInteractiveCanvas) {
+        bodyEl.classList.add("is-framed");
         viewportEl.classList.add("is-draggable");
-        stageEl.style.minWidth = `${Math.max(720, numCols * 185)}px`;
         zoomWrapEl.classList.add("is-visible");
       }
 
@@ -520,11 +559,15 @@
         return d;
       }
 
+      let currentPadRight = 22;
+      let currentPadBottom = 18;
+
       function layoutAndRoute() {
         const stageRect = stageEl.getBoundingClientRect();
         if (stageRect.width < 10) return;
 
-        const invScale = 1 / (scale || 1);
+        const liveScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : (scale || 1);
+        const invScale = liveScale > 0 ? 1 / liveScale : 1;
         const rects = new Map();
         const colMinLeft = Array(numCols).fill(Infinity);
         const colMaxRight = Array(numCols).fill(-Infinity);
@@ -646,8 +689,8 @@
         const railCountByCol = new Map();
         let bottomLaneCount = 0;
         let topLaneCount = 0;
-        let maxX = stageEl.offsetWidth;
-        let maxY = stageEl.offsetHeight;
+        let maxCoordX = Math.max(...colMaxRight.filter(Number.isFinite), 0);
+        let maxCoordY = Number.isFinite(globalMaxBottom) ? globalMaxBottom : 0;
         let pathsHtml = "";
 
         plans.forEach((p) => {
@@ -679,7 +722,7 @@
             const idxInCol = railCountByCol.get(src.col) || 0;
             railCountByCol.set(src.col, idxInCol + 1);
             const xRail = colMaxRight[src.col] + 11 + idxInCol * 6;
-            maxX = Math.max(maxX, Math.ceil(xRail + 8));
+            maxCoordX = Math.max(maxCoordX, xRail + 6);
             d = roundedOrthogonalPath([
               pStart,
               { x: xRail, y: pStart.y },
@@ -689,13 +732,13 @@
           } else if (mode === "corridor-bottom") {
             const yLane = globalMaxBottom + 8 + bottomLaneCount * 6;
             bottomLaneCount++;
-            maxY = Math.max(maxY, Math.ceil(yLane + 8));
+            maxCoordY = Math.max(maxCoordY, yLane + 6);
             const pts = [pStart];
             if (p.srcSide === "right") {
               const xSrcGap = src.col + 1 < numCols
                 ? (colMaxRight[src.col] + colMinLeft[src.col + 1]) / 2
                 : colMaxRight[src.col] + 10;
-              maxX = Math.max(maxX, Math.ceil(xSrcGap + 8));
+              maxCoordX = Math.max(maxCoordX, xSrcGap + 6);
               pts.push({ x: xSrcGap, y: pStart.y }, { x: xSrcGap, y: yLane });
             } else {
               pts.push({ x: pStart.x, y: yLane });
@@ -732,9 +775,22 @@
           pathsHtml += `<path class="wf-edge" data-from="${edge.from}" data-to="${edge.to}" data-mode="${mode}" data-paths="${pathList}" d="${d}" fill="none" stroke="${stroke}" stroke-width="1.65" ${dashAttr} marker-end="url(#arrow-${tone})" />`;
         });
 
-        svgEl.setAttribute("width", maxX);
-        svgEl.setAttribute("height", maxY);
-        svgEl.setAttribute("viewBox", `0 0 ${maxX} ${maxY}`);
+        const contentRight = Math.max(...colMaxRight.filter(Number.isFinite), 0);
+        const contentBottom = Number.isFinite(globalMaxBottom) ? globalMaxBottom : 0;
+        const neededPadRight = Math.min(68, Math.max(22, Math.ceil(maxCoordX - contentRight + 8)));
+        const neededPadBottom = Math.min(68, Math.max(18, Math.ceil(maxCoordY - contentBottom + 8)));
+        if (Math.abs(neededPadRight - currentPadRight) > 1 || Math.abs(neededPadBottom - currentPadBottom) > 1) {
+          currentPadRight = neededPadRight;
+          currentPadBottom = neededPadBottom;
+          stageEl.style.paddingRight = `${currentPadRight}px`;
+          stageEl.style.paddingBottom = `${currentPadBottom}px`;
+        }
+
+        const svgW = Math.max(stageEl.offsetWidth, Math.ceil(maxCoordX + 6));
+        const svgH = Math.max(stageEl.offsetHeight, Math.ceil(maxCoordY + 6));
+        svgEl.setAttribute("width", svgW);
+        svgEl.setAttribute("height", svgH);
+        svgEl.setAttribute("viewBox", `0 0 ${svgW} ${svgH}`);
 
         let defsHtml = "<defs>";
         Object.entries(TONE_VAR).forEach(([tone, cssVar]) => {
@@ -780,7 +836,7 @@
         syncHighlightState();
       }
 
-      if (GRAPH.mode === "standalone") {
+      if (enableInteractiveCanvas) {
         const zoomLabel = document.getElementById("zoom-label");
         const applyTransform = () => {
           stageEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;

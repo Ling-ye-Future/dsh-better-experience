@@ -112,13 +112,42 @@ const THEME_TOKEN_CSS = `
 :where(body) {
   margin: 0;
 }
-`.trim();
+`.replace(/\r?\n\s*/g, ' ').trim();
 
-function buildBridgeScript(channelId, initialDark) {
-  return `(function(){
+function buildBridgeScript(channelId, initialDark, surfaceMode = 'inline') {
+  const raw = `(function(){
   var CHANNEL=${JSON.stringify(channelId)};
+  var SURFACE=${JSON.stringify(surfaceMode)};
   var root=document.documentElement;
+  if(root)root.setAttribute('data-dbv-surface',SURFACE);
+  var errCount=0,seenErr={};
+  function reportErr(msg,line,col){
+    if(!msg||errCount>=3)return;
+    var clean=String(msg).trim().slice(0,320);
+    var key=clean+'@'+(line||0);
+    if(seenErr[key])return;
+    seenErr[key]=1;
+    errCount++;
+    try{window.parent.postMessage({type:'dbv-html-error',channel:CHANNEL,message:clean,line:line>0?line:0,col:col>0?col:0},'*');}catch(_){}
+  }
+  window.addEventListener('error',function(ev){
+    if(!ev)return;
+    var t=ev.target;
+    if(t&&t!==window&&t.tagName){
+      var url=t.src||t.href||'';
+      if(url)reportErr('Failed to load external '+String(t.tagName).toLowerCase()+': '+url,0,0);
+      return;
+    }
+    var msg=ev.message||(ev.error&&ev.error.message)||'Uncaught script error';
+    reportErr(msg,ev.lineno||0,ev.colno||0);
+  },true);
+  window.addEventListener('unhandledrejection',function(ev){
+    var r=ev&&ev.reason;
+    var msg=(r&&r.message)||String(r||'Unhandled promise rejection');
+    reportErr(msg,0,0);
+  });
   function setTheme(dark,emit){
+    if(!root)return;
     root.classList.toggle('dark',!!dark);
     root.classList.toggle('light',!dark);
     if(emit){try{window.dispatchEvent(new Event('themechange'));}catch(_){}}
@@ -194,7 +223,8 @@ function buildBridgeScript(channelId, initialDark) {
     if(document.body)ro.observe(document.body);
     else document.addEventListener('DOMContentLoaded',function(){if(document.body)ro.observe(document.body);});
   }
-})();`.replace(/<\/script/gi, '\\x3C/script');
+})();`;
+  return raw.replace(/\r?\n\s*/g, ' ').replace(/<\/script/gi, '\\x3C/script').trim();
 }
 
 function rewriteLocalHtmlImages(rawHtml, mediaOpts) {
@@ -207,9 +237,17 @@ function rewriteLocalHtmlImages(rawHtml, mediaOpts) {
   });
 }
 
-export function buildAugmentedHtmlDocument(rawHtml, { dark = false, channelId = 'dbv', filePath, scope, betterSidebar } = {}) {
+export function buildAugmentedHtmlDocument(rawHtml, {
+  dark = false,
+  channelId = 'dbv',
+  surfaceMode = 'inline',
+  filePath,
+  scope,
+  betterSidebar,
+} = {}) {
   const source = rewriteLocalHtmlImages(typeof rawHtml === 'string' ? rawHtml : '', { filePath, scope, betterSidebar });
-  const injection = `<style data-dbv-theme>${THEME_TOKEN_CSS}</style><script data-dbv-bridge>${buildBridgeScript(channelId, dark)}</script>`;
+  // Zero-newline single-line injection keeps original HTML source line numbers 1:1 intact for error reporting.
+  const injection = `<style data-dbv-theme>${THEME_TOKEN_CSS}</style><script data-dbv-bridge>${buildBridgeScript(channelId, dark, surfaceMode)}</script>`;
 
   const headMatch = /<head\b[^>]*>/i.exec(source);
   if (headMatch) {
@@ -246,12 +284,25 @@ function trapHtmlModalTabFocus(event, modal) {
   }
 }
 
-function HtmlSandboxedStage({ htmlSource, dark, filePath, scope, betterSidebar, scaleMode, allowUpscale = false, className }) {
+function HtmlSandboxedStage({
+  htmlSource,
+  dark,
+  surfaceMode = 'inline',
+  filePath,
+  scope,
+  betterSidebar,
+  scaleMode,
+  allowUpscale = false,
+  onErrorReport,
+  className,
+}) {
   const channelId = 'dbv-html-' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const stageRef = useRef(null);
   const iframeRef = useRef(null);
   const darkRef = useRef(dark);
   darkRef.current = dark;
+  const onErrorRef = useRef(onErrorReport);
+  onErrorRef.current = onErrorReport;
 
   const [metrics, setMetrics] = useState({ width: 0, height: 0 });
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
@@ -259,10 +310,11 @@ function HtmlSandboxedStage({ htmlSource, dark, filePath, scope, betterSidebar, 
   const augmentedHtml = useMemo(() => buildAugmentedHtmlDocument(htmlSource, {
     dark: darkRef.current,
     channelId,
+    surfaceMode,
     filePath,
     scope,
     betterSidebar,
-  }), [htmlSource, channelId, filePath, scope, betterSidebar]);
+  }), [htmlSource, channelId, surfaceMode, filePath, scope, betterSidebar]);
 
   useEffect(() => {
     setMetrics({ width: 0, height: 0 });
@@ -303,6 +355,12 @@ function HtmlSandboxedStage({ htmlSource, dark, filePath, scope, betterSidebar, 
           const height = nextH > 0 ? nextH : prev.height;
           return prev.width === width && prev.height === height ? prev : { width, height };
         });
+      } else if (data?.type === 'dbv-html-error' && data.channel === channelId && typeof data.message === 'string') {
+        onErrorRef.current?.({
+          message: data.message,
+          line: Number.isInteger(data.line) && data.line > 0 ? data.line : 0,
+          col: Number.isInteger(data.col) && data.col > 0 ? data.col : 0,
+        });
       }
     };
     window.addEventListener('message', onMessage);
@@ -341,28 +399,45 @@ function HtmlSandboxedStage({ htmlSource, dark, filePath, scope, betterSidebar, 
   const isScaled = Math.abs(scale - 1) > 0.01;
   const baseWidth = isScaled ? naturalWidth : (scaleMode === 'actual' && naturalWidth > stageSize.width ? naturalWidth : 0);
 
+  const unscaledTargetH = isScaled
+    ? Math.max(
+      naturalHeight,
+      stageSize.height > 0 ? Math.ceil(stageSize.height / scale) : 0,
+    )
+    : Math.max(naturalHeight, stageSize.height);
+  const scaledWrapH = isScaled
+    ? Math.max(
+      stageSize.height,
+      naturalHeight > 0 ? Math.ceil(naturalHeight * scale) : 0,
+    )
+    : unscaledTargetH;
+
   const frameStyle = isScaled
     ? {
       width: `${naturalWidth}px`,
-      height: stageSize.height > 0 ? `${Math.ceil(stageSize.height / scale)}px` : '100%',
+      height: unscaledTargetH > 0 ? `${unscaledTargetH}px` : '100%',
+      minHeight: '280px',
       transform: `scale(${scale})`,
       transformOrigin: 'top left',
     }
     : {
       width: baseWidth > 0 ? `${baseWidth}px` : '100%',
-      height: '100%',
+      height: unscaledTargetH > 0 ? `${unscaledTargetH}px` : '100%',
+      minHeight: '280px',
     };
 
   const wrapStyle = isScaled
     ? {
       width: `${Math.floor(naturalWidth * scale)}px`,
-      height: stageSize.height > 0 ? `${stageSize.height}px` : '100%',
+      height: scaledWrapH > 0 ? `${scaledWrapH}px` : '100%',
+      minHeight: '280px',
       marginInline: 'auto',
       overflow: 'hidden',
     }
     : {
       width: baseWidth > 0 ? `${baseWidth}px` : '100%',
-      height: '100%',
+      height: scaledWrapH > 0 ? `${scaledWrapH}px` : '100%',
+      minHeight: '280px',
     };
 
   return (
@@ -385,16 +460,68 @@ function HtmlSandboxedStage({ htmlSource, dark, filePath, scope, betterSidebar, 
   );
 }
 
-export function HtmlPreviewSurface({ content, filePath, scope, betterSidebar, hidden, t }) {
+export function formatHtmlFixPrompt(relativePath, errors) {
+  const cleanPath = relativePath || 'document.html';
+  const lines = (errors || []).map((err, idx) => {
+    const loc = err.line > 0
+      ? (err.col > 0 ? `L${err.line}:${err.col}` : `L${err.line}`)
+      : 'runtime';
+    return `${idx + 1}. \`${cleanPath}#${loc}\`: ${err.message}`;
+  });
+  return `Please inspect and fix the HTML preview error(s) in \`${cleanPath}\`:\n\n${lines.join('\n')}`;
+}
+
+export function HtmlPreviewSurface({
+  content,
+  filePath,
+  relativePath,
+  scope,
+  betterSidebar,
+  onRequestFix,
+  hidden,
+  t,
+}) {
   const dark = useHostDarkTheme();
   const [scaleMode, setScaleMode] = useState('fit');
   const [zoomOpen, setZoomOpen] = useState(false);
+  const [errors, setErrors] = useState([]);
+  const [fixFeedback, setFixFeedback] = useState('');
+  const fixTimerRef = useRef(0);
   const modalRef = useRef(null);
   const closeBtnRef = useRef(null);
+
+  useEffect(() => () => {
+    if (fixTimerRef.current) clearTimeout(fixTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    setErrors([]);
+    setFixFeedback('');
+  }, [content, filePath]);
 
   useEffect(() => {
     if (hidden) setZoomOpen(false);
   }, [hidden]);
+
+  const handleErrorReport = useCallback((entry) => {
+    setErrors((prev) => {
+      if (prev.length >= 3) return prev;
+      if (prev.some(e => e.message === entry.message && e.line === entry.line)) return prev;
+      return [...prev, entry];
+    });
+  }, []);
+
+  const handleSendFixToComposer = useCallback(async () => {
+    if (!onRequestFix || errors.length === 0) return;
+    const prompt = formatHtmlFixPrompt(relativePath || filePath?.split(/[\\/]/).pop() || 'preview.html', errors);
+    const status = await onRequestFix(prompt);
+    const msg = status === 'inserted'
+      ? t('insertedFeedback')
+      : (status === 'copied' ? t('copied') : t('composerUnavailable'));
+    setFixFeedback(msg);
+    if (fixTimerRef.current) clearTimeout(fixTimerRef.current);
+    fixTimerRef.current = window.setTimeout(() => setFixFeedback(''), 1600);
+  }, [onRequestFix, relativePath, filePath, errors, t]);
 
   const closeZoom = useCallback(() => setZoomOpen(false), []);
 
@@ -419,6 +546,9 @@ export function HtmlPreviewSurface({ content, filePath, scope, betterSidebar, hi
       prevFocused?.focus?.({ preventScroll: true });
     };
   }, [zoomOpen, closeZoom]);
+
+  const primaryError = errors[0];
+  const primaryLoc = primaryError?.line > 0 ? `L${primaryError.line}: ` : '';
 
   return (
     <section className="dbv-preview dbv-html-preview" aria-label={filePath || 'HTML Preview'} hidden={hidden}>
@@ -453,14 +583,30 @@ export function HtmlPreviewSurface({ content, filePath, scope, betterSidebar, hi
         </div>
       </div>
 
+      {primaryError && (
+        <div className="dbv-html-error-banner" role="alert">
+          <div className="dbv-html-error-text">
+            <strong>{t('htmlScriptError')}</strong>
+            <span>{`${primaryLoc}${primaryError.message}${errors.length > 1 ? ` (+${errors.length - 1})` : ''}`}</span>
+          </div>
+          {onRequestFix && (
+            <button type="button" className="dbp-code-btn dbv-html-fix-btn" onClick={handleSendFixToComposer}>
+              {fixFeedback || t('htmlFixInComposer')}
+            </button>
+          )}
+        </div>
+      )}
+
       {!hidden && (
         <HtmlSandboxedStage
           htmlSource={content}
           dark={dark}
+          surfaceMode="inline"
           filePath={filePath}
           scope={scope}
           betterSidebar={betterSidebar}
           scaleMode={scaleMode}
+          onErrorReport={handleErrorReport}
           className="dbv-html-stage"
         />
       )}
@@ -483,14 +629,29 @@ export function HtmlPreviewSurface({ content, filePath, scope, betterSidebar, hi
                 </button>
               </div>
             </div>
+            {primaryError && (
+              <div className="dbv-html-error-banner" role="alert">
+                <div className="dbv-html-error-text">
+                  <strong>{t('htmlScriptError')}</strong>
+                  <span>{`${primaryLoc}${primaryError.message}`}</span>
+                </div>
+                {onRequestFix && (
+                  <button type="button" className="dbp-code-btn dbv-html-fix-btn" onClick={handleSendFixToComposer}>
+                    {fixFeedback || t('htmlFixInComposer')}
+                  </button>
+                )}
+              </div>
+            )}
             <HtmlSandboxedStage
               htmlSource={content}
               dark={dark}
+              surfaceMode="modal"
               filePath={filePath}
               scope={scope}
               betterSidebar={betterSidebar}
               scaleMode="fit"
               allowUpscale={true}
+              onErrorReport={handleErrorReport}
               className="dbv-html-stage dbv-html-modal-stage"
             />
           </div>

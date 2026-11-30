@@ -5,6 +5,8 @@
     "htmlViewerBadge": "Interactive Preview",
     "htmlFitWidth": "Fit width",
     "htmlActualSize": "100%",
+    "htmlScriptError": "HTML script error",
+    "htmlFixInComposer": "Send to composer to fix",
     "modePreview": "Preview",
     "modeEdit": "Edit",
     "tocTitle": "Outline",

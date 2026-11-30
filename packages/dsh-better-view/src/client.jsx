@@ -35,9 +35,9 @@ import {
   computeWholeBlockHoverPosition,
   resolveHoverAnnotationBlock,
 } from './doc-annotations.jsx';
-import { HtmlPreviewSurface, buildAugmentedHtmlDocument } from './html-viewer.jsx';
+import { HtmlPreviewSurface, buildAugmentedHtmlDocument, formatHtmlFixPrompt } from './html-viewer.jsx';
 
-export { HOVERABLE_KINDS, buildAugmentedHtmlDocument, computeWholeBlockHoverPosition, resolveHoverAnnotationBlock };
+export { HOVERABLE_KINDS, buildAugmentedHtmlDocument, computeWholeBlockHoverPosition, formatHtmlFixPrompt, resolveHoverAnnotationBlock };
 
 export const VIEWER_ID = 'better-view:markdown';
 export const VIEWER_HTML_ID = 'better-view:html';
@@ -851,11 +851,42 @@ function useViewerEditBridge(props, betterSidebar, selfViewerId) {
   return { CodeViewer, isEdit, switchMode, onEditToolbarState, onEditToolbarControls };
 }
 
+function useWorkspaceComposerDelivery({ ctx, pluginCtx, rootCtx, scope, filePath, fallbackName = 'document.md' }) {
+  const composerContexts = useMemo(
+    () => [ctx, pluginCtx, rootCtx].filter(Boolean),
+    [ctx, pluginCtx, rootCtx],
+  );
+  const relativePath = useMemo(
+    () => computeRelativeWorkspacePath(filePath || fallbackName, scope?.cwd),
+    [filePath, fallbackName, scope?.cwd],
+  );
+  const deliverTextOrCopy = useCallback(async (text) => {
+    if (insertTextIntoComposer(composerContexts, scope?.sessionId, text)) return 'inserted';
+    if (await copyTextFallback(text.trim())) return 'copied';
+    return 'failed';
+  }, [composerContexts, scope?.sessionId]);
+  const deliverRefOrCopy = useCallback(async (refSpec) => {
+    if (insertQuoteReferenceIntoComposer(composerContexts, scope?.sessionId, refSpec)) return 'inserted';
+    const { payload } = formatQuoteReferencePayload(refSpec ?? {});
+    if (payload && await copyTextFallback(payload)) return 'copied';
+    return 'failed';
+  }, [composerContexts, scope?.sessionId]);
+  return { relativePath, deliverTextOrCopy, deliverRefOrCopy };
+}
+
 export function BetterHtmlViewer(props) {
   const { ctx, pluginCtx, rootCtx, scope, path: filePath, content = '', toolbar, t: rawT } = props;
   const betterSidebar = props.betterSidebar ?? readClientService(ctx, 'betterSidebar') ?? readClientService(pluginCtx, 'betterSidebar') ?? readClientService(rootCtx, 'betterSidebar');
   const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
   const { CodeViewer, isEdit, switchMode, onEditToolbarState, onEditToolbarControls } = useViewerEditBridge(props, betterSidebar, VIEWER_HTML_ID);
+  const { relativePath, deliverTextOrCopy } = useWorkspaceComposerDelivery({
+    ctx,
+    pluginCtx,
+    rootCtx,
+    scope,
+    filePath,
+    fallbackName: 'preview.html',
+  });
   const title = filePath?.split(/[\\/]/).pop() || 'HTML';
 
   return (
@@ -881,8 +912,10 @@ export function BetterHtmlViewer(props) {
         <HtmlPreviewSurface
           content={content}
           filePath={filePath}
+          relativePath={relativePath}
           scope={scope}
           betterSidebar={betterSidebar}
+          onRequestFix={deliverTextOrCopy}
           hidden={false}
           t={t}
         />
@@ -970,10 +1003,14 @@ export function BetterDocViewer(props) {
   const enableCarousel = resolveEffectiveSetting(sidebarToggles, hostConfig, 'enableCarousel', true);
   const showAnnotations = resolveEffectiveSetting(sidebarToggles, hostConfig, 'enableAnnotations', true);
 
-  const composerContexts = useMemo(
-    () => [ctx, pluginCtx, rootCtx].filter(Boolean),
-    [ctx, pluginCtx, rootCtx],
-  );
+  const { relativePath, deliverTextOrCopy, deliverRefOrCopy } = useWorkspaceComposerDelivery({
+    ctx,
+    pluginCtx,
+    rootCtx,
+    scope,
+    filePath,
+    fallbackName: 'document.md',
+  });
 
   const openFile = useMemo(() => {
     if (!betterSidebar?.openFile || !scope?.sessionId) return undefined;
@@ -998,21 +1035,6 @@ export function BetterDocViewer(props) {
     focusScrolledTarget(targetEl);
     return true;
   }, []);
-
-  const relativePath = useMemo(() => computeRelativeWorkspacePath(filePath, scope?.cwd), [filePath, scope?.cwd]);
-
-  const deliverTextOrCopy = useCallback(async (text) => {
-    if (insertTextIntoComposer(composerContexts, scope?.sessionId, text)) return 'inserted';
-    if (await copyTextFallback(text.trim())) return 'copied';
-    return 'failed';
-  }, [composerContexts, scope?.sessionId]);
-
-  const deliverRefOrCopy = useCallback(async (refSpec) => {
-    if (insertQuoteReferenceIntoComposer(composerContexts, scope?.sessionId, refSpec)) return 'inserted';
-    const { payload } = formatQuoteReferencePayload(refSpec ?? {});
-    if (payload && await copyTextFallback(payload)) return 'copied';
-    return 'failed';
-  }, [composerContexts, scope?.sessionId]);
 
   const prefix = 'dbv-' + useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-';
   const tocItems = useMemo(() => extractTocItems(docInfo.body, prefix), [docInfo.body, prefix]);

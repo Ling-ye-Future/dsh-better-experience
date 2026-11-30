@@ -19,7 +19,7 @@ Use this skill to render connected node-and-edge diagrams in DeepSeek Harness wi
 | Scenario | Delivery Track | How to Emit |
 | :--- | :--- | :--- |
 | **Chat replies, Markdown docs (`.md`), and `/plan` reviews** *(default)* | **Track 1: Declarative `flow-diagram` JSON block** | Emit a fenced ```` ```flow-diagram ```` JSON block directly in Markdown. Zero HTML/JS boilerplate, works inside read-only `/plan` mode, supports full-screen zoom, review annotations, and clickable source-file jump badges. |
-| **Dedicated interactive `.html` artifact file or wide free-panning canvas (`>= 5` cols)** | **Track 2: Standalone offline HTML** | Read `./resources/workflow_template.html` relative to this skill directory, replace **only** `const GRAPH = { ... }`, and save as a `.html` file inside the workspace for preview in Better View. |
+| **Dedicated interactive `.html` artifact file or wide free-panning canvas (`>= 5` cols)** | **Track 2: Standalone offline HTML** | Read `./resources/workflow_template.html` relative to this skill directory, replace **only** the pure JSON content inside `<script id="flow-graph-data" type="application/json">...</script>` (using `JSON.stringify(graph, null, 2)` and an exact tag regex—never slice `#flow-engine` by hardcoded byte or character offsets!), and save as a `.html` file inside the workspace for preview in Better View. |
 
 Use standard ```` ```mermaid ```` (`sequenceDiagram`, `classDiagram`, `erDiagram`) when representing chronological message sequences, UML classes, or entity schemas rather than stage-based node topologies.
 

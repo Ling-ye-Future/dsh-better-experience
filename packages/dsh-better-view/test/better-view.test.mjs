@@ -1274,9 +1274,12 @@ test('Better View lazily loads client.flow.js, renders flow-diagram blocks, and 
     '```',
   ].join('\n');
 
+  const fixtureCwd = path.join(os.tmpdir(), 'dsh-flow-fixture-repo').replace(/\\/g, '/');
+  const fixtureDoc = `${fixtureCwd}/docs/arch.md`;
+
   const html = renderToStaticMarkup(React.createElement(markdownViewer.component, {
-    scope: { sessionId: 's1', cwd: 'D:/repo' },
-    path: 'D:/repo/docs/arch.md',
+    scope: { sessionId: 's1', cwd: fixtureCwd },
+    path: fixtureDoc,
     content: mdWithFlow,
     toolbar: 'host',
   }));
@@ -1297,11 +1300,74 @@ test('Better View lazily loads client.flow.js, renders flow-diagram blocks, and 
       }],
       edges: [],
     }),
-    workspaceCwd: 'D:/repo',
-    filePath: 'D:/repo/docs/arch.md',
+    workspaceCwd: fixtureCwd,
+    filePath: fixtureDoc,
     openFile: link => opened.push(link),
   }));
   assert.match(blockHtml, /safe\.js#L8-L16/);
   assert.doesNotMatch(blockHtml, /passwd/);
   assert.equal(requestedChunks.length, 0); // Static render doesn't run effects; chunk verified directly above
+});
+
+test('HTML sandbox preserves 1:1 line numbers, formats composer fix prompts, and validates isolated JSON template structure', async () => {
+  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  let entry;
+  const win = { __ModuleLoader__: { load(e) { entry = e; } } };
+  const req = (id) => {
+    if (id === 'react') return React;
+    if (id === 'react/jsx-runtime') return JsxRuntime;
+    if (id === 'react-dom') return ReactDOM;
+    throw new Error('Unexpected import: ' + id);
+  };
+  vm.runInNewContext(clientCode, { window: win, globalThis, URL, setTimeout, clearTimeout, console });
+  const mod = entry.factory(req);
+
+  const sampleHtml = [
+    '<!DOCTYPE html>',
+    '<html>',
+    '<head>',
+    '  <meta charset="utf-8">',
+    '</head>',
+    '<body>',
+    '  <script>',
+    '    const broken = {',
+    '  </script>',
+    '</body>',
+    '</html>',
+  ].join('\n');
+
+  const augmentedInline = mod.buildAugmentedHtmlDocument(sampleHtml, {
+    dark: true,
+    channelId: 'ch-1',
+    surfaceMode: 'inline',
+  });
+  const augmentedModal = mod.buildAugmentedHtmlDocument(sampleHtml, {
+    dark: false,
+    channelId: 'ch-2',
+    surfaceMode: 'modal',
+  });
+
+  // Zero-newline injection ensures line 8 in source remains exact line 8 in augmented document!
+  assert.equal(augmentedInline.split('\n').length, sampleHtml.split('\n').length);
+  assert.equal(augmentedInline.split('\n')[7], '    const broken = {');
+  assert.match(augmentedInline, /"inline"/);
+  assert.match(augmentedModal, /"modal"/);
+  assert.match(augmentedInline, /dbv-html-error/);
+
+  const fixPrompt = mod.formatHtmlFixPrompt('agy-workflow-preview.html', [
+    { message: "Uncaught SyntaxError: Unexpected token ':'", line: 71, col: 12 },
+  ]);
+  assert.match(fixPrompt, /`agy-workflow-preview\.html#L71:12`/);
+  assert.match(fixPrompt, /Unexpected token ':'/);
+
+  // Validate upgraded workflow_template.html has isolated #flow-graph-data JSON and valid #flow-engine JS
+  const tplRaw = await readFile(path.join(pkgRoot, 'skills', 'flow-diagram', 'resources', 'workflow_template.html'), 'utf8');
+  const jsonMatch = /<script id="flow-graph-data" type="application\/json">\s*([\s\S]*?)\s*<\/script>/.exec(tplRaw);
+  assert.ok(jsonMatch, 'Expected isolated #flow-graph-data JSON script tag');
+  const parsedTplGraph = JSON.parse(jsonMatch[1]);
+  assert.equal(parsedTplGraph.columns.length, 3);
+
+  const engineMatch = /<script id="flow-engine">([\s\S]*?)<\/script>/.exec(tplRaw);
+  assert.ok(engineMatch, 'Expected isolated #flow-engine script tag');
+  assert.doesNotThrow(() => new vm.Script(engineMatch[1]));
 });

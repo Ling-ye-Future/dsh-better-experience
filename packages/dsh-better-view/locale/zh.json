@@ -5,6 +5,8 @@
     "htmlViewerBadge": "交互式视图预览",
     "htmlFitWidth": "适应宽度",
     "htmlActualSize": "100%",
+    "htmlScriptError": "HTML 脚本异常",
+    "htmlFixInComposer": "填入输入框请 Agent 修复",
     "modePreview": "预览",
     "modeEdit": "编辑",
     "tocTitle": "目录大纲",

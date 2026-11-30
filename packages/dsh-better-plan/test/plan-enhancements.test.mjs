@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
@@ -1815,11 +1817,13 @@ test('Better Plan supports flow-diagram guidance, lazy client.flow.js rendering,
     },
   });
 
+  const fixtureRepoDir = path.join(os.tmpdir(), 'dsh-plan-flow-repo').replace(/\\/g, '/');
+  const outsideSecretFile = path.join(os.tmpdir(), 'dsh-plan-outside-secret.ts').replace(/\\/g, '/');
   const mounted = createMockMount({
     lang: 'zh',
     sessions: {
       list: {
-        getSnapshot: () => ({ byId: { 'session-1': { cwd: 'D:/work/repo' } } }),
+        getSnapshot: () => ({ byId: { 'session-1': { cwd: fixtureRepoDir } } }),
         subscribe: () => () => {},
       },
     },
@@ -1846,7 +1850,7 @@ test('Better Plan supports flow-diagram guidance, lazy client.flow.js rendering,
           title: '入口',
           nodes: [
             { id: 'gate', title: '网关路由', file: 'src/router.ts#L10-L22', paths: ['hot'] },
-            { id: 'bad', title: '越界路径', file: 'D:/other/secret.ts' },
+            { id: 'bad', title: '越界路径', file: outsideSecretFile },
           ],
         },
         {
