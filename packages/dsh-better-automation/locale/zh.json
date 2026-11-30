@@ -149,6 +149,7 @@
     "defaultRuleSummary": "默认规则：锁死测试与评测文件不让改，防止乱改其他目录或报错反复盲试",
     "supSectionContract": "监督规则",
     "supSectionPolicy": "违规处理方式",
+    "supervisorModelLabel": "督导模型",
     "auditTabCount": "巡检记录 ({count})",
     "ledgerTabCount": "测试记录 ({count})",
     "ledgerCountBtn": "测试记录 ({count})",

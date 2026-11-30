@@ -149,6 +149,7 @@
     "defaultRuleSummary": "Default rules: lock test/eval files against edits and catch out-of-scope changes or retry loops",
     "supSectionContract": "Supervision Rules",
     "supSectionPolicy": "Violation Handling",
+    "supervisorModelLabel": "Supervisor Model",
     "auditTabCount": "Audits ({count})",
     "ledgerTabCount": "Test Log ({count})",
     "ledgerCountBtn": "Test Log ({count})",

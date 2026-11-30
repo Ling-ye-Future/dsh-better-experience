@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   GUARDRAIL_LABEL_KEYS,
   GUARDRAIL_ORDER,
+  ModelRouteSelect,
   formatAuditTrigger,
   formatShortTime,
 } from './shared.jsx';
@@ -22,6 +23,10 @@ export function SupervisorView({
   busy,
   superviseState,
   activeVerdict,
+  allModelOptions = [],
+  mainRoute = null,
+  supervisorRoute = '',
+  onChangeSupervisorModel,
   contractDraft,
   setContractDraft,
   draftSupDefaults,
@@ -159,6 +164,24 @@ export function SupervisorView({
       <div className="dad-sup-main">
         {rulesOpen && (
           <div className="dad-sup-form">
+            <div className="dad-space-between">
+              <span className="dad-subtle" style={{ flex: 'none' }}>{t('supervisorModelLabel')}</span>
+              <div className="dad-sup-model-select">
+                <ModelRouteSelect
+                  value={supervisorRoute}
+                  ariaLabel={t('supervisorModelLabel')}
+                  allModelOptions={allModelOptions}
+                  followLabel={
+                    mainRoute?.provider && mainRoute?.model
+                      ? `${t('followMainModel')} (${mainRoute.provider}/${mainRoute.model})`
+                      : t('followMainModel')
+                  }
+                  disabled={busy}
+                  onChange={val => void onChangeSupervisorModel?.(val)}
+                />
+              </div>
+            </div>
+
             <div className="dad-section-head">
               <span>{t('supSectionContract')}</span>
             </div>

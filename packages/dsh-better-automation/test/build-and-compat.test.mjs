@@ -356,6 +356,9 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(supHtml, /改动范围/);
     assert.match(supHtml, /按要求实现/);
     assert.match(supHtml, /防反复试错/);
+    assert.match(supHtml, /督导模型/);
+    assert.match(supHtml, /aria-label="督导模型"/);
+    assert.match(supHtml, /跟随主模型/);
     assert.match(supHtml, /本轮目标/);
     assert.match(supHtml, /保护文件（禁止修改，逗号分隔）/);
     assert.match(supHtml, /改动范围（可选，逗号分隔）/);

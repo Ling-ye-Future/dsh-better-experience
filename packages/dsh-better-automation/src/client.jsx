@@ -994,6 +994,9 @@ export function DebateWorkbenchPanel({
         callDebateRpc({
           action: 'bindings-save',
           sessionId,
+          roleBindings: {
+            supervisor: draftBindings.supervisor ?? null,
+          },
           supervisorDefaults: {
             autoSteerOnCritical: draftSupDefaults.autoSteerOnCritical,
             autoInterruptOnCritical: draftSupDefaults.autoInterruptOnCritical,
@@ -1012,6 +1015,33 @@ export function DebateWorkbenchPanel({
       return false;
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleChangeSupervisorModel = async (encodedVal) => {
+    const prevSupervisor = draftBindings.supervisor ?? null;
+    const decoded = decodeRouteValue(encodedVal);
+    setDraftBindings(prev => ({ ...prev, supervisor: decoded }));
+    if (!sessionId) return;
+    setBanner(null);
+    try {
+      const data = await callDebateRpc({
+        action: 'bindings-save',
+        sessionId,
+        roleBindings: { supervisor: decoded },
+      }, betterSidebar);
+      if (data.settings) {
+        setSettings(data.settings);
+        setDraftBindings(prev => ({
+          ...prev,
+          supervisor: data.settings.roleBindings?.supervisor ?? null,
+        }));
+      }
+      if (data.roles) setRoles(data.roles);
+      setBanner({ error: false, text: t('presetsSavedBanner') });
+    } catch (err) {
+      setDraftBindings(prev => ({ ...prev, supervisor: prevSupervisor }));
+      setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     }
   };
 
@@ -1434,6 +1464,10 @@ export function DebateWorkbenchPanel({
           busy={busy}
           superviseState={superviseState}
           activeVerdict={activeVerdict}
+          allModelOptions={allModelOptions}
+          mainRoute={catalog.mainRoute}
+          supervisorRoute={encodeRouteValue(draftBindings.supervisor)}
+          onChangeSupervisorModel={handleChangeSupervisorModel}
           contractDraft={contractDraft}
           setContractDraft={setContractDraft}
           draftSupDefaults={draftSupDefaults}
