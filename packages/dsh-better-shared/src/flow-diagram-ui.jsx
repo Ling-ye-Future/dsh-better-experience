@@ -86,13 +86,12 @@ function FlowDiagramSurface({
   const stageRef = useRef(null);
   const nodeRefs = useRef(new Map());
   const isSpacious = density === 'spacious';
-  const basePadRight = isSpacious ? 30 : 26;
+  const basePadRight = isSpacious ? 34 : 30;
   const basePadBottom = isSpacious ? 26 : 22;
   const [routeState, setRouteState] = useState({
     paths: [],
     stageW: 0,
     stageH: 0,
-    padRight: basePadRight,
     padBottom: basePadBottom,
   });
   const [hoverTip, setHoverTip] = useState('');
@@ -122,6 +121,7 @@ function FlowDiagramSurface({
     const liveScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : (scale || 1);
     const invScale = liveScale > 0 ? 1 / liveScale : 1;
     const rects = new Map();
+    let maxNodeBottom = 0;
     for (const [nodeId, el] of nodeRefs.current.entries()) {
       const col = nodeColLookup.get(nodeId);
       if (!el || col === undefined) continue;
@@ -133,6 +133,7 @@ function FlowDiagramSurface({
       const w = right - left;
       const h = bottom - top;
       if (w <= 0 || h <= 0) continue;
+      maxNodeBottom = Math.max(maxNodeBottom, bottom);
       rects.set(nodeId, {
         left,
         right,
@@ -148,10 +149,12 @@ function FlowDiagramSurface({
 
     if (rects.size === 0) return;
     const computed = computeFlowLayoutRoutes({ rects, numCols, edges: graph.edges, density });
+    const nextPadBottom = Math.min(
+      84,
+      Math.max(basePadBottom, Math.ceil(computed.requiredHeight - maxNodeBottom)),
+    );
     const rawW = Math.max(stageEl.offsetWidth, computed.requiredWidth);
-    const rawH = Math.max(stageEl.offsetHeight, computed.requiredHeight);
-    const nextPadRight = Math.max(basePadRight, Math.ceil(computed.requiredWidth - (stageEl.offsetWidth - basePadRight)));
-    const nextPadBottom = Math.max(basePadBottom, Math.ceil(computed.requiredHeight - (stageEl.offsetHeight - basePadBottom)));
+    const rawH = Math.max(Math.ceil(maxNodeBottom + nextPadBottom), computed.requiredHeight);
 
     setRouteState((prev) => {
       const samePaths = prev.paths.length === computed.paths.length
@@ -160,6 +163,7 @@ function FlowDiagramSurface({
         samePaths
         && Math.abs(prev.stageW - rawW) <= 1
         && Math.abs(prev.stageH - rawH) <= 1
+        && Math.abs(prev.padBottom - nextPadBottom) <= 1
       ) {
         return prev;
       }
@@ -167,11 +171,10 @@ function FlowDiagramSurface({
         paths: computed.paths,
         stageW: rawW,
         stageH: rawH,
-        padRight: Math.min(84, nextPadRight),
-        padBottom: Math.min(84, nextPadBottom),
+        padBottom: nextPadBottom,
       };
     });
-  }, [basePadBottom, basePadRight, density, graph.edges, nodeColLookup, numCols, scale]);
+  }, [basePadBottom, density, graph.edges, nodeColLookup, numCols, scale]);
 
   useEffect(() => {
     setHoverTip('');
@@ -268,7 +271,7 @@ function FlowDiagramSurface({
           data-density={density}
           style={{
             minInlineSize: minStageWidth,
-            paddingInlineEnd: `${routeState.padRight}px`,
+            paddingInlineEnd: `${basePadRight}px`,
             paddingBlockEnd: `${routeState.padBottom}px`,
           }}
         >

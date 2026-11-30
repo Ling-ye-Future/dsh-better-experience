@@ -10,7 +10,7 @@ const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 test('dsh-better-presets cordis.patch.yml parses cleanly and defines collaboration-prompt preset', async () => {
   const pkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@local/dsh-better-presets');
-  assert.equal(pkg.version, '1.0.2');
+  assert.equal(pkg.version, '1.0.3');
 
   const raw = await readFile(path.join(pkgRoot, 'cordis.patch.yml'), 'utf8');
   const doc = YAML.parseDocument(raw);
@@ -28,8 +28,16 @@ test('dsh-better-presets cordis.patch.yml parses cleanly and defines collaborati
   assert.match(personaPrefix, /不得因未挂载账本工具而拒绝委派/);
 
   const skillPlugin = plugins.find(p => p?.get?.('id') === 'skill-filesystem');
-  assert.ok(skillPlugin, 'Expected skill-filesystem plugin entry');
-  const skillDirsNode = skillPlugin.getIn(['config', 'customSkillDirs'], true);
+  assert.ok(skillPlugin, 'Expected skill-filesystem plugin entry for dynamic user/project skills');
+  assert.equal(skillPlugin.getIn(['config', 'customSkillDirs']), undefined);
+  assert.notEqual(skillPlugin.getIn(['config', 'watch']), false);
+
+  const staticSkillPlugin = plugins.find(p => p?.get?.('id') === 'skill-bundled-static');
+  assert.ok(staticSkillPlugin, 'Expected skill-bundled-static plugin entry for packaged skills');
+  assert.equal(staticSkillPlugin.getIn(['config', 'providerName']), 'preset-bundled');
+  assert.equal(staticSkillPlugin.getIn(['config', 'includeDefaultRoots']), false);
+  assert.equal(staticSkillPlugin.getIn(['config', 'watch']), false);
+  const skillDirsNode = staticSkillPlugin.getIn(['config', 'customSkillDirs'], true);
   assert.equal(
     skillDirsNode?.tag === '!!js' || skillDirsNode?.tag === 'tag:yaml.org,2002:js',
     true,

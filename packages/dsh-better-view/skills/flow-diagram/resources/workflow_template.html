@@ -160,6 +160,9 @@
       overflow-x: auto;
       overflow-y: visible;
     }
+    html[data-dbv-surface="inline"] #viewport {
+      overflow-x: visible;
+    }
     #viewport.is-draggable {
       overflow: hidden;
       cursor: grab;
@@ -172,7 +175,7 @@
       --wf-node-pad-x: 11px;
       position: relative;
       width: 100%;
-      padding-right: 26px;
+      padding-right: 30px;
       padding-bottom: 22px;
       transform-origin: top left;
     }
@@ -181,7 +184,7 @@
       --wf-row-gap: 24px;
       --wf-node-pad-y: 10px;
       --wf-node-pad-x: 13px;
-      padding-right: 30px;
+      padding-right: 34px;
       padding-bottom: 26px;
     }
     #col-headers {
@@ -359,7 +362,7 @@
       <div id="stage">
         <div id="col-headers"></div>
         <div id="nodes-grid"></div>
-        <svg id="edges-svg"></svg>
+        <svg id="edges-svg" data-dbv-fluid-svg=""></svg>
       </div>
     </div>
 
@@ -481,22 +484,40 @@
         railPitch: isSpacious ? 9 : 8,
         gutterPad: isSpacious ? 10 : 8,
         gutterPitch: isSpacious ? 9 : 7.5,
-        basePadRight: isSpacious ? 30 : 26,
+        basePadRight: isSpacious ? 34 : 30,
         basePadBottom: isSpacious ? 26 : 22
       };
 
       const numCols = GRAPH.columns.length;
       stageEl.dataset.density = isSpacious ? "spacious" : "balanced";
+      let minStageW = 0;
       if (isSpacious) {
-        stageEl.style.minWidth = `${Math.max(760, numCols * 192 + (numCols - 1) * 52 + metrics.basePadRight)}px`;
+        minStageW = Math.max(760, numCols * 192 + (numCols - 1) * 52 + metrics.basePadRight);
       } else if (numCols >= 3) {
-        stageEl.style.minWidth = `${numCols * 168 + (numCols - 1) * 36 + metrics.basePadRight}px`;
+        minStageW = numCols * 168 + (numCols - 1) * 36 + metrics.basePadRight;
+      }
+      if (minStageW > 0) {
+        stageEl.style.minWidth = `${minStageW}px`;
       }
 
       if (enableInteractiveCanvas) {
         bodyEl.classList.add("is-framed");
         viewportEl.classList.add("is-draggable");
         zoomWrapEl.classList.add("is-visible");
+      }
+
+      if (minStageW > 0 && document.documentElement) {
+        const rootWrapEl = document.getElementById("root-wrap");
+        const sumHorizBox = (el) => {
+          if (!el || typeof window.getComputedStyle !== "function") return 0;
+          const cs = window.getComputedStyle(el);
+          return (parseFloat(cs.paddingLeft) || 0)
+            + (parseFloat(cs.paddingRight) || 0)
+            + (parseFloat(cs.borderLeftWidth) || 0)
+            + (parseFloat(cs.borderRightWidth) || 0);
+        };
+        const outerPadX = Math.ceil(sumHorizBox(bodyEl) + sumHorizBox(rootWrapEl));
+        document.documentElement.setAttribute("data-dbv-min-width", String(minStageW + (outerPadX || 24)));
       }
 
       headersEl.style.gridTemplateColumns = `repeat(${numCols}, minmax(0, 1fr))`;
@@ -696,7 +717,6 @@
         return xBySegId;
       }
 
-      let currentPadRight = metrics.basePadRight;
       let currentPadBottom = metrics.basePadBottom;
       let cachedEdges = [];
 
@@ -1025,19 +1045,15 @@
 
         cachedEdges = builtEdges;
 
-        const contentRight = Math.max(...colMaxRight.filter(Number.isFinite), 0);
         const contentBottom = Number.isFinite(globalMaxBottom) ? globalMaxBottom : 0;
-        const neededPadRight = Math.min(84, Math.max(metrics.basePadRight, Math.ceil(maxCoordX - contentRight + 10)));
         const neededPadBottom = Math.min(84, Math.max(metrics.basePadBottom, Math.ceil(maxCoordY - contentBottom + 10)));
-        if (Math.abs(neededPadRight - currentPadRight) > 1 || Math.abs(neededPadBottom - currentPadBottom) > 1) {
-          currentPadRight = neededPadRight;
+        if (Math.abs(neededPadBottom - currentPadBottom) > 1) {
           currentPadBottom = neededPadBottom;
-          stageEl.style.paddingRight = `${currentPadRight}px`;
           stageEl.style.paddingBottom = `${currentPadBottom}px`;
         }
 
         const svgW = Math.max(stageEl.offsetWidth, Math.ceil(maxCoordX + 8));
-        const svgH = Math.max(stageEl.offsetHeight, Math.ceil(maxCoordY + 8));
+        const svgH = Math.max(Math.ceil(contentBottom + currentPadBottom), Math.ceil(maxCoordY + 8));
         svgEl.setAttribute("width", svgW);
         svgEl.setAttribute("height", svgH);
         svgEl.setAttribute("viewBox", `0 0 ${svgW} ${svgH}`);
@@ -1104,15 +1120,24 @@
         });
       }
 
+      let layoutRaf = 0;
+      const scheduleLayout = () => {
+        if (layoutRaf) cancelAnimationFrame(layoutRaf);
+        layoutRaf = requestAnimationFrame(() => {
+          layoutRaf = 0;
+          layoutAndRoute();
+        });
+      };
+
       applyView(activeView);
-      requestAnimationFrame(layoutAndRoute);
+      scheduleLayout();
       if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(() => requestAnimationFrame(layoutAndRoute)).catch(() => {});
+        document.fonts.ready.then(scheduleLayout).catch(() => {});
       }
       if (typeof ResizeObserver === "function") {
-        new ResizeObserver(() => requestAnimationFrame(layoutAndRoute)).observe(stageEl);
+        new ResizeObserver(scheduleLayout).observe(stageEl);
       }
-      window.addEventListener("themechange", () => requestAnimationFrame(layoutAndRoute));
+      window.addEventListener("themechange", scheduleLayout);
     })();
   </script>
 </body>

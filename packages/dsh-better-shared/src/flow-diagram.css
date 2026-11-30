@@ -136,7 +136,7 @@
   position: relative;
   box-sizing: border-box;
   inline-size: 100%;
-  padding-inline-end: 28px;
+  padding-inline-end: 30px;
   padding-block-end: 24px;
   transform-origin: top left;
   user-select: none;
@@ -147,6 +147,7 @@
   --dbf-row-gap: 24px;
   --dbf-node-pad-y: 10px;
   --dbf-node-pad-x: 13px;
+  padding-inline-end: 34px;
 }
 
 .dbf-col-headers {

@@ -164,16 +164,25 @@ function buildBridgeScript(channelId, initialDark, surfaceMode = 'inline') {
     var docEl=document.documentElement,body=document.body;
     if(!docEl)return;
     var winW=window.innerWidth||docEl.clientWidth||0;
-    var detected=0;
+    var winH=window.innerHeight||docEl.clientHeight||0;
+    var explicitMinW=parseFloat(docEl.getAttribute('data-dbv-min-width')||'0');
+    var detected=explicitMinW>0?Math.ceil(explicitMinW):0;
+    var maxSvgBottom=0;
     var svgs=document.querySelectorAll('svg');
     for(var i=0;i<svgs.length;i++){
       var svg=svgs[i];
+      var sr=svg.getBoundingClientRect();
+      if(sr.height>0){
+        var sb=sr.bottom+(window.scrollY||window.pageYOffset||0);
+        if(sb>maxSvgBottom)maxSvgBottom=sb;
+      }
       var vb=(svg.getAttribute('viewBox')||'').trim().split(/[\\s,]+/);
       var rawAttrW=svg.getAttribute('width')||'';
       var attrW=rawAttrW.indexOf('%')===-1?parseFloat(rawAttrW):0;
       var vw=Math.max(vb.length===4?parseFloat(vb[2]):0,attrW||0);
       if(vw>=420&&vw<=2400){
         var par=svg.parentElement;
+        var skipFluidOverlay=svg.hasAttribute('data-dbv-fluid-svg');
         if(par&&vb.length===4){
           try{
             var scs=window.getComputedStyle(svg),pcs=window.getComputedStyle(par);
@@ -186,24 +195,37 @@ function buildBridgeScript(channelId, initialDark, surfaceMode = 'inline') {
               if(hasFixedAbsSibling&&par.style.maxWidth!==vw+'px'){
                 par.style.maxWidth=vw+'px';
                 par.style.marginInline='auto';
+              }else if(!hasFixedAbsSibling){
+                skipFluidOverlay=true;
               }
             }
           }catch(_){}
         }
-        var sr=svg.getBoundingClientRect();
-        var pad=(winW>0&&sr.width>0&&winW>=sr.width&&winW-sr.width<=80)?Math.round(winW-sr.width):0;
-        if(vw+pad>detected)detected=Math.ceil(vw+pad);
+        if(!skipFluidOverlay){
+          var pad=(winW>0&&sr.width>0&&winW>=sr.width&&winW-sr.width<=80)?Math.round(winW-sr.width):0;
+          if(vw+pad>detected)detected=Math.ceil(vw+pad);
+        }
       }
     }
     var scrollW=Math.max(docEl.scrollWidth||0,body?body.scrollWidth||0:0);
-    if(scrollW>winW+2&&scrollW>detected)detected=scrollW;
-    var natW=detected>0?Math.min(2400,Math.ceil(detected)):Math.ceil(scrollW||winW||0);
-    var rawH=Math.max(docEl.scrollHeight||0,body?Math.max(body.scrollHeight||0,body.offsetHeight||0):0);
+    if(scrollW>winW+1&&scrollW>detected)detected=scrollW;
+    var natW=detected>0?Math.min(2400,Math.ceil(detected)):0;
+    var bodyH=maxSvgBottom;
+    if(body){
+      var bcs=window.getComputedStyle?window.getComputedStyle(body):null;
+      var bm=bcs?(parseFloat(bcs.marginTop)||0)+(parseFloat(bcs.marginBottom)||0):0;
+      var bh=Math.max(body.scrollHeight||0,body.offsetHeight||0)+bm;
+      if(bh>bodyH)bodyH=bh;
+    }
+    var docH=docEl.scrollHeight||0;
+    var rawH=docH>winH+2?Math.max(docH,bodyH):(bodyH>0?bodyH:docH);
     var natH=Math.ceil(rawH>0?rawH:0);
-    if((natW>0&&Math.abs(natW-lastSentW)>1)||(natH>0&&Math.abs(natH-lastSentH)>4)){
-      lastSentW=natW;
-      lastSentH=natH;
-      try{window.parent.postMessage({type:'dbv-html-metrics',channel:CHANNEL,naturalWidth:natW,naturalHeight:natH},'*');}catch(_){}
+    var wChanged=natW>0&&Math.abs(natW-lastSentW)>1;
+    var hChanged=natH>0&&Math.abs(natH-lastSentH)>2;
+    if(wChanged||hChanged){
+      if(wChanged)lastSentW=natW;
+      if(hChanged)lastSentH=natH;
+      try{window.parent.postMessage({type:'dbv-html-metrics',channel:CHANNEL,naturalWidth:lastSentW,naturalHeight:lastSentH},'*');}catch(_){}
     }
   }
   function schedule(){
@@ -306,6 +328,7 @@ function HtmlSandboxedStage({
 
   const [metrics, setMetrics] = useState({ width: 0, height: 0 });
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const downscaledRef = useRef(false);
 
   const augmentedHtml = useMemo(() => buildAugmentedHtmlDocument(htmlSource, {
     dark: darkRef.current,
@@ -318,6 +341,7 @@ function HtmlSandboxedStage({
 
   useEffect(() => {
     setMetrics({ width: 0, height: 0 });
+    downscaledRef.current = false;
   }, [augmentedHtml]);
 
   const syncIframeTheme = useCallback(() => {
@@ -374,10 +398,9 @@ function HtmlSandboxedStage({
       const style = typeof window !== 'undefined' && window.getComputedStyle ? window.getComputedStyle(el) : null;
       const padX = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0;
       const padY = style ? (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0) : 0;
-      setStageSize({
-        width: Math.max(0, Math.floor(el.clientWidth - padX)),
-        height: Math.max(0, Math.floor(el.clientHeight - padY)),
-      });
+      const width = Math.max(0, Math.floor(el.clientWidth - padX));
+      const height = Math.max(0, Math.floor(el.clientHeight - padY));
+      setStageSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }));
     };
     measureStage();
     const ro = new ResizeObserver(measureStage);
@@ -388,15 +411,26 @@ function HtmlSandboxedStage({
   const naturalWidth = metrics.width;
   const naturalHeight = metrics.height;
   let scale = 1;
+  let isDownscaled = false;
+  let isUpscaled = false;
   if (scaleMode === 'fit' && stageSize.width > 0 && naturalWidth > 0) {
-    if (naturalWidth > stageSize.width + 2) {
+    const shouldDownscale = downscaledRef.current
+      ? stageSize.width < naturalWidth + 1
+      : stageSize.width < naturalWidth - 1;
+    if (shouldDownscale && stageSize.width < naturalWidth) {
       scale = Math.max(0.32, stageSize.width / naturalWidth);
+      isDownscaled = true;
     } else if (allowUpscale && stageSize.height > 0 && naturalHeight > 0) {
-      scale = Math.min(1.85, stageSize.width / naturalWidth, stageSize.height / naturalHeight);
-      if (scale < 1.04) scale = 1;
+      const candidate = Math.min(1.85, stageSize.width / naturalWidth, stageSize.height / naturalHeight);
+      if (candidate >= 1.04) {
+        scale = candidate;
+        isUpscaled = true;
+      }
     }
   }
-  const isScaled = Math.abs(scale - 1) > 0.01;
+  downscaledRef.current = isDownscaled;
+  const isScaled = isDownscaled || isUpscaled;
+  const fitClamped = isDownscaled && naturalWidth * scale > stageSize.width + 1;
   const baseWidth = isScaled ? naturalWidth : (scaleMode === 'actual' && naturalWidth > stageSize.width ? naturalWidth : 0);
 
   const unscaledTargetH = isScaled
@@ -445,6 +479,7 @@ function HtmlSandboxedStage({
       ref={stageRef}
       className={className}
       data-scale-mode={scaleMode}
+      data-fit-clamped={String(fitClamped)}
     >
       <div className="dbv-html-frame-wrap" style={wrapStyle}>
         <iframe

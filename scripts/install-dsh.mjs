@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readFile, realpath } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,6 +8,22 @@ import { distDir, readPackageMeta } from './lib/pack-helper.mjs';
 
 const execFileAsync = promisify(execFile);
 const maxBuffer = 10 * 1024 * 1024;
+
+export const REQUIRED_SUITE_FILES = [
+  'package.json',
+  'cordis.patch.yml',
+  'index.js',
+  'lib/index.js',
+  'lib/client.js',
+];
+
+const SNAPSHOT_PROFILE_FILES = [
+  'package.json',
+  'pnpm-lock.yaml',
+  'cordis.patch.yml',
+  path.join('node_modules', '.modules.yaml'),
+];
+
 const validProfile = name => typeof name === 'string' && name.length > 0 && name === name.trim()
   && name !== '.' && name !== '..' && !/[/\\:\x00-\x1f\x7f]/.test(name)
   && (process.platform !== 'win32' || !/[<>"|?*]|[. ]$/.test(name));
@@ -41,6 +57,39 @@ async function runDshCli(args, { dshHome }) {
   return execFileAsync('dsh', args, { env, maxBuffer });
 }
 
+async function defaultIsDshDesktopRunning() {
+  try {
+    if (process.platform === 'win32') {
+      const { stdout } = await execFileAsync('tasklist', ['/FI', 'IMAGENAME eq DeepSeek Harness.exe', '/NH'], { maxBuffer: 256 * 1024 });
+      return /DeepSeek Harness\.exe/i.test(stdout);
+    }
+    await execFileAsync('pgrep', ['-f', 'DeepSeek Harness'], { maxBuffer: 64 * 1024 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function defaultProbeDirectoryUnlocked(installDir) {
+  const probePath = path.join(
+    path.dirname(installDir),
+    `.${path.basename(installDir)}.lockcheck-${process.pid}-${Date.now()}`,
+  );
+  try {
+    await rename(installDir, probePath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    if (error?.code === 'EPERM' || error?.code === 'EBUSY' || error?.code === 'EACCES') {
+      throw new Error(
+        `Plugin directory is locked by a running process (${installDir}): ${error.code}. Close DSH Desktop or any process using this profile and retry; no changes made.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  await rename(probePath, installDir);
+}
+
 function archiveFromSpec(profileDir, spec) {
   if (typeof spec !== 'string') return undefined;
   try {
@@ -61,29 +110,64 @@ function archiveFromSpec(profileDir, spec) {
   }
 }
 
-async function readManifest(file) {
+async function readManifest(file, { lenient = false } = {}) {
   let raw;
   try { raw = await readFile(file, 'utf8'); }
   catch (error) {
     if (error.code === 'ENOENT') return undefined;
     throw error;
   }
-  const manifest = JSON.parse(raw);
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Invalid package manifest: ' + file);
-  return manifest;
+  try {
+    const manifest = JSON.parse(raw);
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+      if (lenient) return undefined;
+      throw new Error('Invalid package manifest: ' + file);
+    }
+    return manifest;
+  } catch (error) {
+    if (lenient) return undefined;
+    throw error;
+  }
+}
+
+async function hasAllSuiteFiles(installDir) {
+  const checks = await Promise.all(REQUIRED_SUITE_FILES.map(async (rel) => {
+    try { return (await stat(path.join(installDir, rel))).isFile(); }
+    catch { return false; }
+  }));
+  return checks.every(Boolean);
 }
 
 async function readProfileState(profileDir, name) {
+  const installDir = path.join(profileDir, 'node_modules', ...name.split('/'));
+  let dirExists = false;
+  try {
+    dirExists = (await stat(installDir)).isDirectory();
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   const [manifest, installed] = await Promise.all([
     readManifest(path.join(profileDir, 'package.json')),
-    readManifest(path.join(profileDir, 'node_modules', name, 'package.json')),
+    dirExists ? readManifest(path.join(installDir, 'package.json'), { lenient: true }) : Promise.resolve(undefined),
   ]);
   const dependencies = manifest?.dependencies;
   if (dependencies !== undefined && (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies))) {
     throw new Error('Invalid direct dependencies in ' + path.join(profileDir, 'package.json'));
   }
   const spec = dependencies && Object.hasOwn(dependencies, name) ? dependencies[name] : undefined;
-  return { spec, installed };
+  let status = 'corrupted';
+  if (!dirExists && spec === undefined) {
+    status = 'absent';
+  } else if (
+    dirExists
+    && installed?.name === name
+    && typeof installed?.version === 'string'
+    && installed.version.length > 0
+    && await hasAllSuiteFiles(installDir)
+  ) {
+    status = 'intact';
+  }
+  return { status, spec, installed, dirExists, installDir };
 }
 
 const matchesPackage = (manifest, expected) => manifest?.name === expected.name && manifest?.version === expected.version;
@@ -92,10 +176,21 @@ const sameArchive = (left, right) => process.platform === 'win32' ? left.toLower
 async function verifyArchive(archive, expected, label) {
   try {
     const resolved = await realpath(archive);
-    const { stdout } = await execFileAsync('tar', ['-xOzf', resolved, 'package/package.json'], { maxBuffer: 1024 * 1024 });
-    const manifest = JSON.parse(stdout);
+    const [{ stdout: listOut }, { stdout: pkgOut }] = await Promise.all([
+      execFileAsync('tar', ['-tzf', resolved], { maxBuffer }),
+      execFileAsync('tar', ['-xOzf', resolved, 'package/package.json'], { maxBuffer: 1024 * 1024 }),
+    ]);
+    const manifest = JSON.parse(pkgOut);
     if (!matchesPackage(manifest, expected)) {
       throw new Error('Expected ' + expected.name + '@' + expected.version + ', found ' + manifest?.name + '@' + manifest?.version);
+    }
+    const entries = new Set(
+      listOut.split(/\r?\n/).map(line => line.trim().replace(/^\.\//, '')).filter(Boolean),
+    );
+    for (const rel of REQUIRED_SUITE_FILES) {
+      if (!entries.has(`package/${rel}`)) {
+        throw new Error(`Missing required file in archive: package/${rel}`);
+      }
     }
     return resolved;
   } catch (error) {
@@ -103,7 +198,38 @@ async function verifyArchive(archive, expected, label) {
   }
 }
 
-export async function installSuiteInProfile({ dshHome, profile, archivePath, suiteMeta, runCli = runDshCli }) {
+async function captureProfileMetadata(profileDir) {
+  return Promise.all(SNAPSHOT_PROFILE_FILES.map(async (rel) => {
+    const filePath = path.join(profileDir, rel);
+    try {
+      return { filePath, bytes: await readFile(filePath) };
+    } catch (error) {
+      if (error.code === 'ENOENT') return { filePath, bytes: undefined };
+      throw error;
+    }
+  }));
+}
+
+async function restoreProfileMetadata(entries) {
+  for (const { filePath, bytes } of entries) {
+    if (bytes === undefined) {
+      await rm(filePath, { force: true });
+    } else {
+      await mkdir(path.dirname(filePath), { recursive: true });
+      await writeFile(filePath, bytes);
+    }
+  }
+}
+
+export async function installSuiteInProfile({
+  dshHome,
+  profile,
+  archivePath,
+  suiteMeta,
+  runCli = runDshCli,
+  probeUnlocked = defaultProbeDirectoryUnlocked,
+  checkDesktopRunning = defaultIsDshDesktopRunning,
+}) {
   if (!validProfile(profile)) throw new Error('Invalid DSH profile: ' + profile);
   const profileName = profile.toLowerCase() === 'desktop' ? 'desktop' : profile;
   const home = resolveDshHome(dshHome);
@@ -112,46 +238,85 @@ export async function installSuiteInProfile({ dshHome, profile, archivePath, sui
   const archive = await verifyArchive(archivePath, expected, 'Target');
   const readState = () => readProfileState(profileDir, expected.name);
   const previous = await readState();
-  let previousArchive;
-  if (previous.spec !== undefined || previous.installed !== undefined) {
-    if (previous.installed?.name !== expected.name || typeof previous.installed?.version !== 'string' || !previous.installed.version) {
-      throw new Error('Cannot verify the installed suite in profile "' + profile + '"; no changes made');
-    }
-    const source = archiveFromSpec(profileDir, previous.spec);
-    if (!source) throw new Error('Installed suite has no verifiable local archive reference; no changes made');
-    previousArchive = await verifyArchive(source, previous.installed, 'Previous');
-    if (sameArchive(previousArchive, archive)) {
-      throw new Error('Target and previous archive resolve to the same file; no independent rollback archive, no changes made');
-    }
+
+  if (previous.dirExists) {
+    await probeUnlocked(previous.installDir);
   }
 
-  const add = async file => {
-    const { stdout, stderr } = await runCli(['plugin', '--profile', profileName, 'add', '--force', file], { dshHome: home });
+  const savedMetadata = await captureProfileMetadata(profileDir);
+  const savedPatchEntry = savedMetadata.find(item => path.basename(item.filePath) === 'cordis.patch.yml');
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'dsh-be-snapshot-'));
+  const backupSuiteDir = path.join(tempRoot, 'suite');
+
+  try {
+    if (previous.status === 'intact') {
+      await cp(previous.installDir, backupSuiteDir, { recursive: true });
+    } else if (previous.status === 'corrupted' && previous.dirExists) {
+      await rm(previous.installDir, { recursive: true, force: true });
+    }
+
+    const { stdout, stderr } = await runCli(['plugin', '--profile', profileName, 'add', '--force', archive], { dshHome: home });
     if (stdout?.trim()) process.stdout.write(stdout);
     if (stderr?.trim()) process.stderr.write(stderr);
-  };
-  const isPrevious = state => state?.spec === previous.spec && matchesPackage(state?.installed, previous.installed);
-  try {
-    await add(archive);
+
+    // Guarantee user's cordis.patch.yml (e.g. SSH grants / custom overrides) was never altered
+    if (savedPatchEntry) {
+      await restoreProfileMetadata([savedPatchEntry]);
+    }
+
     const current = await readState();
     const referenced = archiveFromSpec(profileDir, current.spec);
-    if (!matchesPackage(current.installed, expected) || !referenced || !sameArchive(await realpath(referenced), archive)) {
-      throw new Error('Installed suite or direct dependency does not match the target archive');
+    if (
+      current.status !== 'intact'
+      || !matchesPackage(current.installed, expected)
+      || !referenced
+      || !sameArchive(await realpath(referenced), archive)
+    ) {
+      throw new Error('Installed suite, required overlay files, or direct dependency does not match the target archive');
     }
-    return { profileDir, name: current.installed.name, version: current.installed.version };
+
+    return {
+      profileDir,
+      name: current.installed.name,
+      version: current.installed.version,
+      repaired: previous.status === 'corrupted',
+      desktopRunning: await checkDesktopRunning(),
+    };
   } catch (error) {
     const fail = message => new Error('Installation failed in profile "' + profile + '": ' + error.message + '\n' + message, { cause: error });
-    if (!previousArchive) throw fail('No previous suite to restore; inspect the profile before retrying.');
-    if (isPrevious(await readState().catch(() => undefined))) {
-      throw fail('Previous suite and dependency reference are unchanged.');
+    if (previous.status === 'intact') {
+      try {
+        await restoreProfileMetadata(savedMetadata);
+        await rm(previous.installDir, { recursive: true, force: true });
+        await mkdir(path.dirname(previous.installDir), { recursive: true });
+        await cp(backupSuiteDir, previous.installDir, { recursive: true });
+        const restored = await readState();
+        if (
+          restored.status !== 'intact'
+          || restored.spec !== previous.spec
+          || !matchesPackage(restored.installed, previous.installed)
+        ) {
+          throw new Error('Restored suite or direct dependency does not match the previous snapshot');
+        }
+      } catch (restoreError) {
+        throw fail('Could not restore the previous suite snapshot: ' + restoreError.message);
+      }
+      throw fail(`Previous suite (${previous.installed.version}) and dependency reference restored from snapshot.`);
     }
+
     try {
-      await add(await verifyArchive(previousArchive, previous.installed, 'Previous'));
-      if (!isPrevious(await readState())) throw new Error('Restored suite or direct dependency does not match the previous installation');
-    } catch (restoreError) {
-      throw fail('Could not restore the previous suite: ' + restoreError.message);
+      await restoreProfileMetadata(savedMetadata);
+      await rm(previous.installDir, { recursive: true, force: true });
+    } catch (cleanupError) {
+      throw fail('Could not clean up failed installation state: ' + cleanupError.message);
     }
-    throw fail('Previous suite and dependency reference restored.');
+
+    if (previous.status === 'corrupted') {
+      throw fail('Previous installation was already incomplete; profile manifests were restored and partial files removed.');
+    }
+    throw fail('No previous suite was installed; cleaned up partial files.');
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -163,7 +328,13 @@ async function main() {
   for (const profile of profiles) {
     console.log('\n=== Installing ' + suiteMeta.pkgName + '@' + suiteMeta.version + ' into DSH profile "' + profile + '" ===');
     const installed = await installSuiteInProfile({ dshHome, profile, archivePath, suiteMeta });
+    if (installed.repaired) {
+      console.log('• Repaired incomplete prior suite installation in profile "' + profile + '".');
+    }
     console.log('✓ Successfully installed ' + installed.name + '@' + installed.version + ' into profile "' + profile + '" (' + installed.profileDir + ')');
+    if (installed.desktopRunning) {
+      console.log('! 提示：检测到 DSH 桌面端正在运行，请完全退出并重新打开 DSH 以加载最新插件产物。');
+    }
   }
 }
 

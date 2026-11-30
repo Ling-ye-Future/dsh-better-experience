@@ -1410,3 +1410,381 @@ test('HTML sandbox preserves 1:1 line numbers, formats composer fix prompts, and
   assert.ok(engineMatch, 'Expected isolated #flow-engine script tag');
   assert.doesNotThrow(() => new vm.Script(engineMatch[1]));
 });
+
+test('workflow preview eliminates sidebar width-threshold flicker across bridge metrics, 99% scale boundary, and flow-diagram padding', async () => {
+  const viewCss = await readFile(path.join(pkgRoot, 'src', 'better-view.css'), 'utf8');
+  const tplRaw = await readFile(path.join(pkgRoot, 'skills', 'flow-diagram', 'resources', 'workflow_template.html'), 'utf8');
+  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  const flowCode = await readFile(path.join(pkgRoot, 'lib', 'client.flow.js'), 'utf8');
+
+  // 1. Stage CSS & offline template invariants
+  assert.match(viewCss, /\.dbv-html-stage\s*\{[^}]*scrollbar-gutter:\s*stable/s);
+  assert.match(viewCss, /\.dbv-html-stage\[data-scale-mode="fit"\]\[data-fit-clamped="false"\]\s*\{[^}]*overflow-x:\s*hidden/s);
+  assert.match(tplRaw, /html\[data-dbv-surface="inline"\]\s+#viewport\s*\{\s*overflow-x:\s*visible;/);
+  assert.match(tplRaw, /<svg id="edges-svg" data-dbv-fluid-svg=""><\/svg>/);
+  assert.match(tplRaw, /setAttribute\("data-dbv-min-width"/);
+  assert.doesNotMatch(tplRaw, /stageEl\.style\.paddingRight\s*=/);
+
+  const loadUmd = (code) => {
+    let entry;
+    let activeWin = { __ModuleLoader__: { load(e) { entry = e; } } };
+    const req = (id) => {
+      if (id === 'react') return React;
+      if (id === 'react/jsx-runtime') return JsxRuntime;
+      if (id === 'react-dom') return ReactDOM;
+      throw new Error('Unexpected import: ' + id);
+    };
+    const sandbox = {
+      get window() { return activeWin ?? globalThis.window; },
+      get document() { return globalThis.document; },
+      get ResizeObserver() { return globalThis.ResizeObserver; },
+      globalThis,
+      URL,
+      setTimeout,
+      clearTimeout,
+      console,
+    };
+    vm.runInNewContext(code, sandbox);
+    activeWin = null;
+    return entry.factory(req);
+  };
+
+  const mod = loadUmd(clientCode);
+  const flowMod = loadUmd(flowCode);
+
+  // 2. Bridge script keeps naturalWidth & naturalHeight invariant across wide and scaled viewports
+  const augmented = mod.buildAugmentedHtmlDocument('<!DOCTYPE html><html><head></head><body></body></html>', {
+    dark: false,
+    channelId: 'ch-flicker',
+    surfaceMode: 'inline',
+  });
+  const bridgeMatch = /<script data-dbv-bridge>([\s\S]*?)<\/script>/.exec(augmented);
+  assert.ok(bridgeMatch, 'Expected injected bridge script');
+
+  const posted = [];
+  let winW = 1280;
+  let winH = 680;
+  let rafQueue = [];
+  let resizeHandler = null;
+  const gridChild = { tagName: 'DIV' };
+  const fluidSvg = {
+    tagName: 'SVG',
+    parentElement: {
+      children: [gridChild],
+      style: {},
+    },
+    hasAttribute: k => k === 'data-dbv-fluid-svg',
+    getAttribute: (k) => {
+      if (k === 'viewBox') return `0 0 ${winW - 24} 520`;
+      if (k === 'width') return String(winW - 24);
+      return '';
+    },
+    getBoundingClientRect: () => ({ left: 12, top: 48, right: winW - 12, bottom: 512, width: winW - 24, height: 464 }),
+  };
+  fluidSvg.parentElement.children.push(fluidSvg);
+
+  const mockBody = {
+    scrollWidth: 982,
+    scrollHeight: 520,
+    offsetHeight: 520,
+  };
+  const mockDocEl = {
+    classList: { toggle() {} },
+    setAttribute() {},
+    getAttribute: k => (k === 'data-dbv-min-width' ? '982' : null),
+    get clientWidth() { return winW; },
+    get clientHeight() { return winH; },
+    get scrollWidth() { return Math.max(winW, 982); },
+    get scrollHeight() { return Math.max(winH, 520); },
+  };
+  const bridgeWin = {
+    get innerWidth() { return winW; },
+    get innerHeight() { return winH; },
+    scrollY: 0,
+    parent: { postMessage(msg) { posted.push(msg); } },
+    addEventListener(type, cb) { if (type === 'resize') resizeHandler = cb; },
+    requestAnimationFrame(cb) { rafQueue.push(cb); return rafQueue.length; },
+    getComputedStyle(el) {
+      if (el === fluidSvg) return { position: 'absolute' };
+      if (el === fluidSvg.parentElement) return { position: 'relative' };
+      if (el === mockBody) return { marginTop: '0px', marginBottom: '0px' };
+      return { position: 'static' };
+    },
+  };
+  const bridgeDoc = {
+    readyState: 'complete',
+    documentElement: mockDocEl,
+    body: mockBody,
+    querySelectorAll: sel => (sel === 'svg' ? [fluidSvg] : []),
+    addEventListener() {},
+  };
+  vm.runInNewContext(bridgeMatch[1], {
+    window: bridgeWin,
+    document: bridgeDoc,
+    requestAnimationFrame: bridgeWin.requestAnimationFrame,
+    setTimeout: (cb) => { cb(); return 1; },
+    clearTimeout() {},
+    Event: class Event { constructor(t) { this.type = t; } },
+  });
+  while (rafQueue.length > 0) rafQueue.shift()();
+
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].naturalWidth, 982, 'Must report intrinsic data-dbv-min-width rather than expanded fluid SVG width');
+  assert.equal(posted[0].naturalHeight, 520, 'Must report true body content height rather than viewport scrollHeight (680)');
+
+  // Simulate host shrinking sidebar into critical boundary (975px) & stretching iframe height via stageHeight / scale (960px)
+  winW = 975;
+  winH = 960;
+  resizeHandler?.();
+  while (rafQueue.length > 0) rafQueue.shift()();
+  assert.equal(posted.length, 1, 'Viewport resize must not cause feedback metric drift or ping-pong postMessages');
+
+  // 3. FlowDiagramBlock with rightmost rail-right edge stays idempotent across repeated ResizeObserver ticks
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react-dom/test-utils');
+
+  const roCallbacks = [];
+  class MockResizeObserver {
+    constructor(cb) { this.cb = cb; roCallbacks.push(cb); }
+    observe() {}
+    disconnect() {}
+  }
+
+  class DomNode extends EventTarget {
+    constructor(nodeType, doc) {
+      super();
+      this.nodeType = nodeType;
+      this.ownerDocument = doc;
+      this.childNodes = [];
+      this.parentNode = null;
+    }
+    get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+    get firstChild() { return this.childNodes[0] ?? null; }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.childNodes.indexOf(this);
+      return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null;
+    }
+    appendChild(c) {
+      if (c.parentNode) c.parentNode.removeChild(c);
+      c.parentNode = this;
+      this.childNodes.push(c);
+      return c;
+    }
+    insertBefore(c, ref) {
+      if (!ref) return this.appendChild(c);
+      if (c.parentNode) c.parentNode.removeChild(c);
+      const i = this.childNodes.indexOf(ref);
+      c.parentNode = this;
+      this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, c);
+      return c;
+    }
+    removeChild(c) {
+      const i = this.childNodes.indexOf(c);
+      if (i >= 0) this.childNodes.splice(i, 1);
+      c.parentNode = null;
+      return c;
+    }
+    contains(n) {
+      for (let cur = n; cur; cur = cur.parentNode) if (cur === this) return true;
+      return false;
+    }
+  }
+  class DomText extends DomNode {
+    constructor(v, doc) { super(3, doc); this.nodeValue = String(v); }
+    get textContent() { return this.nodeValue; }
+  }
+  let mockStageWidth = 975;
+  let detectedChannel = '';
+  class DomEl extends DomNode {
+    constructor(tag, doc) {
+      super(1, doc);
+      this.tagName = tag.toUpperCase();
+      this.nodeName = this.tagName;
+      this.localName = tag.toLowerCase();
+      this.attrs = new Map();
+      this.style = {};
+      this.dataset = {};
+      this.contentWindow = {
+        postMessage(payload) {
+          if (payload?.channel) detectedChannel = payload.channel;
+        },
+      };
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k.startsWith('data-')) {
+        this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+      }
+    }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    set className(v) { this.setAttribute('class', v); }
+    get className() { return this.getAttribute('class') ?? ''; }
+    get clientWidth() {
+      return this.className.includes('dbv-html-stage') ? mockStageWidth + 24 : 600;
+    }
+    get clientHeight() {
+      return this.className.includes('dbv-html-stage') ? 540 + 16 : 300;
+    }
+    get offsetWidth() {
+      return this.className.includes('dbf-stage') ? 600 : 160;
+    }
+    get offsetHeight() {
+      return this.className.includes('dbf-stage') ? 260 : 54;
+    }
+    getBoundingClientRect() {
+      if (this.className.includes('dbf-stage')) {
+        return { left: 0, top: 0, right: 600, bottom: 260, width: 600, height: 260 };
+      }
+      const padR = parseFloat(this.parentNode?.parentNode?.style?.paddingInlineEnd) || 30;
+      const rightEdge = 600 - padR;
+      const id = this.dataset?.nodeId;
+      const rowTop = id === 'n1' ? 36 : id === 'n2' ? 110 : 184;
+      return { left: rightEdge - 160, top: rowTop, right: rightEdge, bottom: rowTop + 54, width: 160, height: 54 };
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.childNodes) {
+          if (c.nodeType === 1) {
+            if (sel.startsWith('.') && c.className.split(/\s+/).includes(sel.slice(1))) out.push(c);
+            else if (c.localName === sel.toLowerCase()) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+  }
+  class DomDoc extends EventTarget {
+    constructor() {
+      super();
+      this.nodeType = 9;
+      this.defaultView = new EventTarget();
+      this.defaultView.document = this;
+      this.defaultView.Node = DomNode;
+      this.defaultView.Element = DomEl;
+      this.defaultView.HTMLElement = DomEl;
+      this.defaultView.HTMLIFrameElement = class HTMLIFrameElement extends DomEl {};
+      this.defaultView.getComputedStyle = el => ({
+        paddingLeft: el?.className?.includes('dbv-html-stage') ? '12px' : '0px',
+        paddingRight: el?.className?.includes('dbv-html-stage') ? '12px' : '0px',
+        paddingTop: el?.className?.includes('dbv-html-stage') ? '8px' : '0px',
+        paddingBottom: el?.className?.includes('dbv-html-stage') ? '8px' : '0px',
+      });
+      this.defaultView.requestAnimationFrame = (cb) => { cb(); return 1; };
+      this.defaultView.cancelAnimationFrame = () => {};
+      this.head = new DomEl('head', this);
+      this.body = new DomEl('body', this);
+      this.head.parentNode = this;
+      this.body.parentNode = this;
+      this.childNodes = [this.head, this.body];
+    }
+    createElement(tag) { return new DomEl(tag, this); }
+    createElementNS(_ns, tag) { return new DomEl(tag, this); }
+    createTextNode(t) { return new DomText(t, this); }
+  }
+
+  const doc = new DomDoc();
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    ResizeObserver: globalThis.ResizeObserver,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = doc.defaultView;
+  globalThis.document = doc;
+  globalThis.ResizeObserver = MockResizeObserver;
+
+  try {
+    // 3a. Verify HtmlPreviewSurface scales smoothly inside the former 99% dead-zone (975px vs 982px)
+    let capturedListener;
+    doc.defaultView.addEventListener = (type, fn) => {
+      if (type === 'message') capturedListener = fn;
+    };
+    const htmlMount = doc.body.appendChild(doc.createElement('div'));
+    const htmlRoot = createRoot(htmlMount);
+    await act(async () => {
+      htmlRoot.render(React.createElement(mod.BetterHtmlViewer, {
+        scope: { sessionId: 's1', cwd: os.tmpdir() },
+        path: 'workflow.html',
+        content: '<!DOCTYPE html><html><head></head><body><p>ok</p></body></html>',
+        toolbar: 'host',
+      }));
+    });
+    const iframeEl = htmlMount.querySelector('iframe');
+    assert.ok(iframeEl, 'Expected sandboxed iframe');
+    assert.ok(detectedChannel.startsWith('dbv-html-'), `Expected channel id, got ${detectedChannel}`);
+
+    await act(async () => {
+      capturedListener?.({
+        source: iframeEl.contentWindow,
+        origin: 'null',
+        data: { type: 'dbv-html-metrics', channel: detectedChannel, naturalWidth: 982, naturalHeight: 520 },
+      });
+    });
+    // At stageSize.width = 975 (< 982 - 1), must be scaled (~0.9928), NOT stuck unscaled!
+    assert.equal(iframeEl.style.width, '982px');
+    assert.match(String(iframeEl.style.transform), /^scale\(0\.99/);
+
+    // Widen stage to 983px (>= 982 + 1) -> smoothly exits scale back to 100%
+    mockStageWidth = 983;
+    await act(async () => {
+      for (const cb of roCallbacks) cb();
+    });
+    assert.equal(iframeEl.style.width, '100%');
+    assert.equal(iframeEl.style.transform || '', '');
+
+    await act(async () => { htmlRoot.unmount(); });
+
+    // 3b. Verify FlowDiagramBlock with rail-right edge never mutates paddingInlineEnd across ResizeObserver ticks
+    roCallbacks.length = 0;
+    const flowMount = doc.body.appendChild(doc.createElement('div'));
+    const flowRoot = createRoot(flowMount);
+    await act(async () => {
+      flowRoot.render(React.createElement(flowMod.FlowDiagramBlock, {
+        code: JSON.stringify({
+          title: 'Rail Stability',
+          columns: [{
+            id: 'c1',
+            title: 'Stage 1',
+            nodes: [
+              { id: 'n1', row: 1, title: 'Top' },
+              { id: 'n2', row: 2, title: 'Blocker' },
+              { id: 'n3', row: 3, title: 'Bottom' },
+            ],
+          }],
+          edges: [{ from: 'n1', to: 'n3', tone: 'primary' }],
+        }),
+      }));
+    });
+    const stageDiv = flowMount.querySelector('.dbf-stage');
+    const svgNode = flowMount.querySelector('svg');
+    assert.ok(stageDiv && svgNode, 'Expected rendered flow stage and SVG');
+    const initialPadEnd = stageDiv.style.paddingInlineEnd;
+    const initialPadBottom = stageDiv.style.paddingBlockEnd;
+    const initialSvgW = svgNode.getAttribute('width');
+    assert.equal(initialPadEnd, '30px');
+
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        for (const cb of roCallbacks) cb();
+      });
+      assert.equal(stageDiv.style.paddingInlineEnd, initialPadEnd, 'paddingInlineEnd must remain static');
+      assert.equal(stageDiv.style.paddingBlockEnd, initialPadBottom, 'paddingBlockEnd must converge idempotently');
+      assert.equal(svgNode.getAttribute('width'), initialSvgW, 'SVG width must not oscillate');
+    }
+
+    await act(async () => { flowRoot.unmount(); });
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+});

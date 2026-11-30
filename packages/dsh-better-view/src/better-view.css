@@ -752,6 +752,10 @@
   padding: 8px 12px;
   box-sizing: border-box;
   overflow: auto;
+  scrollbar-gutter: stable;
+}
+.dbv-html-stage[data-scale-mode="fit"][data-fit-clamped="false"] {
+  overflow-x: hidden;
 }
 .dbv-html-frame-wrap {
   position: relative;
