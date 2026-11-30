@@ -3,15 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Workflow Topology Diagram</title>
+  <title>Workflow Diagram</title>
   <style>
     :where(:root) {
       color-scheme: light;
       --background: #ffffff;
-      --card: #f8fafc;
-      --secondary: #eef2f6;
-      --card-border: #d0d7de;
-      --border: #94a3b8;
       --foreground: #1f2328;
       --muted-foreground: #57606a;
       --primary: #2563eb;
@@ -20,30 +16,40 @@
       --error: #dc2626;
       --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --wf-canvas: #f6f8fa;
+      --wf-node-bg: #ffffff;
+      --wf-secondary-bg: #edf2f7;
+      --wf-secondary-border: #cbd5e1;
+      --wf-border: #d8dee4;
+      --wf-border-strong: #94a3b8;
+      --wf-node-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 3px 8px rgba(15, 23, 42, 0.03);
     }
     :where(:root.dark) {
       color-scheme: dark;
       --background: #0d1117;
-      --card: #161b22;
-      --secondary: #21262d;
-      --card-border: #30363d;
-      --border: #6e7681;
       --foreground: #e6edf3;
-      --muted-foreground: #8b949e;
+      --muted-foreground: #94a3b8;
       --primary: #58a6ff;
       --success: #3fb950;
-      --warning: #d29922;
+      --warning: #e3b341;
       --error: #f85149;
+      --wf-canvas: #121720;
+      --wf-node-bg: #1a2230;
+      --wf-secondary-bg: #222c3d;
+      --wf-secondary-border: #3b475c;
+      --wf-border: #2e3848;
+      --wf-border-strong: #64748b;
+      --wf-node-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 4px 2px;
+      padding: 6px 8px;
       font-family: var(--font-sans);
       font-size: 14px;
       line-height: 1.45;
       color: var(--foreground);
-      background: transparent;
+      background: var(--wf-canvas);
       -webkit-font-smoothing: antialiased;
       user-select: none;
     }
@@ -54,51 +60,53 @@
     #root-wrap {
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      padding: 4px 0;
+      gap: 12px;
+      padding: 8px 4px;
+      background: var(--wf-canvas);
     }
     body.is-framed #root-wrap {
-      padding: 16px;
+      padding: 18px 20px;
       border-radius: 12px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      gap: 12px;
+      background: var(--wf-canvas);
+      border: 1px solid var(--wf-border);
+      gap: 14px;
     }
     #top-bar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
-      padding-bottom: 6px;
-      border-bottom: 1px solid var(--card-border);
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--wf-border);
       font-size: 12px;
     }
     #view-tabs {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 5px;
+      gap: 6px;
     }
     .wf-tab-btn {
       appearance: none;
-      padding: 2px 8px;
-      border-radius: 6px;
-      border: 1px solid var(--card-border);
-      background: var(--card);
+      padding: 3px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--wf-border);
+      background: var(--wf-node-bg);
       color: var(--muted-foreground);
       font: inherit;
       font-size: 12px;
       cursor: pointer;
+      box-shadow: 0 1px 1px rgba(15, 23, 42, 0.03);
       transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
     }
     .wf-tab-btn:hover {
       color: var(--foreground);
-      border-color: var(--border);
+      border-color: var(--wf-border-strong);
     }
     .wf-tab-btn.is-active {
       border-color: var(--primary);
-      background: var(--secondary);
+      background: color-mix(in srgb, var(--primary) 11%, var(--wf-node-bg));
       color: var(--foreground);
       font-weight: 600;
     }
@@ -112,10 +120,10 @@
       font-family: var(--font-mono);
       font-variant-numeric: tabular-nums;
       font-size: 12px;
-      padding: 2px 8px;
-      border-radius: 5px;
-      background: var(--card);
-      border: 1px solid var(--card-border);
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: var(--wf-node-bg);
+      border: 1px solid var(--wf-border);
       color: var(--foreground);
     }
     #zoom-controls {
@@ -128,28 +136,29 @@
     }
     .wf-ctrl-btn {
       appearance: none;
-      padding: 2px 8px;
-      border-radius: 5px;
-      border: 1px solid var(--card-border);
-      background: var(--card);
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--wf-border);
+      background: var(--wf-node-bg);
       color: var(--foreground);
       font: inherit;
       font-size: 12px;
       cursor: pointer;
     }
-    .wf-ctrl-btn:hover { border-color: var(--border); }
+    .wf-ctrl-btn:hover { border-color: var(--wf-border-strong); }
     #zoom-label {
       font-family: var(--font-mono);
       font-variant-numeric: tabular-nums;
       font-size: 12px;
       color: var(--muted-foreground);
-      width: 44px;
+      width: 46px;
       text-align: center;
     }
     #viewport {
       position: relative;
       width: 100%;
-      overflow: visible;
+      overflow-x: auto;
+      overflow-y: visible;
     }
     #viewport.is-draggable {
       overflow: hidden;
@@ -157,79 +166,126 @@
     }
     #viewport.is-dragging { cursor: grabbing; }
     #stage {
+      --wf-col-gap: 36px;
+      --wf-row-gap: 20px;
+      --wf-node-pad-y: 8px;
+      --wf-node-pad-x: 11px;
       position: relative;
       width: 100%;
-      padding-right: 22px;
-      padding-bottom: 18px;
+      padding-right: 26px;
+      padding-bottom: 22px;
       transform-origin: top left;
+    }
+    #stage[data-density="spacious"] {
+      --wf-col-gap: 52px;
+      --wf-row-gap: 24px;
+      --wf-node-pad-y: 10px;
+      --wf-node-pad-x: 13px;
+      padding-right: 30px;
+      padding-bottom: 26px;
     }
     #col-headers {
       display: grid;
-      column-gap: 20px;
-      padding-bottom: 6px;
+      column-gap: var(--wf-col-gap);
+      padding-bottom: 10px;
       font-size: 12px;
       font-weight: 600;
-      color: var(--muted-foreground);
+      color: var(--foreground);
     }
     .wf-col-title {
       min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: color-mix(in srgb, var(--primary) 6%, var(--wf-node-bg));
+      border: 1px solid color-mix(in srgb, var(--primary) 18%, var(--wf-border));
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .wf-col-title::before {
+      content: "";
+      width: 5px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--primary);
+      opacity: 0.78;
+      flex-shrink: 0;
+    }
     #nodes-grid {
       display: grid;
-      column-gap: 20px;
-      row-gap: 9px;
+      column-gap: var(--wf-col-gap);
+      row-gap: var(--wf-row-gap);
       align-items: center;
     }
     .wf-node {
       min-width: 0;
-      padding: 6px 8px;
-      border-radius: 8px;
-      background: var(--card);
-      border: 1px solid var(--card-border);
+      padding: var(--wf-node-pad-y) var(--wf-node-pad-x);
+      border-radius: 10px;
+      background: var(--wf-node-bg);
+      border: 1px solid var(--wf-border);
+      box-shadow: var(--wf-node-shadow);
       transition: opacity 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
     }
-    .wf-node.is-secondary { background: var(--secondary); }
-    .wf-node.is-dashed { border-style: dashed; border-color: var(--border); }
+    .wf-node:hover {
+      border-color: color-mix(in srgb, var(--primary) 42%, var(--wf-border-strong));
+    }
+    .wf-node.is-secondary {
+      background: var(--wf-secondary-bg);
+      border-color: var(--wf-secondary-border);
+    }
+    .wf-node.is-dashed {
+      border-style: dashed;
+      border-color: var(--wf-border-strong);
+      box-shadow: none;
+    }
     .wf-node.is-span {
       height: 100%;
       display: flex;
       flex-direction: column;
       justify-content: center;
     }
-    .wf-node.is-dimmed { opacity: 0.2; }
+    .wf-node.is-dimmed {
+      opacity: 0.22;
+      box-shadow: none;
+    }
     .wf-node.is-active {
       border-color: var(--primary) !important;
-      box-shadow: 0 0 0 1px var(--primary);
+      box-shadow: 0 0 0 1px var(--primary), var(--wf-node-shadow);
     }
     .wf-node-head {
       display: flex;
       flex-wrap: wrap;
       align-items: baseline;
       justify-content: space-between;
-      gap: 2px 4px;
-      font-size: 12px;
+      gap: 2px 6px;
+      font-size: 12.5px;
     }
     .wf-node-title {
       font-weight: 600;
       color: var(--foreground);
-      line-height: 1.35;
+      line-height: 1.38;
       overflow-wrap: break-word;
     }
     .wf-node-metric {
       flex-shrink: 0;
       font-family: var(--font-mono);
-      font-size: 12px;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1.25;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: color-mix(in srgb, currentColor 10%, transparent);
     }
     .wf-node-lines {
-      margin-top: 4px;
+      margin-top: 5px;
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 2.5px;
       font-size: 12px;
-      line-height: 1.38;
+      line-height: 1.42;
       color: var(--muted-foreground);
       overflow-wrap: break-word;
     }
@@ -240,10 +296,14 @@
       z-index: 10;
       overflow: visible;
     }
-    .wf-edge {
-      transition: opacity 0.18s ease, stroke-width 0.18s ease;
+    .wf-edge-group {
+      transition: opacity 0.18s ease;
     }
-    .wf-edge.is-dimmed { opacity: 0.2; }
+    .wf-edge-group.is-dimmed { opacity: 0.2; }
+    .wf-edge-group.is-dimmed .wf-edge-halo { opacity: 0; }
+    .wf-edge {
+      transition: stroke-width 0.18s ease;
+    }
     @keyframes wfDashFlow {
       to { stroke-dashoffset: -16; }
     }
@@ -252,8 +312,8 @@
       animation: wfDashFlow 0.85s linear infinite;
     }
     #bottom-bar {
-      padding-top: 6px;
-      border-top: 1px solid var(--card-border);
+      padding-top: 9px;
+      border-top: 1px solid var(--wf-border);
       font-size: 12px;
       color: var(--muted-foreground);
       display: flex;
@@ -271,7 +331,7 @@
       padding: 12px;
       border-radius: 8px;
       border: 1px solid var(--error);
-      background: color-mix(in srgb, var(--error) 10%, var(--card));
+      background: color-mix(in srgb, var(--error) 10%, var(--wf-node-bg));
       color: var(--foreground);
       font-family: var(--font-mono);
       font-size: 12px;
@@ -316,17 +376,17 @@
 {
   "mode": "standalone",
   "views": [
-    { "id": "all", "label": "全景视图", "badge": "离线模板 · 3 阶段", "tag": "S1 -> S2 -> S3", "desc": "悬停节点查看说明，点击上方视图按钮高亮对应执行链路。" },
-    { "id": "fast", "label": "① 直通路径", "badge": "1 轮直达", "tag": "S1 -> S3", "desc": "无遮挡跨列连接或热缓存直调。" },
-    { "id": "hydrate", "label": "② 绕障水合", "badge": "自动走廊绕行", "tag": "Store -> S2 -> S3", "desc": "自动检测中间卡片碰撞并改走底部正交走廊与外侧轨。" }
+    { "id": "all", "label": "全景视图", "badge": "示例模板 · 3 阶段", "tag": "S1 -> S2 -> S3", "desc": "悬停节点查看说明，点击上方按钮高亮对应链路。" },
+    { "id": "fast", "label": "① 直通路径", "badge": "1 轮直达", "tag": "S1 -> S3", "desc": "无遮挡跨列连接或热路径直调。" },
+    { "id": "hydrate", "label": "② 绕障水合", "badge": "自动走廊绕行", "tag": "Disk -> S2 -> S3", "desc": "自动检测中间卡片碰撞并改走列缝独立车道、底部通道与外侧轨。" }
   ],
   "columns": [
     {
       "id": "c1",
       "title": "Stage 1 · 入口",
       "nodes": [
-        { "id": "n-entry", "row": 1, "rowSpan": 2, "title": "请求入口网关", "metric": "Gate", "metricTone": "primary", "lines": ["解析上下文与路由规则", "分流快慢路径"], "paths": ["fast", "hydrate"], "tip": "入口网关节点，自动按出边数量在右侧边框均匀分配端口。" },
-        { "id": "n-store", "row": 3, "title": "本地配置缓存", "dashed": true, "lines": ["schema/*.json"], "paths": ["hydrate"], "tip": "底部缓存节点，跨列连线遇阻时自动下探走底部走廊。" }
+        { "id": "n-entry", "row": 1, "rowSpan": 2, "title": "请求入口网关", "metric": "Gate", "metricTone": "primary", "lines": ["解析上下文与路由规则", "分流快慢路径"], "paths": ["fast", "hydrate"], "tip": "入口网关节点，自动根据连接数量在右侧边框均匀分配端口。" },
+        { "id": "n-store", "row": 3, "title": "本地配置缓存", "dashed": true, "lines": ["schema/*.json"], "paths": ["hydrate"], "tip": "底部缓存节点，跨行连接自动转为圆角阶梯线或底部走廊。" }
       ]
     },
     {
@@ -334,7 +394,7 @@
       "title": "Stage 2 · 处理",
       "nodes": [
         { "id": "n-proc", "row": 2, "title": "按需水合处理", "lines": ["读取本地缓存定义", "组装执行参数"], "paths": ["hydrate"], "tip": "位于第 2 行，第 1 行留空供上方直通路径水平穿过。" },
-        { "id": "n-guard", "row": 3, "title": "策略审计节点", "metric": "Guard", "metricTone": "warning", "lines": ["校验沙箱与权限"], "paths": ["hydrate"], "tip": "位于第 3 行，底部走廊会自动从该卡片下方安全绕行。" }
+        { "id": "n-guard", "row": 3, "title": "策略审计节点", "lines": ["校验沙箱与权限"], "paths": ["hydrate"], "tip": "位于第 3 行，底部走廊会自动从该卡片下方绕行。" }
       ]
     },
     {
@@ -350,7 +410,7 @@
   "edges": [
     { "from": "n-entry", "to": "n-exec", "tone": "success", "paths": ["fast"] },
     { "from": "n-entry", "to": "n-proc", "tone": "primary", "paths": ["hydrate"] },
-    { "from": "n-entry", "to": "n-guard", "tone": "warning", "paths": ["hydrate"] },
+    { "from": "n-entry", "to": "n-guard", "tone": "primary", "paths": ["hydrate"] },
     { "from": "n-entry", "to": "n-store", "tone": "muted", "dashed": true, "paths": ["hydrate"] },
     { "from": "n-store", "to": "n-proc", "tone": "muted", "dashed": true, "paths": ["hydrate"] },
     { "from": "n-proc", "to": "n-exec", "tone": "primary", "paths": ["hydrate"] },
@@ -406,18 +466,33 @@
       let activeView = views[0].id;
       let scale = 1, panX = 0, panY = 0;
 
-      // Adaptive coordination with Better View:
-      // - In Better View inline sidebar (`data-dbv-surface="inline"`), omit outer frame padding & inner zoom buttons
-      //   so Better View's own Fit/100%/Zoom bar controls layout cleanly without duplicate toolbars.
-      // - In Better View fullscreen Zoom modal (`data-dbv-surface="modal"`) or standalone browser open, enable pan/zoom.
       const dbvSurface = document.documentElement.getAttribute("data-dbv-surface");
       const isInlineHostPreview = dbvSurface === "inline";
-      const enableInteractiveCanvas = GRAPH.mode === "standalone" && !isInlineHostPreview;
+      const isSpacious = GRAPH.mode === "standalone";
+      const enableInteractiveCanvas = isSpacious && !isInlineHostPreview;
+
+      const metrics = {
+        cornerRadius: isSpacious ? 8 : 7,
+        bottomBaseOffset: isSpacious ? 18 : 15,
+        bottomLanePitch: isSpacious ? 9 : 8,
+        topBaseOffset: isSpacious ? 16 : 13,
+        topLanePitch: isSpacious ? 9 : 8,
+        railBaseOffset: isSpacious ? 16 : 14,
+        railPitch: isSpacious ? 9 : 8,
+        gutterPad: isSpacious ? 10 : 8,
+        gutterPitch: isSpacious ? 9 : 7.5,
+        basePadRight: isSpacious ? 30 : 26,
+        basePadBottom: isSpacious ? 26 : 22
+      };
 
       const numCols = GRAPH.columns.length;
-      if (GRAPH.mode === "standalone") {
-        stageEl.style.minWidth = `${Math.max(680, numCols * 180)}px`;
+      stageEl.dataset.density = isSpacious ? "spacious" : "balanced";
+      if (isSpacious) {
+        stageEl.style.minWidth = `${Math.max(760, numCols * 192 + (numCols - 1) * 52 + metrics.basePadRight)}px`;
+      } else if (numCols >= 3) {
+        stageEl.style.minWidth = `${numCols * 168 + (numCols - 1) * 36 + metrics.basePadRight}px`;
       }
+
       if (enableInteractiveCanvas) {
         bodyEl.classList.add("is-framed");
         viewportEl.classList.add("is-draggable");
@@ -516,6 +591,18 @@
         };
       }
 
+      function sampleBezierPoints(p0, p3, factor = 0.45, minDx = 16) {
+        const spanX = Math.abs(p3.x - p0.x);
+        const dx = Math.min(Math.max(minDx, spanX * factor), Math.max(minDx, spanX * 0.56));
+        const c1 = { x: p0.x + dx, y: p0.y };
+        const c2 = { x: p3.x - dx, y: p3.y };
+        const samples = [];
+        for (let t = 0.08; t <= 0.92; t += 0.07) {
+          samples.push(cubicPoint(p0, c1, c2, p3, t));
+        }
+        return samples;
+      }
+
       function hitsAnyObstacle(pts, rects, skipA, skipB, pad = 5) {
         for (const [id, r] of rects.entries()) {
           if (id === skipA || id === skipB) continue;
@@ -528,7 +615,7 @@
         return false;
       }
 
-      function roundedOrthogonalPath(rawPts, radius = 6) {
+      function roundedOrthogonalPath(rawPts, radius = 8) {
         const pts = [rawPts[0]];
         for (let i = 1; i < rawPts.length; i++) {
           if (Math.hypot(rawPts[i].x - pts[pts.length - 1].x, rawPts[i].y - pts[pts.length - 1].y) >= 1) {
@@ -549,7 +636,7 @@
             d += ` L ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
             continue;
           }
-          const cr = Math.min(radius, len1 * 0.42, len2 * 0.42);
+          const cr = Math.min(radius, len1 * 0.44, len2 * 0.44);
           const ex = curr.x - (v1x / len1) * cr, ey = curr.y - (v1y / len1) * cr;
           const fx = curr.x + (v2x / len2) * cr, fy = curr.y + (v2y / len2) * cr;
           d += ` L ${ex.toFixed(1)} ${ey.toFixed(1)} Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${fx.toFixed(1)} ${fy.toFixed(1)}`;
@@ -559,8 +646,92 @@
         return d;
       }
 
-      let currentPadRight = 22;
-      let currentPadBottom = 18;
+      function allocateGutterLanes(segmentsByGutter, colMaxRight, colMinLeft) {
+        const xBySegId = new Map();
+        segmentsByGutter.forEach((segs, gutterIdx) => {
+          if (!segs || segs.length === 0) return;
+          const ordered = [...segs].sort((a, b) => (
+            a.roleOrder - b.roleOrder
+            || a.minY - b.minY
+            || a.maxY - b.maxY
+            || a.planIdx - b.planIdx
+          ));
+
+          const lanes = [];
+          ordered.forEach((seg) => {
+            let placedLane = -1;
+            for (let lIdx = 0; lIdx < lanes.length; lIdx++) {
+              const lane = lanes[lIdx];
+              if (seg.roleOrder >= lane.maxRoleOrder) {
+                const overlaps = lane.intervals.some(iv => seg.minY <= iv.maxY + 8 && seg.maxY >= iv.minY - 8);
+                if (!overlaps) {
+                  placedLane = lIdx;
+                  break;
+                }
+              }
+            }
+            if (placedLane === -1) {
+              placedLane = lanes.length;
+              lanes.push({ maxRoleOrder: seg.roleOrder, intervals: [] });
+            }
+            lanes[placedLane].maxRoleOrder = Math.max(lanes[placedLane].maxRoleOrder, seg.roleOrder);
+            lanes[placedLane].intervals.push({ minY: seg.minY, maxY: seg.maxY });
+            seg.laneIdx = placedLane;
+          });
+
+          const totalLanes = lanes.length;
+          const gapLeft = colMaxRight[gutterIdx];
+          const gapRight = colMinLeft[gutterIdx + 1];
+          const hasBounds = Number.isFinite(gapLeft) && Number.isFinite(gapRight) && gapRight > gapLeft;
+          const gapW = hasBounds ? gapRight - gapLeft : 36;
+          const gapMid = hasBounds ? (gapLeft + gapRight) / 2 : (Number.isFinite(gapLeft) ? gapLeft + 18 : 18);
+          const usableSpan = Math.max(0, gapW - metrics.gutterPad * 2);
+          const pitch = totalLanes > 1 ? Math.min(metrics.gutterPitch, usableSpan / (totalLanes - 1)) : 0;
+
+          ordered.forEach((seg) => {
+            const x = gapMid + (seg.laneIdx - (totalLanes - 1) / 2) * pitch;
+            xBySegId.set(seg.id, x);
+          });
+        });
+        return xBySegId;
+      }
+
+      let currentPadRight = metrics.basePadRight;
+      let currentPadBottom = metrics.basePadBottom;
+      let cachedEdges = [];
+
+      function renderSvgEdges() {
+        const isAll = activeView === "all";
+        const ordered = cachedEdges.map((item) => {
+          const hit = isAll || item.paths.length === 0 || item.paths.includes(activeView);
+          return { item, hit };
+        }).sort((a, b) => Number(a.hit) - Number(b.hit) || a.item.idx - b.item.idx);
+
+        let defsHtml = "<defs>";
+        Object.entries(TONE_VAR).forEach(([tone, cssVar]) => {
+          defsHtml += `
+            <marker id="arrow-${tone}" viewBox="0 0 12 10" refX="9.8" refY="5" markerWidth="6.8" markerHeight="6" orient="auto">
+              <path d="M 1 1.3 L 10.5 5 L 1 8.7 L 3.1 5 Z" fill="${cssVar}" />
+            </marker>`;
+        });
+        defsHtml += "</defs>";
+
+        let groupsHtml = "";
+        ordered.forEach(({ item, hit }) => {
+          const groupCls = hit ? "wf-edge-group" : "wf-edge-group is-dimmed";
+          const edgeCls = !isAll && hit ? "wf-edge is-anim" : "wf-edge";
+          const pathList = item.paths.join(",");
+          const dashAttr = !(!isAll && hit) && item.dashed ? 'stroke-dasharray="4.5 3.5"' : "";
+          groupsHtml += `
+            <g class="${groupCls}">
+              <path class="wf-edge-halo" d="${item.d}" fill="none" stroke="var(--wf-canvas)" stroke-width="5" stroke-linecap="butt" stroke-linejoin="round" />
+              <path class="${edgeCls}" data-from="${item.from}" data-to="${item.to}" data-mode="${item.mode}" data-paths="${pathList}" d="${item.d}" fill="none" stroke="${item.stroke}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" ${dashAttr} marker-end="url(#arrow-${item.tone})" />
+              <circle class="wf-edge-dot" cx="${item.pStart.x.toFixed(1)}" cy="${item.pStart.y.toFixed(1)}" r="2.35" fill="${item.stroke}" stroke="var(--wf-canvas)" stroke-width="1" />
+            </g>`;
+        });
+
+        svgEl.innerHTML = defsHtml + groupsHtml;
+      }
 
       function layoutAndRoute() {
         const stageRect = stageEl.getBoundingClientRect();
@@ -613,16 +784,21 @@
                 }
               });
               mode = blocked ? "rail-right" : "vertical";
-            } else if (dst.col > src.col) {
-              const estSrcY = Math.max(src.top + src.h * 0.2, Math.min(src.bottom - src.h * 0.2, dst.cy));
-              const estDstY = Math.max(dst.top + dst.h * 0.2, Math.min(dst.bottom - dst.h * 0.2, src.cy));
-              const p0 = { x: src.right + 1, y: estSrcY };
-              const p3 = { x: dst.left - 1, y: estDstY };
-              const dx = Math.max(24, (p3.x - p0.x) * 0.45);
-              const samples = [];
-              for (let t = 0.08; t <= 0.92; t += 0.07) {
-                samples.push(cubicPoint(p0, { x: p0.x + dx, y: p0.y }, { x: p3.x - dx, y: p3.y }, p3, t));
+            } else if (dst.col === src.col + 1) {
+              const dy = Math.abs(dst.cy - src.cy);
+              const gentleThreshold = Math.max(34, Math.min(src.h, dst.h) * 0.42);
+              if (dy > gentleThreshold) {
+                mode = "step";
+              } else {
+                const estSrcY = Math.max(src.top + src.h * 0.22, Math.min(src.bottom - src.h * 0.22, dst.cy));
+                const estDstY = Math.max(dst.top + dst.h * 0.22, Math.min(dst.bottom - dst.h * 0.22, src.cy));
+                const samples = sampleBezierPoints({ x: src.right + 1.5, y: estSrcY }, { x: dst.left - 1.5, y: estDstY }, 0.45, 16);
+                mode = hitsAnyObstacle(samples, rects, edge.from, edge.to, 5) ? "step" : "bezier";
               }
+            } else if (dst.col > src.col + 1) {
+              const estSrcY = Math.max(src.top + src.h * 0.22, Math.min(src.bottom - src.h * 0.22, dst.cy));
+              const estDstY = Math.max(dst.top + dst.h * 0.22, Math.min(dst.bottom - dst.h * 0.22, src.cy));
+              const samples = sampleBezierPoints({ x: src.right + 1.5, y: estSrcY }, { x: dst.left - 1.5, y: estDstY }, 0.45, 22);
               mode = hitsAnyObstacle(samples, rects, edge.from, edge.to, 5) ? "corridor-bottom" : "bezier";
             } else {
               mode = "corridor-bottom";
@@ -659,7 +835,7 @@
         };
 
         plans.forEach((p) => {
-          const srcSort = p.mode === "corridor-bottom" ? 1e5 + p.dst.cy : p.dst.cy;
+          const srcSort = p.mode === "corridor-bottom" ? 1e5 + p.dst.cx : p.dst.cy;
           const dstSort = p.mode === "corridor-bottom" ? 1e5 + p.src.cx : p.src.cy;
           addPort(p.edge.from, p.srcSide, p, true, srcSort);
           addPort(p.edge.to, p.dstSide, p, false, dstSort);
@@ -672,72 +848,133 @@
           const side = key.slice(sep + 1);
           const box = rects.get(nodeId);
           const n = items.length;
-          const span = n >= 3 ? 0.64 : 0.52;
+          const span = n >= 3 ? 0.54 : 0.42;
+          const padY = Math.min(12, box.h * 0.22);
+          const padX = Math.min(14, box.w * 0.2);
+
           items.forEach((item, i) => {
             const ratio = n === 1 ? 0.5 : (0.5 - span / 2) + (span * i) / (n - 1);
+            const yPos = Math.max(box.top + padY, Math.min(box.bottom - padY, box.top + box.h * ratio));
+            const xPos = Math.max(box.left + padX, Math.min(box.right - padX, box.left + box.w * ratio));
             let pt;
-            if (side === "right") pt = { x: box.right + 1, y: box.top + box.h * ratio };
-            else if (side === "left") pt = { x: box.left - 1, y: box.top + box.h * ratio };
-            else if (side === "bottom") pt = { x: box.left + box.w * ratio, y: box.bottom + 1 };
-            else pt = { x: box.left + box.w * ratio, y: box.top - 1 };
+            if (side === "right") pt = { x: box.right + 1.5, y: yPos };
+            else if (side === "left") pt = { x: box.left - 1.5, y: yPos };
+            else if (side === "bottom") pt = { x: xPos, y: box.bottom + 1.5 };
+            else pt = { x: xPos, y: box.top - 1.5 };
 
             if (item.isSource) item.plan.pStart = pt;
             else item.plan.pEnd = pt;
           });
         });
 
-        const railCountByCol = new Map();
         let bottomLaneCount = 0;
         let topLaneCount = 0;
-        let maxCoordX = Math.max(...colMaxRight.filter(Number.isFinite), 0);
-        let maxCoordY = Number.isFinite(globalMaxBottom) ? globalMaxBottom : 0;
-        let pathsHtml = "";
+        const segmentsByGutter = new Map();
+        const registerGutterSeg = (gutterIdx, seg) => {
+          if (gutterIdx < 0 || gutterIdx >= numCols - 1) return;
+          if (!segmentsByGutter.has(gutterIdx)) segmentsByGutter.set(gutterIdx, []);
+          segmentsByGutter.get(gutterIdx).push(seg);
+        };
 
         plans.forEach((p) => {
-          const { edge, src, dst, pStart, pEnd } = p;
-          let { mode } = p;
-          const tone = edge.tone || "primary";
-          const stroke = TONE_VAR[tone] || TONE_VAR.primary;
-
-          if (mode === "bezier") {
-            const dx = Math.max(20, Math.abs(pEnd.x - pStart.x) * 0.45);
-            const samples = [];
-            for (let t = 0.08; t <= 0.92; t += 0.07) {
-              samples.push(cubicPoint(pStart, { x: pStart.x + dx, y: pStart.y }, { x: pEnd.x - dx, y: pEnd.y }, pEnd, t));
-            }
-            if (hitsAnyObstacle(samples, rects, edge.from, edge.to, 3)) {
-              mode = "corridor-bottom";
+          if (p.mode === "bezier") {
+            const samples = sampleBezierPoints(p.pStart, p.pEnd, 0.45, 16);
+            if (hitsAnyObstacle(samples, rects, p.edge.from, p.edge.to, 3)) {
+              p.mode = p.dst.col === p.src.col + 1 ? "step" : "corridor-bottom";
             }
           }
 
+          if (p.mode === "corridor-bottom") {
+            p.yLane = globalMaxBottom + metrics.bottomBaseOffset + bottomLaneCount * metrics.bottomLanePitch;
+            bottomLaneCount++;
+            if (p.srcSide === "right" && p.src.col < numCols - 1) {
+              registerGutterSeg(p.src.col, {
+                id: `src:${p.idx}`,
+                planIdx: p.idx,
+                roleOrder: 0,
+                minY: Math.min(p.pStart.y, p.yLane),
+                maxY: Math.max(p.pStart.y, p.yLane)
+              });
+            }
+            if (p.dstSide === "left" && p.dst.col > 0) {
+              registerGutterSeg(p.dst.col - 1, {
+                id: `dst:${p.idx}`,
+                planIdx: p.idx,
+                roleOrder: 3,
+                minY: Math.min(p.pEnd.y, p.yLane),
+                maxY: Math.max(p.pEnd.y, p.yLane)
+              });
+            }
+          } else if (p.mode === "corridor-top") {
+            p.yLane = Math.max(4, globalMinTop - metrics.topBaseOffset - topLaneCount * metrics.topLanePitch);
+            topLaneCount++;
+            if (p.dstSide === "left" && p.dst.col > 0) {
+              registerGutterSeg(p.dst.col - 1, {
+                id: `dst:${p.idx}`,
+                planIdx: p.idx,
+                roleOrder: 3,
+                minY: Math.min(p.pEnd.y, p.yLane),
+                maxY: Math.max(p.pEnd.y, p.yLane)
+              });
+            }
+          } else if (p.mode === "step") {
+            registerGutterSeg(Math.min(p.src.col, p.dst.col), {
+              id: `step:${p.idx}`,
+              planIdx: p.idx,
+              roleOrder: p.pEnd.y >= p.pStart.y ? 1 : 2,
+              minY: Math.min(p.pStart.y, p.pEnd.y),
+              maxY: Math.max(p.pStart.y, p.pEnd.y)
+            });
+          }
+        });
+
+        const gutterLaneX = allocateGutterLanes(segmentsByGutter, colMaxRight, colMinLeft);
+        const railCountByCol = new Map();
+        let maxCoordX = Math.max(...colMaxRight.filter(Number.isFinite), 0);
+        let maxCoordY = Number.isFinite(globalMaxBottom) ? globalMaxBottom : 0;
+        const builtEdges = [];
+
+        plans.forEach((p) => {
+          const { edge, src, dst, pStart, pEnd, mode } = p;
+          const tone = edge.tone || "primary";
+          const stroke = TONE_VAR[tone] || TONE_VAR.primary;
           let d = "";
+
           if (mode === "vertical") {
             d = roundedOrthogonalPath([
               pStart,
               { x: pStart.x, y: (pStart.y + pEnd.y) / 2 },
               { x: pEnd.x, y: (pStart.y + pEnd.y) / 2 },
               pEnd
-            ], 5);
+            ], 6);
+          } else if (mode === "step") {
+            const fallbackMid = (colMaxRight[src.col] + colMinLeft[dst.col]) / 2;
+            const xStep = gutterLaneX.has(`step:${p.idx}`) ? gutterLaneX.get(`step:${p.idx}`) : fallbackMid;
+            d = roundedOrthogonalPath([
+              pStart,
+              { x: xStep, y: pStart.y },
+              { x: xStep, y: pEnd.y },
+              pEnd
+            ], metrics.cornerRadius);
           } else if (mode === "rail-right") {
             const idxInCol = railCountByCol.get(src.col) || 0;
             railCountByCol.set(src.col, idxInCol + 1);
-            const xRail = colMaxRight[src.col] + 11 + idxInCol * 6;
+            const xRail = colMaxRight[src.col] + metrics.railBaseOffset + idxInCol * metrics.railPitch;
             maxCoordX = Math.max(maxCoordX, xRail + 6);
             d = roundedOrthogonalPath([
               pStart,
               { x: xRail, y: pStart.y },
               { x: xRail, y: pEnd.y },
               pEnd
-            ], 6);
+            ], metrics.cornerRadius);
           } else if (mode === "corridor-bottom") {
-            const yLane = globalMaxBottom + 8 + bottomLaneCount * 6;
-            bottomLaneCount++;
+            const yLane = p.yLane;
             maxCoordY = Math.max(maxCoordY, yLane + 6);
             const pts = [pStart];
             if (p.srcSide === "right") {
-              const xSrcGap = src.col + 1 < numCols
-                ? (colMaxRight[src.col] + colMinLeft[src.col + 1]) / 2
-                : colMaxRight[src.col] + 10;
+              const xSrcGap = src.col < numCols - 1
+                ? (gutterLaneX.has(`src:${p.idx}`) ? gutterLaneX.get(`src:${p.idx}`) : (colMaxRight[src.col] + colMinLeft[src.col + 1]) / 2)
+                : colMaxRight[src.col] + metrics.railBaseOffset;
               maxCoordX = Math.max(maxCoordX, xSrcGap + 6);
               pts.push({ x: xSrcGap, y: pStart.y }, { x: xSrcGap, y: yLane });
             } else {
@@ -747,38 +984,51 @@
             if (p.dstSide === "bottom") {
               pts.push({ x: pEnd.x, y: yLane }, pEnd);
             } else {
-              const gapW = dst.col > 0 ? colMinLeft[dst.col] - colMaxRight[dst.col - 1] : 0;
               const xDstGap = dst.col > 0
-                ? (gapW >= 14 ? colMinLeft[dst.col] - 7 : (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2)
-                : Math.max(2, colMinLeft[0] - 10);
+                ? (gutterLaneX.has(`dst:${p.idx}`) ? gutterLaneX.get(`dst:${p.idx}`) : (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2)
+                : Math.max(4, colMinLeft[0] - 12);
               pts.push({ x: xDstGap, y: yLane }, { x: xDstGap, y: pEnd.y }, pEnd);
             }
-            d = roundedOrthogonalPath(pts, 6);
+            d = roundedOrthogonalPath(pts, metrics.cornerRadius);
           } else if (mode === "corridor-top") {
-            const yLane = Math.max(2, globalMinTop - 10 - topLaneCount * 6);
-            topLaneCount++;
-            const xDstGap = dst.col > 0 ? (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2 : 4;
+            const yLane = p.yLane;
+            const xDstGap = dst.col > 0
+              ? (gutterLaneX.has(`dst:${p.idx}`) ? gutterLaneX.get(`dst:${p.idx}`) : (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2)
+              : 4;
             d = roundedOrthogonalPath([
               pStart,
               { x: pStart.x, y: yLane },
               { x: xDstGap, y: yLane },
               { x: xDstGap, y: pEnd.y },
               pEnd
-            ], 6);
+            ], metrics.cornerRadius);
           } else {
-            const dx = Math.max(18, Math.abs(pEnd.x - pStart.x) * 0.44);
+            const spanX = Math.abs(pEnd.x - pStart.x);
+            const dx = Math.min(Math.max(16, spanX * 0.45), Math.max(16, spanX * 0.56));
             d = `M ${pStart.x.toFixed(1)} ${pStart.y.toFixed(1)} C ${(pStart.x + dx).toFixed(1)} ${pStart.y.toFixed(1)}, ${(pEnd.x - dx).toFixed(1)} ${pEnd.y.toFixed(1)}, ${pEnd.x.toFixed(1)} ${pEnd.y.toFixed(1)}`;
           }
 
-          const pathList = Array.isArray(edge.paths) ? edge.paths.join(",") : "";
-          const dashAttr = edge.dashed ? 'stroke-dasharray="4 3"' : "";
-          pathsHtml += `<path class="wf-edge" data-from="${edge.from}" data-to="${edge.to}" data-mode="${mode}" data-paths="${pathList}" d="${d}" fill="none" stroke="${stroke}" stroke-width="1.65" ${dashAttr} marker-end="url(#arrow-${tone})" />`;
+          builtEdges.push({
+            idx: p.idx,
+            from: edge.from,
+            to: edge.to,
+            mode,
+            tone,
+            stroke,
+            dashed: edge.dashed === true,
+            paths: Array.isArray(edge.paths) ? edge.paths : [],
+            pStart,
+            pEnd,
+            d
+          });
         });
+
+        cachedEdges = builtEdges;
 
         const contentRight = Math.max(...colMaxRight.filter(Number.isFinite), 0);
         const contentBottom = Number.isFinite(globalMaxBottom) ? globalMaxBottom : 0;
-        const neededPadRight = Math.min(68, Math.max(22, Math.ceil(maxCoordX - contentRight + 8)));
-        const neededPadBottom = Math.min(68, Math.max(18, Math.ceil(maxCoordY - contentBottom + 8)));
+        const neededPadRight = Math.min(84, Math.max(metrics.basePadRight, Math.ceil(maxCoordX - contentRight + 10)));
+        const neededPadBottom = Math.min(84, Math.max(metrics.basePadBottom, Math.ceil(maxCoordY - contentBottom + 10)));
         if (Math.abs(neededPadRight - currentPadRight) > 1 || Math.abs(neededPadBottom - currentPadBottom) > 1) {
           currentPadRight = neededPadRight;
           currentPadBottom = neededPadBottom;
@@ -786,22 +1036,13 @@
           stageEl.style.paddingBottom = `${currentPadBottom}px`;
         }
 
-        const svgW = Math.max(stageEl.offsetWidth, Math.ceil(maxCoordX + 6));
-        const svgH = Math.max(stageEl.offsetHeight, Math.ceil(maxCoordY + 6));
+        const svgW = Math.max(stageEl.offsetWidth, Math.ceil(maxCoordX + 8));
+        const svgH = Math.max(stageEl.offsetHeight, Math.ceil(maxCoordY + 8));
         svgEl.setAttribute("width", svgW);
         svgEl.setAttribute("height", svgH);
         svgEl.setAttribute("viewBox", `0 0 ${svgW} ${svgH}`);
 
-        let defsHtml = "<defs>";
-        Object.entries(TONE_VAR).forEach(([tone, cssVar]) => {
-          defsHtml += `
-            <marker id="arrow-${tone}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
-              <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="${cssVar}" />
-            </marker>`;
-        });
-        defsHtml += "</defs>";
-
-        svgEl.innerHTML = defsHtml + pathsHtml;
+        renderSvgEdges();
         syncHighlightState();
       }
 
@@ -817,12 +1058,9 @@
           meta.el.classList.toggle("is-active", !isAll && hit);
         });
 
-        svgEl.querySelectorAll(".wf-edge").forEach((pathEl) => {
-          const raw = pathEl.dataset.paths ? pathEl.dataset.paths.split(",") : [];
-          const hit = isAll || raw.length === 0 || raw.includes(activeView);
-          pathEl.classList.toggle("is-dimmed", !hit);
-          pathEl.classList.toggle("is-anim", !isAll && hit);
-        });
+        if (cachedEdges.length > 0) {
+          renderSvgEdges();
+        }
 
         const cur = views.find(v => v.id === activeView) || views[0];
         badgeEl.textContent = cur.badge || "";

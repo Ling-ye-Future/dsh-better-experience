@@ -74,7 +74,7 @@ function FlowDiagramSurface({
   activeView,
   setActiveView,
   scale = 1,
-  minColPx = 132,
+  density = 'balanced',
   workspaceCwd,
   filePath,
   openFile,
@@ -85,7 +85,16 @@ function FlowDiagramSurface({
   const markerPrefix = useMemo(() => `dbf-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId]);
   const stageRef = useRef(null);
   const nodeRefs = useRef(new Map());
-  const [routeState, setRouteState] = useState({ paths: [], stageW: 0, stageH: 0, padRight: 22, padBottom: 18 });
+  const isSpacious = density === 'spacious';
+  const basePadRight = isSpacious ? 30 : 26;
+  const basePadBottom = isSpacious ? 26 : 22;
+  const [routeState, setRouteState] = useState({
+    paths: [],
+    stageW: 0,
+    stageH: 0,
+    padRight: basePadRight,
+    padBottom: basePadBottom,
+  });
   const [hoverTip, setHoverTip] = useState('');
   const [fileError, setFileError] = useState('');
 
@@ -138,11 +147,11 @@ function FlowDiagramSurface({
     }
 
     if (rects.size === 0) return;
-    const computed = computeFlowLayoutRoutes({ rects, numCols, edges: graph.edges });
+    const computed = computeFlowLayoutRoutes({ rects, numCols, edges: graph.edges, density });
     const rawW = Math.max(stageEl.offsetWidth, computed.requiredWidth);
     const rawH = Math.max(stageEl.offsetHeight, computed.requiredHeight);
-    const nextPadRight = Math.max(22, Math.ceil(computed.requiredWidth - (stageEl.offsetWidth - 22)));
-    const nextPadBottom = Math.max(18, Math.ceil(computed.requiredHeight - (stageEl.offsetHeight - 18)));
+    const nextPadRight = Math.max(basePadRight, Math.ceil(computed.requiredWidth - (stageEl.offsetWidth - basePadRight)));
+    const nextPadBottom = Math.max(basePadBottom, Math.ceil(computed.requiredHeight - (stageEl.offsetHeight - basePadBottom)));
 
     setRouteState((prev) => {
       const samePaths = prev.paths.length === computed.paths.length
@@ -158,11 +167,11 @@ function FlowDiagramSurface({
         paths: computed.paths,
         stageW: rawW,
         stageH: rawH,
-        padRight: Math.min(68, nextPadRight),
-        padBottom: Math.min(68, nextPadBottom),
+        padRight: Math.min(84, nextPadRight),
+        padBottom: Math.min(84, nextPadBottom),
       };
     });
-  }, [graph.edges, nodeColLookup, numCols, scale]);
+  }, [basePadBottom, basePadRight, density, graph.edges, nodeColLookup, numCols, scale]);
 
   useEffect(() => {
     setHoverTip('');
@@ -207,14 +216,27 @@ function FlowDiagramSurface({
     };
   }, [measureAndRoute, dark]);
 
+  const orderedEdgePaths = useMemo(() => {
+    const items = routeState.paths.map((edgePath) => {
+      const hit = isAllView || edgePath.paths.length === 0 || edgePath.paths.includes(activeView);
+      return { edgePath, hit };
+    });
+    // Render dimmed edges first and active edges last so active lines always cross cleanly on top
+    return items.sort((a, b) => Number(a.hit) - Number(b.hit) || a.edgePath.idx - b.edgePath.idx);
+  }, [activeView, isAllView, routeState.paths]);
+
   const showViewBar = views.length > 1 || Boolean(currentView?.badge);
   const captionText = fileError || hoverTip || currentView?.desc || '';
   const showBottomBar = Boolean(captionText || currentView?.tag);
-  const minStageWidth = numCols >= 4 ? `${numCols * minColPx + (numCols - 1) * 20 + 24}px` : undefined;
+  const colGapPx = isSpacious ? 52 : 36;
+  const minColPx = isSpacious ? 192 : 168;
+  const minStageWidth = numCols >= 3
+    ? `${numCols * minColPx + (numCols - 1) * colGapPx + basePadRight}px`
+    : undefined;
   const gridTemplate = `repeat(${numCols}, minmax(0, 1fr))`;
 
   return (
-    <div className="dbf-body">
+    <div className="dbf-body" data-density={density}>
       {showViewBar && (
         <div className="dbf-view-bar" data-no-stage-drag="">
           <div className="dbf-view-tabs" role={views.length > 1 ? 'tablist' : undefined}>
@@ -243,6 +265,7 @@ function FlowDiagramSurface({
         <div
           ref={stageRef}
           className="dbf-stage"
+          data-density={density}
           style={{
             minInlineSize: minStageWidth,
             paddingInlineEnd: `${routeState.padRight}px`,
@@ -323,39 +346,58 @@ function FlowDiagramSurface({
                   <marker
                     key={tone}
                     id={`${markerPrefix}-arrow-${tone}`}
-                    viewBox="0 0 10 10"
-                    refX="8.5"
+                    viewBox="0 0 12 10"
+                    refX="9.8"
                     refY="5"
-                    markerWidth="5.5"
-                    markerHeight="5.5"
+                    markerWidth="6.8"
+                    markerHeight="6"
                     orient="auto"
                   >
-                    <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill={cssVar} />
+                    <path d="M 1 1.3 L 10.5 5 L 1 8.7 L 3.1 5 Z" fill={cssVar} />
                   </marker>
                 ))}
               </defs>
-              {routeState.paths.map((edgePath) => {
-                const hit = isAllView || edgePath.paths.length === 0 || edgePath.paths.includes(activeView);
-                const edgeCls = [
-                  'dbf-edge',
-                  !hit ? 'is-dimmed' : '',
-                  !isAllView && hit ? 'is-anim' : '',
-                ].filter(Boolean).join(' ');
+              {orderedEdgePaths.map(({ edgePath, hit }) => {
+                const groupCls = hit ? 'dbf-edge-group' : 'dbf-edge-group is-dimmed';
+                const edgeCls = !isAllView && hit ? 'dbf-edge is-anim' : 'dbf-edge';
                 const stroke = TONE_VARS[edgePath.tone] || TONE_VARS.primary;
                 return (
-                  <path
-                    key={edgePath.idx}
-                    className={edgeCls}
-                    data-from={edgePath.from}
-                    data-to={edgePath.to}
-                    data-mode={edgePath.mode}
-                    d={edgePath.d}
-                    fill="none"
-                    stroke={stroke}
-                    strokeWidth="1.65"
-                    strokeDasharray={!(!isAllView && hit) && edgePath.dashed ? '4 3' : undefined}
-                    markerEnd={`url(#${markerPrefix}-arrow-${edgePath.tone})`}
-                  />
+                  <g key={edgePath.idx} className={groupCls}>
+                    <path
+                      className="dbf-edge-halo"
+                      d={edgePath.d}
+                      fill="none"
+                      stroke="var(--dbf-surface)"
+                      strokeWidth="5"
+                      strokeLinecap="butt"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      className={edgeCls}
+                      data-from={edgePath.from}
+                      data-to={edgePath.to}
+                      data-mode={edgePath.mode}
+                      d={edgePath.d}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth="1.65"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={!(!isAllView && hit) && edgePath.dashed ? '4.5 3.5' : undefined}
+                      markerEnd={`url(#${markerPrefix}-arrow-${edgePath.tone})`}
+                    />
+                    {edgePath.pStart && (
+                      <circle
+                        className="dbf-edge-dot"
+                        cx={edgePath.pStart.x}
+                        cy={edgePath.pStart.y}
+                        r="2.35"
+                        fill={stroke}
+                        stroke="var(--dbf-surface)"
+                        strokeWidth="1"
+                      />
+                    )}
+                  </g>
                 );
               })}
             </svg>
@@ -463,7 +505,7 @@ function FlowZoomModal({
               activeView={activeView}
               setActiveView={setActiveView}
               scale={scaleReadout / 100}
-              minColPx={156}
+              density="spacious"
               workspaceCwd={workspaceCwd}
               filePath={filePath}
               openFile={openFile}
@@ -510,6 +552,7 @@ export function FlowDiagramBlock({
 
   const headerTitle = (parsed.ok && parsed.graph.title) || labels.flowDiagram || 'Flow Diagram';
   const showDiagram = mode === 'diagram' && parsed.ok;
+  const inlineDensity = parsed.ok && parsed.graph.mode === 'standalone' ? 'spacious' : 'balanced';
 
   return (
     <div className="dbf-card" data-flow-diagram-block="" {...anchorProps}>
@@ -569,6 +612,7 @@ export function FlowDiagramBlock({
           activeView={activeView}
           setActiveView={setActiveView}
           scale={1}
+          density={inlineDensity}
           workspaceCwd={workspaceCwd}
           filePath={filePath}
           openFile={openFile}

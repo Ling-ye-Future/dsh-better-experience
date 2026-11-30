@@ -223,7 +223,7 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
   }
 
   const suitePkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
-  assert.equal(suitePkg.version, '0.2.16');
+  assert.equal(suitePkg.version, '0.2.17');
   assert.equal(
     suitePkg.dsh.client.inject.includes('dsh-better-sidebar'),
     false,

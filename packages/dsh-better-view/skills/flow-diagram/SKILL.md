@@ -140,7 +140,8 @@ In Track 1, place ONLY valid JSON (no comments, no trailing commas, no `const GR
 - **`views`** *(optional)*: Filter tabs (`{ id, label, badge?, tag?, desc? }`). Include `"all"` first when multiple execution paths exist.
 - **`columns`** *(required)*: Ordered stages (`{ id, title, nodes: [...] }`).
   - Node fields: `id` (unique string), `title` (concise label, `<= 12` CJK chars), `metric` (short status tag), `metricTone` (`"primary" | "success" | "warning" | "error" | "muted"`), `lines` (`1–3` concise bullets), `row` (1-based grid row), `rowSpan` (integer), `dashed` (boolean), `surface` (`"card" | "secondary"`), `paths` (array of view IDs), `tip` (hover detail), and **`file`** (optional verified workspace-relative path with optional `#L10` or `#L10-L25` anchor for one-click source jump in Better Sidebar).
-- **`edges`**: Directed connections (`{ from, to, tone?, dashed?, route?, paths? }`). Leave `route` omitted or `"auto"` so the runtime automatically picks `"bezier"`, `"vertical"`, `"rail-right"`, or `"corridor-bottom"` based on live collision checks.
+- **`edges`**: Directed connections (`{ from, to, tone?, dashed?, route?, paths? }`). Leave `route` omitted or `"auto"` so the runtime automatically picks gentle `"bezier"` (same-row hops), `"step"` (cross-row rounded orthogonal step with per-gutter multi-lane separation), `"vertical"`, `"rail-right"`, or `"corridor-bottom"` based on live collision checks. Optional manual overrides: `"bezier" | "step" | "vertical" | "rail-right" | "corridor-bottom" | "corridor-top"`.
+- **`mode`** *(optional)*: `"inline"` (balanced `36px / 20px` spacing for Markdown/sidebar blocks) or `"standalone"` (spacious `52px / 24px` canvas for dedicated HTML previews and zoom modals).
 
 ---
 

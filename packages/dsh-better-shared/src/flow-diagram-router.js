@@ -4,7 +4,15 @@ export const MAX_FLOW_NODES = 120;
 export const MAX_FLOW_EDGES = 300;
 
 export const VALID_FLOW_TONES = new Set(['primary', 'success', 'warning', 'muted', 'error', 'foreground']);
-export const VALID_FLOW_ROUTES = new Set(['auto', 'bezier', 'vertical', 'rail-right', 'corridor-bottom', 'corridor-top']);
+export const VALID_FLOW_ROUTES = new Set([
+  'auto',
+  'bezier',
+  'step',
+  'vertical',
+  'rail-right',
+  'corridor-bottom',
+  'corridor-top',
+]);
 
 function cleanStr(val, maxLen = 240) {
   if (typeof val !== 'string' && typeof val !== 'number') return '';
@@ -209,7 +217,7 @@ export function hitsAnyObstacle(pts, rects, skipA, skipB, pad = 5) {
   return false;
 }
 
-export function roundedOrthogonalPath(rawPts, radius = 6) {
+export function roundedOrthogonalPath(rawPts, radius = 8) {
   const pts = [rawPts[0]];
   for (let i = 1; i < rawPts.length; i += 1) {
     if (Math.hypot(rawPts[i].x - pts[pts.length - 1].x, rawPts[i].y - pts[pts.length - 1].y) >= 1) {
@@ -239,7 +247,7 @@ export function roundedOrthogonalPath(rawPts, radius = 6) {
       d += ` L ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
       continue;
     }
-    const cr = Math.min(radius, len1 * 0.42, len2 * 0.42);
+    const cr = Math.min(radius, len1 * 0.44, len2 * 0.44);
     const ex = curr.x - (v1x / len1) * cr;
     const ey = curr.y - (v1y / len1) * cr;
     const fx = curr.x + (v2x / len2) * cr;
@@ -251,8 +259,9 @@ export function roundedOrthogonalPath(rawPts, radius = 6) {
   return d;
 }
 
-function sampleBezierPoints(p0, p3, factor = 0.45, minDx = 20) {
-  const dx = Math.max(minDx, Math.abs(p3.x - p0.x) * factor);
+function sampleBezierPoints(p0, p3, factor = 0.45, minDx = 16) {
+  const spanX = Math.abs(p3.x - p0.x);
+  const dx = Math.min(Math.max(minDx, spanX * factor), Math.max(minDx, spanX * 0.56));
   const c1 = { x: p0.x + dx, y: p0.y };
   const c2 = { x: p3.x - dx, y: p3.y };
   const samples = [];
@@ -291,10 +300,75 @@ function computeSideForMode(mode, src, dst, edgeFrom, rects) {
   return { srcSide: 'right', dstSide: 'left' };
 }
 
-export function computeFlowLayoutRoutes({ rects, numCols, edges }) {
+function allocateGutterLanes(segmentsByGutter, colMaxRight, colMinLeft, metrics) {
+  const xBySegId = new Map();
+  for (const [gutterIdx, segs] of segmentsByGutter.entries()) {
+    if (!segs || segs.length === 0) continue;
+    const ordered = [...segs].sort((a, b) => (
+      a.roleOrder - b.roleOrder
+      || a.minY - b.minY
+      || a.maxY - b.maxY
+      || a.planIdx - b.planIdx
+    ));
+
+    // Greedy interval coloring: segments whose Y intervals do not overlap (with 8px buffer)
+    // can share the same centered lane; overlapping vertical segments get distinct lanes.
+    const lanes = [];
+    for (const seg of ordered) {
+      let placedLane = -1;
+      for (let lIdx = 0; lIdx < lanes.length; lIdx += 1) {
+        const lane = lanes[lIdx];
+        if (seg.roleOrder >= lane.maxRoleOrder) {
+          const overlaps = lane.intervals.some(iv => seg.minY <= iv.maxY + 8 && seg.maxY >= iv.minY - 8);
+          if (!overlaps) {
+            placedLane = lIdx;
+            break;
+          }
+        }
+      }
+      if (placedLane === -1) {
+        placedLane = lanes.length;
+        lanes.push({ maxRoleOrder: seg.roleOrder, intervals: [] });
+      }
+      lanes[placedLane].maxRoleOrder = Math.max(lanes[placedLane].maxRoleOrder, seg.roleOrder);
+      lanes[placedLane].intervals.push({ minY: seg.minY, maxY: seg.maxY });
+      seg.laneIdx = placedLane;
+    }
+
+    const totalLanes = lanes.length;
+    const gapLeft = colMaxRight[gutterIdx];
+    const gapRight = colMinLeft[gutterIdx + 1];
+    const hasBounds = Number.isFinite(gapLeft) && Number.isFinite(gapRight) && gapRight > gapLeft;
+    const gapW = hasBounds ? gapRight - gapLeft : 36;
+    const gapMid = hasBounds ? (gapLeft + gapRight) / 2 : (Number.isFinite(gapLeft) ? gapLeft + 18 : 18);
+    const usableSpan = Math.max(0, gapW - metrics.gutterPad * 2);
+    const pitch = totalLanes > 1 ? Math.min(metrics.gutterPitch, usableSpan / (totalLanes - 1)) : 0;
+
+    for (const seg of ordered) {
+      const x = gapMid + (seg.laneIdx - (totalLanes - 1) / 2) * pitch;
+      xBySegId.set(seg.id, x);
+    }
+  }
+  return xBySegId;
+}
+
+export function computeFlowLayoutRoutes({ rects, numCols, edges, density = 'balanced' }) {
   if (!(rects instanceof Map) || rects.size === 0 || !Number.isInteger(numCols) || numCols <= 0) {
     return { paths: [], requiredWidth: 0, requiredHeight: 0 };
   }
+
+  const isSpacious = density === 'spacious';
+  const metrics = {
+    cornerRadius: isSpacious ? 8 : 7,
+    bottomBaseOffset: isSpacious ? 18 : 15,
+    bottomLanePitch: isSpacious ? 9 : 8,
+    topBaseOffset: isSpacious ? 16 : 13,
+    topLanePitch: isSpacious ? 9 : 8,
+    railBaseOffset: isSpacious ? 16 : 14,
+    railPitch: isSpacious ? 9 : 8,
+    gutterPad: isSpacious ? 10 : 8,
+    gutterPitch: isSpacious ? 9 : 7.5,
+  };
 
   const colMinLeft = Array(numCols).fill(Infinity);
   const colMaxRight = Array(numCols).fill(-Infinity);
@@ -337,12 +411,21 @@ export function computeFlowLayoutRoutes({ rects, numCols, edges }) {
           }
         }
         mode = blocked ? 'rail-right' : 'vertical';
-      } else if (dst.col > src.col) {
-        const estSrcY = Math.max(src.top + src.h * 0.2, Math.min(src.bottom - src.h * 0.2, dst.cy));
-        const estDstY = Math.max(dst.top + dst.h * 0.2, Math.min(dst.bottom - dst.h * 0.2, src.cy));
-        const p0 = { x: src.right + 1, y: estSrcY };
-        const p3 = { x: dst.left - 1, y: estDstY };
-        const samples = sampleBezierPoints(p0, p3, 0.45, 24);
+      } else if (dst.col === src.col + 1) {
+        const dy = Math.abs(dst.cy - src.cy);
+        const gentleThreshold = Math.max(34, Math.min(src.h, dst.h) * 0.42);
+        if (dy > gentleThreshold) {
+          mode = 'step';
+        } else {
+          const estSrcY = Math.max(src.top + src.h * 0.22, Math.min(src.bottom - src.h * 0.22, dst.cy));
+          const estDstY = Math.max(dst.top + dst.h * 0.22, Math.min(dst.bottom - dst.h * 0.22, src.cy));
+          const samples = sampleBezierPoints({ x: src.right + 1.5, y: estSrcY }, { x: dst.left - 1.5, y: estDstY }, 0.45, 16);
+          mode = hitsAnyObstacle(samples, rects, edge.from, edge.to, 5) ? 'step' : 'bezier';
+        }
+      } else if (dst.col > src.col + 1) {
+        const estSrcY = Math.max(src.top + src.h * 0.22, Math.min(src.bottom - src.h * 0.22, dst.cy));
+        const estDstY = Math.max(dst.top + dst.h * 0.22, Math.min(dst.bottom - dst.h * 0.22, src.cy));
+        const samples = sampleBezierPoints({ x: src.right + 1.5, y: estSrcY }, { x: dst.left - 1.5, y: estDstY }, 0.45, 22);
         mode = hitsAnyObstacle(samples, rects, edge.from, edge.to, 5) ? 'corridor-bottom' : 'bezier';
       } else {
         mode = 'corridor-bottom';
@@ -353,7 +436,7 @@ export function computeFlowLayoutRoutes({ rects, numCols, edges }) {
     plans.push({ idx, edge, src, dst, mode, srcSide, dstSide });
   }
 
-  // Pass 2: Port Slotting (distribute multiple anchors cleanly along middle 52%-64% of each card border)
+  // Pass 2: Port Slotting (distribute anchors cleanly inside safe middle band, away from rounded corners)
   const portBuckets = new Map();
   const addPort = (nodeId, side, plan, isSource, sortKey) => {
     const key = `${nodeId}:${side}`;
@@ -362,7 +445,7 @@ export function computeFlowLayoutRoutes({ rects, numCols, edges }) {
   };
 
   for (const p of plans) {
-    const srcSort = p.mode === 'corridor-bottom' ? 1e5 + p.dst.cy : p.dst.cy;
+    const srcSort = p.mode === 'corridor-bottom' ? 1e5 + p.dst.cx : p.dst.cy;
     const dstSort = p.mode === 'corridor-bottom' ? 1e5 + p.src.cx : p.src.cy;
     addPort(p.edge.from, p.srcSide, p, true, srcSort);
     addPort(p.edge.to, p.dstSide, p, false, dstSort);
@@ -375,40 +458,101 @@ export function computeFlowLayoutRoutes({ rects, numCols, edges }) {
     const side = key.slice(sepIdx + 1);
     const box = rects.get(nodeId);
     const n = items.length;
-    const span = n >= 3 ? 0.64 : 0.52;
+    const span = n >= 3 ? 0.54 : 0.42;
+    const padY = Math.min(12, box.h * 0.22);
+    const padX = Math.min(14, box.w * 0.2);
+
     for (let i = 0; i < n; i += 1) {
       const ratio = n === 1 ? 0.5 : (0.5 - span / 2) + (span * i) / (n - 1);
+      const yPos = Math.max(box.top + padY, Math.min(box.bottom - padY, box.top + box.h * ratio));
+      const xPos = Math.max(box.left + padX, Math.min(box.right - padX, box.left + box.w * ratio));
+      const outset = items[i].isSource ? 1.5 : 1.5;
       let pt;
-      if (side === 'right') pt = { x: box.right + 1, y: box.top + box.h * ratio };
-      else if (side === 'left') pt = { x: box.left - 1, y: box.top + box.h * ratio };
-      else if (side === 'bottom') pt = { x: box.left + box.w * ratio, y: box.bottom + 1 };
-      else pt = { x: box.left + box.w * ratio, y: box.top - 1 };
+      if (side === 'right') pt = { x: box.right + outset, y: yPos };
+      else if (side === 'left') pt = { x: box.left - outset, y: yPos };
+      else if (side === 'bottom') pt = { x: xPos, y: box.bottom + outset };
+      else pt = { x: xPos, y: box.top - outset };
 
       if (items[i].isSource) items[i].plan.pStart = pt;
       else items[i].plan.pEnd = pt;
     }
   }
 
-  // Pass 3: Build SVG paths & track corridor lane offsets so parallel bypass lanes never overlap
-  const railCountByCol = new Map();
+  // Pass 3a: Post-slotting collision check, corridor Y-lanes & gutter vertical segment registration
   let bottomLaneCount = 0;
   let topLaneCount = 0;
+  const segmentsByGutter = new Map();
+  const registerGutterSeg = (gutterIdx, seg) => {
+    if (gutterIdx < 0 || gutterIdx >= numCols - 1) return;
+    if (!segmentsByGutter.has(gutterIdx)) segmentsByGutter.set(gutterIdx, []);
+    segmentsByGutter.get(gutterIdx).push(seg);
+  };
+
+  for (const p of plans) {
+    if (p.mode === 'bezier') {
+      const samples = sampleBezierPoints(p.pStart, p.pEnd, 0.45, 16);
+      if (hitsAnyObstacle(samples, rects, p.edge.from, p.edge.to, 3)) {
+        p.mode = p.dst.col === p.src.col + 1 ? 'step' : 'corridor-bottom';
+      }
+    }
+
+    if (p.mode === 'corridor-bottom') {
+      p.yLane = globalMaxBottom + metrics.bottomBaseOffset + bottomLaneCount * metrics.bottomLanePitch;
+      bottomLaneCount += 1;
+      if (p.srcSide === 'right' && p.src.col < numCols - 1) {
+        registerGutterSeg(p.src.col, {
+          id: `src:${p.idx}`,
+          planIdx: p.idx,
+          roleOrder: 0,
+          minY: Math.min(p.pStart.y, p.yLane),
+          maxY: Math.max(p.pStart.y, p.yLane),
+        });
+      }
+      if (p.dstSide === 'left' && p.dst.col > 0) {
+        registerGutterSeg(p.dst.col - 1, {
+          id: `dst:${p.idx}`,
+          planIdx: p.idx,
+          roleOrder: 3,
+          minY: Math.min(p.pEnd.y, p.yLane),
+          maxY: Math.max(p.pEnd.y, p.yLane),
+        });
+      }
+    } else if (p.mode === 'corridor-top') {
+      p.yLane = Math.max(4, globalMinTop - metrics.topBaseOffset - topLaneCount * metrics.topLanePitch);
+      topLaneCount += 1;
+      if (p.dstSide === 'left' && p.dst.col > 0) {
+        registerGutterSeg(p.dst.col - 1, {
+          id: `dst:${p.idx}`,
+          planIdx: p.idx,
+          roleOrder: 3,
+          minY: Math.min(p.pEnd.y, p.yLane),
+          maxY: Math.max(p.pEnd.y, p.yLane),
+        });
+      }
+    } else if (p.mode === 'step') {
+      const gIdx = Math.min(p.src.col, p.dst.col);
+      registerGutterSeg(gIdx, {
+        id: `step:${p.idx}`,
+        planIdx: p.idx,
+        roleOrder: p.pEnd.y >= p.pStart.y ? 1 : 2,
+        minY: Math.min(p.pStart.y, p.pEnd.y),
+        maxY: Math.max(p.pStart.y, p.pEnd.y),
+      });
+    }
+  }
+
+  const gutterLaneX = allocateGutterLanes(segmentsByGutter, colMaxRight, colMinLeft, metrics);
+
+  // Pass 3b: Emit rounded orthogonal & Bezier SVG paths
+  const railCountByCol = new Map();
   let maxPathX = maxRight;
   let maxPathY = globalMaxBottom;
   const routedPaths = [];
 
   for (const p of plans) {
-    const { edge, src, dst, pStart, pEnd } = p;
-    let { mode } = p;
-
-    if (mode === 'bezier') {
-      const samples = sampleBezierPoints(pStart, pEnd, 0.45, 20);
-      if (hitsAnyObstacle(samples, rects, edge.from, edge.to, 3)) {
-        mode = 'corridor-bottom';
-      }
-    }
-
+    const { edge, src, dst, pStart, pEnd, mode } = p;
     let d = '';
+
     if (mode === 'vertical') {
       const midY = (pStart.y + pEnd.y) / 2;
       d = roundedOrthogonalPath([
@@ -416,29 +560,37 @@ export function computeFlowLayoutRoutes({ rects, numCols, edges }) {
         { x: pStart.x, y: midY },
         { x: pEnd.x, y: midY },
         pEnd,
-      ], 5);
+      ], 6);
+    } else if (mode === 'step') {
+      const fallbackMid = (colMaxRight[src.col] + colMinLeft[dst.col]) / 2;
+      const xStep = gutterLaneX.get(`step:${p.idx}`) ?? fallbackMid;
+      d = roundedOrthogonalPath([
+        pStart,
+        { x: xStep, y: pStart.y },
+        { x: xStep, y: pEnd.y },
+        pEnd,
+      ], metrics.cornerRadius);
     } else if (mode === 'rail-right') {
       const idxInCol = railCountByCol.get(src.col) || 0;
       railCountByCol.set(src.col, idxInCol + 1);
-      const xRail = colMaxRight[src.col] + 11 + idxInCol * 6;
-      maxPathX = Math.max(maxPathX, xRail + 4);
+      const xRail = colMaxRight[src.col] + metrics.railBaseOffset + idxInCol * metrics.railPitch;
+      maxPathX = Math.max(maxPathX, xRail + 6);
       d = roundedOrthogonalPath([
         pStart,
         { x: xRail, y: pStart.y },
         { x: xRail, y: pEnd.y },
         pEnd,
-      ], 6);
+      ], metrics.cornerRadius);
     } else if (mode === 'corridor-bottom') {
-      const yLane = globalMaxBottom + 8 + bottomLaneCount * 6;
-      bottomLaneCount += 1;
-      maxPathY = Math.max(maxPathY, yLane + 4);
+      const yLane = p.yLane;
+      maxPathY = Math.max(maxPathY, yLane + 6);
 
       const pts = [pStart];
       if (p.srcSide === 'right') {
-        const xSrcGap = src.col + 1 < numCols && Number.isFinite(colMinLeft[src.col + 1])
-          ? (colMaxRight[src.col] + colMinLeft[src.col + 1]) / 2
-          : colMaxRight[src.col] + 10;
-        maxPathX = Math.max(maxPathX, xSrcGap + 4);
+        const xSrcGap = src.col < numCols - 1
+          ? (gutterLaneX.get(`src:${p.idx}`) ?? (colMaxRight[src.col] + colMinLeft[src.col + 1]) / 2)
+          : colMaxRight[src.col] + metrics.railBaseOffset;
+        maxPathX = Math.max(maxPathX, xSrcGap + 6);
         pts.push({ x: xSrcGap, y: pStart.y }, { x: xSrcGap, y: yLane });
       } else {
         pts.push({ x: pStart.x, y: yLane });
@@ -447,19 +599,16 @@ export function computeFlowLayoutRoutes({ rects, numCols, edges }) {
       if (p.dstSide === 'bottom') {
         pts.push({ x: pEnd.x, y: yLane }, pEnd);
       } else {
-        const hasPrevCol = dst.col > 0 && Number.isFinite(colMaxRight[dst.col - 1]);
-        const gapW = hasPrevCol ? colMinLeft[dst.col] - colMaxRight[dst.col - 1] : 0;
-        const xDstGap = hasPrevCol
-          ? (gapW >= 14 ? colMinLeft[dst.col] - 7 : (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2)
-          : Math.max(2, colMinLeft[0] - 10);
+        const xDstGap = dst.col > 0
+          ? (gutterLaneX.get(`dst:${p.idx}`) ?? (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2)
+          : Math.max(4, colMinLeft[0] - 12);
         pts.push({ x: xDstGap, y: yLane }, { x: xDstGap, y: pEnd.y }, pEnd);
       }
-      d = roundedOrthogonalPath(pts, 6);
+      d = roundedOrthogonalPath(pts, metrics.cornerRadius);
     } else if (mode === 'corridor-top') {
-      const yLane = Math.max(2, globalMinTop - 10 - topLaneCount * 6);
-      topLaneCount += 1;
-      const xDstGap = dst.col > 0 && Number.isFinite(colMaxRight[dst.col - 1])
-        ? (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2
+      const yLane = p.yLane;
+      const xDstGap = dst.col > 0
+        ? (gutterLaneX.get(`dst:${p.idx}`) ?? (colMaxRight[dst.col - 1] + colMinLeft[dst.col]) / 2)
         : 4;
       d = roundedOrthogonalPath([
         pStart,
@@ -467,9 +616,10 @@ export function computeFlowLayoutRoutes({ rects, numCols, edges }) {
         { x: xDstGap, y: yLane },
         { x: xDstGap, y: pEnd.y },
         pEnd,
-      ], 6);
+      ], metrics.cornerRadius);
     } else {
-      const dx = Math.max(18, Math.abs(pEnd.x - pStart.x) * 0.44);
+      const spanX = Math.abs(pEnd.x - pStart.x);
+      const dx = Math.min(Math.max(16, spanX * 0.45), Math.max(16, spanX * 0.56));
       d = `M ${pStart.x.toFixed(1)} ${pStart.y.toFixed(1)} C ${(pStart.x + dx).toFixed(1)} ${pStart.y.toFixed(1)}, ${(pEnd.x - dx).toFixed(1)} ${pEnd.y.toFixed(1)}, ${pEnd.x.toFixed(1)} ${pEnd.y.toFixed(1)}`;
     }
 
@@ -482,13 +632,15 @@ export function computeFlowLayoutRoutes({ rects, numCols, edges }) {
       dashed: edge.dashed === true,
       paths: edge.paths || [],
       label: edge.label || '',
+      pStart: { x: +pStart.x.toFixed(1), y: +pStart.y.toFixed(1) },
+      pEnd: { x: +pEnd.x.toFixed(1), y: +pEnd.y.toFixed(1) },
       d,
     });
   }
 
   return {
     paths: routedPaths,
-    requiredWidth: Math.ceil(maxPathX + 6),
-    requiredHeight: Math.ceil(maxPathY + 6),
+    requiredWidth: Math.ceil(maxPathX + 8),
+    requiredHeight: Math.ceil(maxPathY + 8),
   };
 }

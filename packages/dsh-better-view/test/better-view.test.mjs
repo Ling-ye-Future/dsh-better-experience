@@ -1152,10 +1152,49 @@ test('flow-diagram router computes obstacle-avoiding bezier, rail-right, and non
   assert.equal(routed.paths[1].mode, 'corridor-bottom');
   assert.equal(routed.paths[2].mode, 'rail-right');
   assert.equal(routed.paths[3].mode, 'corridor-bottom');
-  // Verify the two bottom corridors occupy distinct Y lanes (216 vs 222)
+  assert.ok(routed.paths.every(p => p.pStart && p.pEnd), 'Every routed path must expose pStart and pEnd anchor coordinates');
+  // Verify the two bottom corridors occupy distinct Y lanes
   assert.notEqual(routed.paths[1].d, routed.paths[3].d);
   assert.ok(routed.requiredHeight > 208);
   assert.ok(routed.requiredWidth > 420);
+
+  // Verify adjacent-column steep cross-row hops use 'step' and multi-lane gutter allocation prevents X overlap
+  const gutterRects = new Map([
+    ['c0r1', box(0, 0, 20, 180, 68)],
+    ['c1r1', box(1, 232, 20, 180, 68)],
+    ['c1r2', box(1, 232, 112, 180, 68)],
+    ['c1r3', box(1, 232, 204, 180, 68)],
+    ['c2r1', box(2, 464, 20, 180, 68)],
+    ['c2r2', box(2, 464, 112, 180, 68)],
+    ['c2r3', box(2, 464, 204, 180, 68)],
+  ]);
+  const gutterRouted = computeFlowLayoutRoutes({
+    rects: gutterRects,
+    numCols: 3,
+    density: 'spacious',
+    edges: [
+      { from: 'c1r1', to: 'c2r1', tone: 'primary' }, // Same row -> gentle bezier
+      { from: 'c1r2', to: 'c2r3', tone: 'warning' }, // Steep down in gutter 1 -> step lane 0
+      { from: 'c1r3', to: 'c2r2', tone: 'primary' }, // Steep up in gutter 1 -> step lane 1
+      { from: 'c0r1', to: 'c2r1', tone: 'success' }, // Blocked by c1r1 -> corridor-bottom climbing gutter 1 -> lane 2
+    ],
+  });
+  assert.equal(gutterRouted.paths[0].mode, 'bezier');
+  assert.equal(gutterRouted.paths[1].mode, 'step');
+  assert.equal(gutterRouted.paths[2].mode, 'step');
+  assert.equal(gutterRouted.paths[3].mode, 'corridor-bottom');
+
+  // Extract vertical X coordinates inside gutter 1 (between 412 and 464) from SVG path commands
+  const extractVerticalXInGutter = (d) => {
+    const nums = [...d.matchAll(/L\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map(m => Number(m[1]));
+    const inGutter = nums.filter(x => x > 416 && x < 460);
+    assert.ok(inGutter.length > 0, `Expected vertical lane X inside gutter [416, 460] for path: ${d}`);
+    return inGutter[inGutter.length - 1];
+  };
+  const xDown = extractVerticalXInGutter(gutterRouted.paths[1].d);
+  const xUp = extractVerticalXInGutter(gutterRouted.paths[2].d);
+  const xClimb = extractVerticalXInGutter(gutterRouted.paths[3].d);
+  assert.ok(xDown < xUp && xUp < xClimb, `Expected ordered distinct gutter X lanes, got ${xDown}, ${xUp}, ${xClimb}`);
 });
 
 test('bundled flow-diagram skill, offline HTML template, and /flow-diagram command contain zero external CDN dependencies', async () => {

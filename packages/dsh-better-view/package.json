@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-view",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "description": "Antigravity-inspired Markdown, Artifact, Workflow, Skill, and Rule previews for DSH with Better Sidebar, including Flow Diagrams, Mermaid, KaTeX, Carousels, annotations, and dual preview/edit mode.",
   "type": "module",

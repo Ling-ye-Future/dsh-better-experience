@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-plan",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "private": true,
   "description": "Antigravity-inspired plan previews for DSH with Better Sidebar, including Flow Diagrams, Mermaid, math, syntax highlighting, safe workspace links, and tiered plan-mode structure guidance.",
   "type": "module",
