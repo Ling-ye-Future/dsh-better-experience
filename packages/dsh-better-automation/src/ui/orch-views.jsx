@@ -1405,8 +1405,11 @@ function useOrchSelection(model) {
     },
     onDoubleClick: (ev) => {
       ev.stopPropagation();
-      if (node.kind === 'archive' && node.archivedItems?.[0]) {
-        onDoubleOpen?.(node.archivedItems[0]);
+      if (node.kind === 'archive' && Array.isArray(node.archivedItems) && node.archivedItems.length > 0) {
+        const picked = (lockedId === node.id && node.archivedItems[archiveIdx])
+          ? node.archivedItems[archiveIdx]
+          : node.archivedItems[0];
+        onDoubleOpen?.(picked);
       } else {
         onDoubleOpen?.(node);
       }
@@ -1668,11 +1671,12 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
   const hasDownstreamHub = downstreamGroups.length > 0;
   const hasAnyLocalGroups = corridors.some(cor => cor.localGroups.length > 0);
 
-  const feederPitch = 48;
-  const branchPitch = 46;
+  const feederPitch = 50;
+  const branchPitch = 50;
+  const subPitch = 54;
   const localGroupPitch = 38;
-  const corridorGap = 30;
-  let cursorY = 44;
+  const corridorGap = 32;
+  let cursorY = 46;
 
   const laidCorridors = corridors.map((cor) => {
     const feederHalf = cor.triggers.length > 0
@@ -1684,12 +1688,12 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
     const upperHalf = Math.max(
       feederHalf,
       localGroupHalf,
-      cor.upperBranches.length > 0 ? cor.upperBranches.length * branchPitch + 34 : 44,
+      cor.upperBranches.length > 0 ? cor.upperBranches.length * branchPitch + 36 : 46,
     );
     const lowerHalf = Math.max(
       feederHalf,
       localGroupHalf,
-      cor.subagents.length > 0 ? cor.subagents.length * branchPitch + 34 : 42,
+      cor.subagents.length > 0 ? cor.subagents.length * subPitch + 34 : 44,
     );
     const trunkY = cursorY + upperHalf;
     const bottomY = trunkY + lowerHalf;
@@ -1706,32 +1710,35 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
   const lastTrunkY = laidCorridors[laidCorridors.length - 1]?.trunkY || firstTrunkY;
   const midHubY = Math.round((firstTrunkY + lastTrunkY) / 2);
 
-  const groupPitch = 58;
-  const groupStartTop = midHubY - ((Math.max(1, downstreamGroups.length) - 1) * groupPitch) / 2;
+  const groupPitch = 92;
+  const groupStartTop = Math.max(
+    68,
+    Math.round(midHubY - ((Math.max(1, downstreamGroups.length) - 1) * groupPitch) / 2),
+  );
   const groupMaxBottom = hasDownstreamHub
-    ? Math.round(groupStartTop + (downstreamGroups.length - 1) * groupPitch + 46)
+    ? Math.round(groupStartTop + (downstreamGroups.length - 1) * groupPitch + 48)
     : 0;
-  const svgH = Math.max(236, cursorY - corridorGap + 28, groupMaxBottom + 16);
+  const svgH = Math.max(244, cursorY - corridorGap + 30, groupMaxBottom + 18);
 
-  const feederX = 38;
-  const mergeX = 226;
-  const stubStartX = 198;
-  const mainX = 336;
-  const forkStartX = 398;
-  const upperStationX = 466;
-  const subStationX = 448;
-  const subMergeX = 550;
+  const feederDotX = 176;
+  const stubStartX = 204;
+  const mergeX = 234;
+  const mainX = 352;
+  const forkStartX = 468;
+  const upperBaseX = 528;
+  const subMidX = 576;
+  const subZoneEndX = 716;
 
   const capW = 164;
   const capH = 30;
-  const yardIn = hasAnyLocalGroups ? 562 : subMergeX;
-  const yardCx = hasAnyLocalGroups ? 672 : subMergeX;
-  const yardOut = hasAnyLocalGroups ? 782 : subMergeX;
-  const supX = hasAnyLocalGroups ? 846 : 626;
-  const hubX = hasAnyLocalGroups ? 1004 : 804;
+  const yardIn = hasAnyLocalGroups ? 728 : subZoneEndX;
+  const yardCx = hasAnyLocalGroups ? 838 : subZoneEndX;
+  const yardOut = hasAnyLocalGroups ? 948 : subZoneEndX;
+  const supX = hasAnyLocalGroups ? 1018 : 776;
+  const hubX = hasAnyLocalGroups ? 1196 : 956;
   const worldW = hasAnyLocalGroups
-    ? (hasDownstreamHub ? 1116 : 932)
-    : (hasDownstreamHub ? 920 : 728);
+    ? (hasDownstreamHub ? 1316 : 1106)
+    : (hasDownstreamHub ? 1076 : 868);
 
   return (
     <PanZoomSvgFrame
@@ -1748,7 +1755,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
         preserveAspectRatio="xMidYMid meet"
       >
         <text x="30" y="22" className="dad-metro-zone">{t('orchMetroZoneFeeders')}</text>
-        <text x="286" y="22" className="dad-metro-zone">{t('orchMetroZoneTrunk')}</text>
+        <text x={mainX} y="22" textAnchor="middle" className="dad-metro-zone">{t('orchMetroZoneTrunk')}</text>
         {hasAnyLocalGroups && (
           <text x={yardCx} y="22" textAnchor="middle" className="dad-metro-zone">{t('orchMetroZoneLocalGroups')}</text>
         )}
@@ -1766,7 +1773,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
               key={`sep_${cor.id}`}
               x1="26"
               y1={sepY}
-              x2={supX + 36}
+              x2={supX + 42}
               y2={sepY}
               className="dad-metro-lane-sep"
             />
@@ -1774,24 +1781,25 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
         })}
 
         {/* Per-Corridor Tracks (Feeders -> Main Trunk -> Sidechat/Subagent Forks -> Local Group Council Island -> Supervisor Gate) */}
-        {laidCorridors.map((cor) => {
+        {laidCorridors.map((cor, corIdx) => {
           const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
           const hasFeeders = cor.triggers.length > 0;
           const feederStartTop = trunkY - ((cor.triggers.length - 1) * feederPitch) / 2;
           const trunkStartX = hasFeeders ? mergeX : stubStartX;
           const localCount = cor.localGroups.length;
           const capX = Math.round(yardCx - capW / 2);
+          const busX = supX + 58 + (corIdx % 4) * 5;
 
           return (
             <g key={`cor_tracks_${cor.id}`}>
-              {/* Left Feeder Tracks merging at 45° into this corridor's Main Trunk */}
+              {/* Left Feeder Tracks starting from feederDotX (text sits cleanly on the left with zero line overlap) */}
               {cor.triggers.map((node, idx) => {
                 const fy = Math.round(feederStartTop + idx * feederPitch);
                 const dy = Math.abs(trunkY - fy);
-                const diag = Math.min(dy, 54);
+                const diag = Math.min(dy, 42);
                 const pts = dy < 2
-                  ? [[feederX, fy], [mergeX, trunkY]]
-                  : [[feederX, fy], [mergeX - diag - 12, fy], [mergeX - 12, trunkY], [mergeX, trunkY]];
+                  ? [[feederDotX, fy], [mergeX, trunkY]]
+                  : [[feederDotX, fy], [mergeX - diag - 8, fy], [mergeX - 8, trunkY], [mergeX, trunkY]];
                 return (
                   <path
                     key={`ftrk_${node.id}`}
@@ -1805,11 +1813,12 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 );
               })}
 
-              {/* Upper 45° Fork Tracks (Sidechats ONLY — dead-end exploration threads) */}
+              {/* Upper 45° Fork Tracks (Sidechats ONLY — terminates AT station dot so zero line crosses text!) */}
               {cor.upperBranches.map((ub, idx) => {
                 const sy = trunkY - 52 - idx * branchPitch;
-                const diag = Math.min(Math.abs(trunkY - sy), 48);
-                const pts = [[forkStartX, trunkY], [forkStartX + 10, trunkY], [forkStartX + 10 + diag, sy], [upperStationX + 68, sy]];
+                const fStart = forkStartX + idx * 14;
+                const uStopX = upperBaseX + idx * 14;
+                const pts = [[fStart, trunkY], [fStart + 8, trunkY], [uStopX - 10, sy], [uStopX, sy]];
                 return (
                   <path
                     key={`ubtrk_${ub.id}`}
@@ -1823,21 +1832,33 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 );
               })}
 
-              {/* Lower 45° Subagent Loop Tracks (Merge back into corridor trunk before Council Island / Supervisor!) */}
+              {/* Subagent Option B: Independent Parallel Nested Trapezoid Loops with Station Dot at Exact Center */}
               {cor.subagents.map((sub, idx) => {
-                const subY = trunkY + 52 + idx * branchPitch;
-                const diag = Math.min(Math.abs(subY - trunkY), 48);
-                const outPts = [[forkStartX + 6, trunkY], [forkStartX + 16, trunkY], [forkStartX + 16 + diag, subY], [subStationX, subY]];
-                const retPts = sub.isCompleted
-                  ? [[subStationX, subY], [subMergeX - diag - 8, subY], [subMergeX - 8, trunkY], [subMergeX, trunkY]]
-                  : [[subStationX, subY], [subStationX + 62, subY]];
+                const subY = trunkY + 54 + idx * subPitch;
+                const dy = subY - trunkY;
+                const halfFlat = 66 + idx * 6;
+                const diagDx = Math.min(68, Math.round(dy * 0.36));
+                const leftCornerX = subMidX - halfFlat;
+                const rightCornerX = subMidX + halfFlat;
+                const startX = leftCornerX - diagDx;
+                const endX = rightCornerX + diagDx;
+                const outPts = [[startX, trunkY], [leftCornerX, subY], [subMidX, subY]];
+                const retPts = [[subMidX, subY], [rightCornerX, subY], [endX, trunkY]];
+                const isArch = sub.kind === 'archive';
                 return (
-                  <g key={`subtrk_${sub.id}`}>
+                  <g
+                    key={`subtrk_${sub.id}`}
+                    data-sub-loop="trapezoid"
+                    data-left-x={leftCornerX}
+                    data-mid-x={subMidX}
+                    data-right-x={rightCornerX}
+                  >
                     <path
                       d={roundedMetroPolyline(outPts, 10)}
                       className="dad-metro-track"
                       data-role={sub.role}
                       data-state={sub.visualState}
+                      data-dashed={String(isArch)}
                       data-animated={String(Boolean(sub.isLive))}
                     />
                     <path
@@ -1845,7 +1866,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                       className="dad-metro-track"
                       data-role={sub.role}
                       data-state="muted"
-                      data-dashed={String(!sub.isCompleted)}
+                      data-dashed={String(!sub.isCompleted || isArch)}
                     />
                   </g>
                 );
@@ -1915,7 +1936,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 />
               )}
 
-              {/* Post-Supervisor Tail or 45° Convergence into Downstream Group Hub */}
+              {/* Post-Supervisor Collector Bus -> Horizontal Entry into Downstream Group Hub (Zero pill/text intersection!) */}
               {!hasDownstreamHub ? (
                 <path
                   d={`M ${supX + 13} ${trunkY} L ${supX + 76} ${trunkY}`}
@@ -1929,23 +1950,10 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 downstreamGroups.map((grp, gIdx) => {
                   const gy = Math.round(groupStartTop + gIdx * groupPitch);
                   const dy = Math.abs(gy - trunkY);
-                  const sign = gy >= trunkY ? 1 : -1;
-                  const maxDiag = hubX - (supX + 34);
-                  let pts;
-                  if (dy < 2) {
-                    pts = [[supX + 13, trunkY], [hubX, gy]];
-                  } else if (dy <= maxDiag) {
-                    pts = [[supX + 13, trunkY], [hubX - dy, trunkY], [hubX, gy]];
-                  } else {
-                    const riserX = supX + 28;
-                    const diagSpan = hubX - riserX;
-                    pts = [
-                      [supX + 13, trunkY],
-                      [riserX, trunkY],
-                      [riserX, gy - sign * diagSpan],
-                      [hubX, gy],
-                    ];
-                  }
+                  const hubPortX = grp.isConvergedHub ? hubX - 15 : hubX - 9;
+                  const pts = dy < 2
+                    ? [[supX + 13, trunkY], [hubPortX, gy]]
+                    : [[supX + 13, trunkY], [busX, trunkY], [busX, gy], [hubPortX, gy]];
                   return (
                     <path
                       key={`conv_${cor.id}_${grp.id}`}
@@ -1990,7 +1998,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
 
           return (
             <g key={`cor_stops_${cor.id}`}>
-              {/* Feeder Stations (Bot / Patrol) */}
+              {/* Feeder Stations (Bot / Patrol): Text placed to LEFT of ring so track never passes through text */}
               {cor.triggers.map((node, idx) => {
                 const fy = Math.round(feederStartTop + idx * feederPitch);
                 return (
@@ -2004,27 +2012,29 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                     data-active={String(activeId === node.id)}
                     {...bindItemEvents(node, onOpenNode)}
                   >
-                    {node.isLive && <circle cx={feederX} cy={fy} r="10.5" className="dad-metro-halo" />}
-                    <circle cx={feederX} cy={fy} r="6" className="dad-metro-ring" />
+                    {node.isLive && <circle cx={feederDotX} cy={fy} r="10.5" className="dad-metro-halo" />}
+                    <circle cx={feederDotX} cy={fy} r="6" className="dad-metro-ring" />
                     <text
-                      x={feederX + 13}
-                      y={fy - 3}
+                      x={feederDotX - 12}
+                      y={fy - 2}
+                      textAnchor="end"
                       className="dad-metro-title"
                       data-accent-text={String(Boolean(node.isLive))}
                       data-muted={String(Boolean(node.isCompleted))}
                     >
-                      {truncateChars(node.unitPrefix ? `${node.unitPrefix} · ${node.shortTitle}` : node.shortTitle, 14)}
+                      {truncateChars(node.unitPrefix ? `${node.unitPrefix} · ${node.shortTitle}` : node.shortTitle, 15)}
                     </text>
-                    <text x={feederX + 13} y={fy + 13} className="dad-metro-sub">
+                    <text x={feederDotX - 12} y={fy + 13} textAnchor="end" className="dad-metro-sub">
                       {truncateChars(node.sub, 18)}
                     </text>
                   </g>
                 );
               })}
 
-              {/* Upper Branch Stations (Sidechats ONLY: `↖` circular station) */}
+              {/* Upper Branch Stations (Sidechats ONLY: `↖` circular terminal station, pure text on right) */}
               {cor.upperBranches.map((ub, idx) => {
                 const sy = trunkY - 52 - idx * branchPitch;
+                const uStopX = upperBaseX + idx * 14;
                 return (
                   <g
                     key={ub.id}
@@ -2037,28 +2047,28 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                     data-active={String(activeId === ub.id)}
                     {...bindItemEvents(ub, onOpenNode)}
                   >
-                    {ub.isLive && <circle cx={upperStationX} cy={sy} r="10" className="dad-metro-halo" />}
-                    <circle cx={upperStationX} cy={sy} r="5.6" className="dad-metro-ring" />
+                    {ub.isLive && <circle cx={uStopX} cy={sy} r="10" className="dad-metro-halo" />}
+                    <circle cx={uStopX} cy={sy} r="5.6" className="dad-metro-ring" />
                     <text
-                      x={upperStationX + 11}
-                      y={sy - 3}
+                      x={uStopX + 11}
+                      y={sy - 2}
                       className="dad-metro-title"
                       data-accent-text={String(Boolean(ub.isLive || ub.visualState === 'critical'))}
                       data-muted={String(Boolean(ub.isCompleted))}
                     >
-                      {truncateChars(`↖ ${ub.shortTitle}`, 14)}
+                      {truncateChars(`↖ ${ub.shortTitle}`, 15)}
                     </text>
-                    <text x={upperStationX + 11} y={sy + 12} className="dad-metro-sub">
-                      {truncateChars(ub.sub, 16)}
+                    <text x={uStopX + 11} y={sy + 13} className="dad-metro-sub">
+                      {truncateChars(ub.sub, 17)}
                     </text>
                   </g>
                 );
               })}
 
-              {/* Subagent Lower Stations */}
+              {/* Subagent Lower Stations (Option B: Centered at subMidX, title above dot, status below dot) */}
               {cor.subagents.map((sub, idx) => {
-                const subY = trunkY + 52 + idx * branchPitch;
-                const subCaption = sub.isCompleted
+                const subY = trunkY + 54 + idx * subPitch;
+                const subCaption = (sub.isCompleted && sub.kind !== 'archive')
                   ? `${t('orchMergedSub')} · #${sub.subagent?.turnCount || 1}`
                   : sub.sub;
                 return (
@@ -2067,23 +2077,26 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                     role="button"
                     tabIndex={0}
                     className="dad-metro-stop"
+                    data-kind="subagent-loop-stop"
                     data-role={sub.role}
                     data-state={sub.visualState}
                     data-active={String(activeId === sub.id)}
                     {...bindItemEvents(sub, onOpenNode)}
                   >
-                    {sub.isLive && <circle cx={subStationX} cy={subY} r="10.5" className="dad-metro-halo" />}
-                    <circle cx={subStationX} cy={subY} r="5.6" className="dad-metro-ring" />
+                    {sub.isLive && <circle cx={subMidX} cy={subY} r="10.5" className="dad-metro-halo" />}
+                    <circle cx={subMidX} cy={subY} r="6" className="dad-metro-ring" />
+                    {sub.isLive && <circle cx={subMidX} cy={subY} r="2.4" className="dad-metro-core" />}
                     <text
-                      x={subStationX + 11}
-                      y={subY - 3}
+                      x={subMidX}
+                      y={subY - 10}
+                      textAnchor="middle"
                       className="dad-metro-title"
                       data-accent-text={String(Boolean(sub.isLive || sub.visualState === 'critical'))}
                       data-muted={String(Boolean(sub.isCompleted))}
                     >
                       {truncateChars(`↳ ${sub.shortTitle || sub.title}`, 15)}
                     </text>
-                    <text x={subStationX + 11} y={subY + 12} className="dad-metro-sub">
+                    <text x={subMidX} y={subY + 18} textAnchor="middle" className="dad-metro-sub">
                       {truncateChars(subCaption, 17)}
                     </text>
                   </g>
@@ -2115,7 +2128,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 )}
                 <circle cx={mainX} cy={trunkY} r={cor.isCurrent ? '10.2' : '9'} className="dad-metro-ring" />
                 <circle cx={mainX} cy={trunkY} r="4" className="dad-metro-core" />
-                <text x={mainX} y={trunkY - 19} textAnchor="middle" className="dad-metro-title" data-accent-text="true">
+                <text x={mainX} y={trunkY - 19} textAnchor="middle" className="dad-metro-title" data-pill-text="true" data-accent-text="true">
                   {mainLabel}
                 </text>
                 <text x={mainX} y={trunkY + 24} textAnchor="middle" className="dad-metro-sub">
@@ -2271,6 +2284,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 y={gy - 22}
                 textAnchor="middle"
                 className="dad-metro-title"
+                data-pill-text="true"
                 data-accent-text={String(Boolean(grp.isLive || grp.isConvergedHub || grp.visualState === 'warn'))}
                 data-muted={String(Boolean(grp.isCompleted && !grp.isConvergedHub))}
               >

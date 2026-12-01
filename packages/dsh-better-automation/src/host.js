@@ -294,6 +294,7 @@ class SessionLineageTracker {
             kind: 'sidechat-start',
             unit: 'sidechat',
             sidechatId: node.id,
+            parentSession: node.parentSession || rootSessionId,
             text: `侧边对话「${label}」开始回复（第 ${node.turnCount} 轮）`,
             createdAt: nowIso,
           });
@@ -304,6 +305,7 @@ class SessionLineageTracker {
             kind: 'subagent-start',
             unit: 'subagent',
             subagentId: node.id,
+            parentSession: node.parentSession || rootSessionId,
             preset: node.agentPreset || 'subagent',
             text: `派生子代理「${label}」开始执行（第 ${node.turnCount} 轮）`,
             createdAt: nowIso,
@@ -325,6 +327,7 @@ class SessionLineageTracker {
             kind: abnormal ? 'sidechat-error' : 'sidechat-end',
             unit: 'sidechat',
             sidechatId: node.id,
+            parentSession: node.parentSession || rootSessionId,
             text: abnormal
               ? `侧边对话「${label}」回合中止（${node.lastEndReason}）`
               : `侧边对话「${label}」完成第 ${node.turnCount || 1} 轮回复`,
@@ -337,6 +340,7 @@ class SessionLineageTracker {
             kind: abnormal ? 'subagent-error' : 'subagent-end',
             unit: 'subagent',
             subagentId: node.id,
+            parentSession: node.parentSession || rootSessionId,
             preset: node.agentPreset || 'subagent',
             text: abnormal
               ? `子代理「${label}」回合中止（${node.lastEndReason}）`

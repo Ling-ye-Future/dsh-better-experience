@@ -1379,6 +1379,14 @@
   font-weight: 600;
 }
 
+.dad-metro-title:not(.dad-metro-capsule-title):not([data-pill-text="true"]),
+.dad-metro-sub:not(.dad-metro-capsule-sub) {
+  paint-order: stroke fill;
+  stroke: var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.96));
+  stroke-width: 3.2px;
+  stroke-linejoin: round;
+}
+
 .dad-metro-title[data-accent-text="true"] {
   fill: var(--dad-item-color, var(--dsw-alias-label-primary));
 }

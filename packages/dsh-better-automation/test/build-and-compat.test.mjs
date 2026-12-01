@@ -939,20 +939,103 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(convMetroHtml, /死信队列重试策略/);
     assert.match(convMetroHtml, /汇聚 ×3/);
 
-    // Verify Option A horizontal station ordering: Main Hub < Local Group Capsule < Supervisor Gate < Converged Hub!
+    // Verify Option B centered subagent loop + Option A horizontal station ordering:
+    // Main Hub < Subagent Loop Midpoint < Local Group Capsule < Supervisor Gate < Converged Hub!
     const mainHubMatch = /data-kind="main-hub"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
+    const subLoopMatch = /data-sub-loop="trapezoid"\s+data-left-x="(\d+(?:\.\d+)?)"\s+data-mid-x="(\d+(?:\.\d+)?)"\s+data-right-x="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
+    const subStopMatch = /data-kind="subagent-loop-stop"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"\s+cy="(\d+(?:\.\d+)?)"\s+r="6"/.exec(convMetroHtml);
     const localGrpMatch = /data-kind="local-group"[\s\S]*?<rect x="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
     const supGateMatch = /data-kind="supervise-gate"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
     const convHubMatch = /data-kind="converged-hub"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
-    assert.ok(mainHubMatch && localGrpMatch && supGateMatch && convHubMatch, 'Metro must render main-hub, local-group, supervise-gate, and converged-hub');
+    assert.ok(
+      mainHubMatch && subLoopMatch && subStopMatch && localGrpMatch && supGateMatch && convHubMatch,
+      'Metro must render main-hub, centered subagent trapezoid loop, local-group, supervise-gate, and converged-hub',
+    );
+    const subLeftX = Number(subLoopMatch[1]);
+    const subMidX = Number(subLoopMatch[2]);
+    const subRightX = Number(subLoopMatch[3]);
+    const subStopCx = Number(subStopMatch[1]);
+    assert.equal(subMidX, (subLeftX + subRightX) / 2, 'Subagent loop midpoint must sit dead-center on the trapezoid base');
+    assert.equal(subStopCx, subMidX, 'Subagent station dot cx must sit at the exact center of the bypass loop');
+
     const xMain = Number(mainHubMatch[1]);
     const xLocalGrp = Number(localGrpMatch[1]);
     const xSupGate = Number(supGateMatch[1]);
     const xConvHub = Number(convHubMatch[1]);
     assert.ok(
-      xMain < xLocalGrp && xLocalGrp < xSupGate && xSupGate < xConvHub,
-      `Metro Option A X order violated: main(${xMain}) < localGroup(${xLocalGrp}) < supervise(${xSupGate}) < convergedHub(${xConvHub})`,
+      xMain < subMidX && subMidX < xLocalGrp && xLocalGrp < xSupGate && xSupGate < xConvHub,
+      `Metro X order violated: main(${xMain}) < subagentMid(${subMidX}) < localGroup(${xLocalGrp}) < supervise(${xSupGate}) < convergedHub(${xConvHub})`,
     );
+
+    // Verify archived subagents (> 2 completed) render clean `已完成` subtitle (NOT `已完成并合流 · #1`)
+    // AND multiple converged group hubs maintain >= 90px vertical clearance without overlapping pills!
+    const secondConvergedDebate = {
+      ...convergedDebateRecord,
+      id: 'grp_converged_2',
+      topic: '二期跨仓容灾演练会诊',
+    };
+    const multiHubAndArchiveOrch = {
+      ...multiSessionOrch,
+      subagents: [
+        { id: 'sub-gw-done-1', parentSession: 'sess-e2e', agentPreset: 'explore', title: '子代理一', isTurnActive: false, turnCount: 1 },
+        { id: 'sub-gw-done-2', parentSession: 'sess-e2e', agentPreset: 'explore', title: '子代理二', isTurnActive: false, turnCount: 1 },
+        { id: 'sub-gw-done-3', parentSession: 'sess-e2e', agentPreset: 'explore', title: '子代理三', isTurnActive: false, turnCount: 1 },
+      ],
+    };
+    const multiHubMetroHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'metro',
+        initialActiveDebate: convergedDebateRecord,
+        initialRecentDebates: [convergedDebateRecord, secondConvergedDebate, feLocalGroupSummary],
+        initialSessionOrch: multiHubAndArchiveOrch,
+      }),
+    );
+    assert.match(multiHubMetroHtml, /↳ 已归档 子代理 ×1/);
+    assert.doesNotMatch(multiHubMetroHtml, /已归档 子代理 ×1<\/text><text[^>]*>已完成并合流/);
+    const hubCys = [...multiHubMetroHtml.matchAll(/data-kind="converged-hub"[\s\S]*?<circle cx="\d+(?:\.\d+)?" cy="(\d+(?:\.\d+)?)" r="14\.5"/g)]
+      .map(m => Number(m[1]));
+    assert.equal(hubCys.length, 2);
+    assert.ok(Math.abs(hubCys[1] - hubCys[0]) >= 90, `Stacked converged hubs must be >= 90px apart, got ${Math.abs(hubCys[1] - hubCys[0])}`);
+
+    // Verify double-click subagent sidebar opening prioritizes native `subagentchat` right-sidebar tab over `onSubagentJump`!
+    const openedResources = [];
+    const fallbackJumps = [];
+    const mockSessionsForSub = {
+      list: {
+        getSnapshot: () => ({
+          projectionsBySession: {
+            'sess-e2e': {
+              values: {
+                subagentCatalog: [{ id: 'sub-gw-1', mode: 'continuable' }],
+              },
+            },
+          },
+        }),
+      },
+    };
+    const openedOk = loadedClientModule.openSubagentInSidebar({
+      clientSessionsSvc: mockSessionsForSub,
+      clientSidebarRight: {
+        openResource(uri, opts) { openedResources.push({ uri, opts }); },
+      },
+      clientSidebarRightTabs: {
+        get: kind => (kind === 'subagentchat' ? { id: '@deepseek-ai/dsh-client-ui-subagent' } : undefined),
+      },
+      onSubagentJump(id) { fallbackJumps.push(id); },
+      fallbackSessionId: 'sess-e2e',
+      subagentId: 'sub-gw-1',
+      parentSessionId: 'sess-e2e',
+    });
+    assert.equal(openedOk, true);
+    assert.equal(fallbackJumps.length, 0, 'Must NOT hijack to Tasks list when subagentchat tab is available');
+    assert.equal(openedResources.length, 1);
+    assert.equal(
+      openedResources[0].uri,
+      'dsh-resource://subagentchat/session/sub-gw-1?parent=sess-e2e&mode=continuable',
+    );
+    assert.equal(openedResources[0].opts?.kind, 'subagentchat');
+    assert.equal(openedResources[0].opts?.preferNewPane, undefined);
 
     // Verify canonical ordering & sidechat/group sync symmetry when viewing from peer session `sess-peer-be`!
     const peerPerspectiveOrch = {

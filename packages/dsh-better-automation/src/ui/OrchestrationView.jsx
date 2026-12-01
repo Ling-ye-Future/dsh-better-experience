@@ -1716,6 +1716,7 @@ export function OrchestrationView({
         debateId: ev.debateId || '',
         sidechatId: ev.sidechatId || '',
         subagentId: ev.subagentId || '',
+        parentSession: ev.parentSession || '',
         isAuto: false,
       });
     }
@@ -2041,8 +2042,8 @@ export function OrchestrationView({
                           className="dad-btn-link"
                           onClick={() => {
                             if (ev.isSupervise) onOpenSupervise();
-                            else if (ev.sidechatId && onOpenSidechat) onOpenSidechat(ev.sidechatId);
-                            else if (ev.subagentId && onOpenSubagent) onOpenSubagent(ev.subagentId);
+                            else if (ev.sidechatId && onOpenSidechat) onOpenSidechat(ev.sidechatId, '', ev.parentSession);
+                            else if (ev.subagentId && onOpenSubagent) onOpenSubagent(ev.subagentId, ev.parentSession);
                             else if (ev.isAuto) onOpenAuto(ev.debateId);
                             else if (ev.debateId) onOpenCollab(ev.debateId);
                           }}

@@ -99,6 +99,88 @@ function parseLineList(raw) {
 const SIDECHAT_LAST_THREAD_STORAGE_KEY = 'dsh-sidebar:v1:last-sidechat-thread';
 const SIDECHAT_TITLE_PREFIX_RE = /^\s*Side:\s*/i;
 const SIDECHAT_NEW_THREAD_RE = /^\s*Side:\s*New thread\s*$/i;
+const SUBAGENT_CHAT_KIND = 'subagentchat';
+const SUBAGENT_CHAT_URI_PREFIX = 'dsh-resource://subagentchat/session/';
+const VALID_SUBAGENT_MODES = new Set(['one-shot', 'continuable', 'unknown']);
+
+export function buildSubagentChatResource(clientSessionsSvc, subagentId, fallbackParentId = '') {
+  const childId = String(subagentId ?? '').trim();
+  if (!childId) return null;
+  let addr = null;
+  try {
+    addr = clientSessionsSvc?.subagentAddress?.(childId) || null;
+  } catch {
+    addr = null;
+  }
+  const parentSessionId = String(
+    addr?.parentSessionId || addr?.rootId || fallbackParentId || '',
+  ).trim();
+  if (!parentSessionId) return null;
+
+  let rawMode = addr?.mode;
+  if (!rawMode) {
+    try {
+      const catalog = clientSessionsSvc?.list?.getSnapshot?.()
+        ?.projectionsBySession?.[parentSessionId]?.values?.subagentCatalog;
+      if (Array.isArray(catalog)) {
+        rawMode = catalog.find(entry => entry?.id === childId)?.mode;
+      }
+    } catch {
+      rawMode = undefined;
+    }
+  }
+  const mode = VALID_SUBAGENT_MODES.has(rawMode) ? rawMode : 'unknown';
+  const query = `parent=${encodeURIComponent(parentSessionId)}&mode=${encodeURIComponent(mode)}`;
+  return {
+    uri: `${SUBAGENT_CHAT_URI_PREFIX}${encodeURIComponent(childId)}?${query}`,
+    address: { parentSessionId, childSessionId: childId, mode },
+  };
+}
+
+export function openSubagentInSidebar({
+  clientSessionsSvc,
+  clientSidebarRight,
+  clientSidebarRightTabs,
+  onSubagentJump,
+  fallbackSessionId = '',
+  subagentId = '',
+  parentSessionId = '',
+}) {
+  if (!subagentId) return false;
+  const resolved = buildSubagentChatResource(
+    clientSessionsSvc,
+    subagentId,
+    parentSessionId || fallbackSessionId,
+  );
+  const canUseAside = Boolean(
+    typeof clientSidebarRight?.openResource === 'function'
+    && (
+      typeof clientSidebarRightTabs?.get !== 'function'
+      || clientSidebarRightTabs.get(SUBAGENT_CHAT_KIND) !== undefined
+    ),
+  );
+  if (canUseAside && resolved) {
+    try {
+      clientSidebarRight.openResource(resolved.uri, { kind: SUBAGENT_CHAT_KIND });
+      return true;
+    } catch {
+      // Fall through to secondary jump surfaces if no sidebar seat is mounted.
+    }
+  }
+  try {
+    if (typeof clientSessionsSvc?.openSubagent === 'function' && resolved) {
+      clientSessionsSvc.openSubagent(resolved.address);
+      return true;
+    }
+    if (typeof onSubagentJump === 'function') {
+      onSubagentJump(subagentId);
+      return true;
+    }
+  } catch {
+    // Optional subagent jump surface unavailable.
+  }
+  return false;
+}
 
 function normalizeInlineSpace(raw) {
   return String(raw ?? '').replace(/\s+/g, ' ').trim();
@@ -452,6 +534,7 @@ export function DebateWorkbenchPanel({
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
   const clientSessionsSvc = readClientService(rootCtx, 'sessions') ?? readClientService(scope, 'sessions');
   const clientSidebarRight = readClientService(rootCtx, 'sidebarRight') ?? readClientService(scope, 'sidebarRight');
+  const clientSidebarRightTabs = readClientService(rootCtx, 'sidebarRightTabs') ?? readClientService(scope, 'sidebarRightTabs');
 
   useEffect(injectStyles, []);
 
@@ -1570,10 +1653,17 @@ export function DebateWorkbenchPanel({
   const canOpenSidechat = Boolean(
     typeof betterSidebar?.openTab === 'function' || typeof clientSidebarRight?.openTab === 'function',
   );
+  const hasSubagentChatAside = Boolean(
+    typeof clientSidebarRight?.openResource === 'function'
+    && (
+      typeof clientSidebarRightTabs?.get !== 'function'
+      || clientSidebarRightTabs.get(SUBAGENT_CHAT_KIND) !== undefined
+    ),
+  );
   const canOpenSubagent = Boolean(
-    typeof onSubagentJump === 'function'
+    hasSubagentChatAside
     || typeof clientSessionsSvc?.openSubagent === 'function'
-    || typeof clientSidebarRight?.openResource === 'function',
+    || typeof onSubagentJump === 'function',
   );
 
   const handleOpenSidechat = useCallback((sidechatId, title = '', ownerSessionId = '') => {
@@ -1607,31 +1697,16 @@ export function DebateWorkbenchPanel({
   }, [sessionId, betterSidebar, clientSidebarRight, t]);
 
   const handleOpenSubagent = useCallback((subagentId, parentSessionId = '') => {
-    if (!subagentId) return;
-    try {
-      if (typeof onSubagentJump === 'function') {
-        onSubagentJump(subagentId);
-        return;
-      }
-      const addr = clientSessionsSvc?.subagentAddress?.(subagentId) || {
-        parentSessionId: parentSessionId || sessionId,
-        childSessionId: subagentId,
-        mode: 'unknown',
-      };
-      if (typeof clientSessionsSvc?.openSubagent === 'function') {
-        clientSessionsSvc.openSubagent(addr);
-        return;
-      }
-      if (typeof clientSidebarRight?.openResource === 'function' && addr.parentSessionId) {
-        clientSidebarRight.openResource(
-          `dsh-resource://subagent/${addr.parentSessionId}/${subagentId}`,
-          { kind: 'subagent-chat' },
-        );
-      }
-    } catch {
-      // Optional subagent jump surface unavailable.
-    }
-  }, [onSubagentJump, clientSessionsSvc, clientSidebarRight, sessionId]);
+    openSubagentInSidebar({
+      clientSessionsSvc,
+      clientSidebarRight,
+      clientSidebarRightTabs,
+      onSubagentJump,
+      fallbackSessionId: sessionId,
+      subagentId,
+      parentSessionId,
+    });
+  }, [clientSessionsSvc, clientSidebarRight, clientSidebarRightTabs, onSubagentJump, sessionId]);
 
   const handleLocateMainCheckpoint = useCallback((checkpoint) => {
     locateConversationCheckpoint(checkpoint, {
