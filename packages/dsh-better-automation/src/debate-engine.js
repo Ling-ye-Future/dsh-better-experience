@@ -271,11 +271,12 @@ function normalizePatrolConfig(raw, prev = null) {
 }
 
 export class DebateEngine {
-  constructor({ ctx, globalDir, onEvent, onPatrolAnomaly, turnEndDebounceMs = 600 } = {}) {
+  constructor({ ctx, globalDir, onEvent, onPatrolAnomaly, onRecordStateChange, turnEndDebounceMs = 600 } = {}) {
     this.ctx = ctx;
     this.globalDir = globalDir;
     this.onEvent = typeof onEvent === 'function' ? onEvent : () => {};
     this.onPatrolAnomaly = typeof onPatrolAnomaly === 'function' ? onPatrolAnomaly : null;
+    this.onRecordStateChange = typeof onRecordStateChange === 'function' ? onRecordStateChange : null;
     this.turnEndDebounceMs = Math.max(10, Number(turnEndDebounceMs) || 600);
     /** debateId -> runtime controller */
     this.activeRuns = new Map();
@@ -580,10 +581,17 @@ export class DebateEngine {
     const targets = this.collectParticipatingSessionIds(record);
     if (targets.length === 0) {
       this.emit('', type, data);
-      return;
+    } else {
+      for (const sid of targets) {
+        this.emit(sid, type, data);
+      }
     }
-    for (const sid of targets) {
-      this.emit(sid, type, data);
+    if (type === 'debate/state' && record) {
+      try {
+        this.onRecordStateChange?.(record, type);
+      } catch {
+        // Optional cluster sync listener must never interrupt engine flow.
+      }
     }
   }
 
@@ -1230,6 +1238,13 @@ export class DebateEngine {
     }
     for (const sid of affectedSids) {
       this.emit(sid, 'debate/deleted', { debateId: targetId, activeDebate: sid === sessionId ? activeDebate : null });
+    }
+    if (priorRec) {
+      try {
+        this.onRecordStateChange?.(priorRec, 'debate/deleted');
+      } catch {
+        // Ignore optional listener error.
+      }
     }
     return { deletedId: targetId, activeDebate, recentDebates, affectedSids };
   }

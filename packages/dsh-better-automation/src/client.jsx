@@ -441,6 +441,7 @@ export function DebateWorkbenchPanel({
   defaultCollabView = 'room',
   defaultSetupMode = 'tasks',
   initialActiveDebate = null,
+  initialRecentDebates = null,
   initialSessionOrch = null,
   initialCustomNodePos = null,
   initialCandidateMainSessions = null,
@@ -479,7 +480,9 @@ export function DebateWorkbenchPanel({
     () => (initialActiveDebate?.id && initialActiveDebate.patrol ? initialActiveDebate.id : ''),
   );
   const [recentDebates, setRecentDebates] = useState(
-    () => (initialActiveDebate?.id ? [summarizeClientRecord(initialActiveDebate)] : []),
+    () => (Array.isArray(initialRecentDebates)
+      ? initialRecentDebates
+      : (initialActiveDebate?.id ? [summarizeClientRecord(initialActiveDebate)] : [])),
   );
   const [streamingMap, setStreamingMap] = useState({});
   const [activityMap, setActivityMap] = useState({});
@@ -618,15 +621,43 @@ export function DebateWorkbenchPanel({
     }
   }, [clientSessionsSvc]);
 
+  const collectClientCompanionHints = useCallback(() => {
+    if (typeof clientSessionsSvc?.list?.getSnapshot !== 'function') return [];
+    try {
+      const byId = clientSessionsSvc.list.getSnapshot()?.byId;
+      if (!byId || typeof byId !== 'object') return [];
+      const out = [];
+      for (const row of Object.values(byId)) {
+        if (!row?.id || row.origin !== 'subagent' || !row.parentId) continue;
+        const rawTitle = String(row.displayTitle ?? row.title ?? '').trim();
+        const isSidechat = SIDECHAT_TITLE_PREFIX_RE.test(rawTitle);
+        out.push({
+          id: String(row.id),
+          parentSession: String(row.parentId),
+          agentPreset: String(row.agentPreset ?? (isSidechat ? 'sidechat' : 'subagent')),
+          isSidechat,
+          title: isSidechat ? cleanClientSidechatTitle(rawTitle) : rawTitle,
+          isTurnActive: Boolean(row.running),
+        });
+        if (out.length >= 60) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }, [clientSessionsSvc]);
+
   const loadOverview = useCallback(async (explicitDebateId = '') => {
     if (!sessionId || typeof fetch !== 'function') return;
     try {
       const clientHints = collectClientSessionHints();
+      const clientCompanionHints = collectClientCompanionHints();
       const data = await callDebateRpc({
         action: 'overview',
         sessionId,
         ...(explicitDebateId ? { debateId: explicitDebateId } : {}),
         ...(clientHints.length > 0 ? { clientHints } : {}),
+        ...(clientCompanionHints.length > 0 ? { clientCompanionHints } : {}),
       }, betterSidebar);
       if (!mountedRef.current) return;
       if (data.roles) setRoles(data.roles);
@@ -659,7 +690,7 @@ export function DebateWorkbenchPanel({
         setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
       }
     }
-  }, [sessionId, betterSidebar, collectClientSessionHints, ingestRecord, syncContractForm, t]);
+  }, [sessionId, betterSidebar, collectClientSessionHints, collectClientCompanionHints, ingestRecord, syncContractForm, t]);
 
   const handleRefreshCandidateSessions = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
@@ -1545,14 +1576,15 @@ export function DebateWorkbenchPanel({
     || typeof clientSidebarRight?.openResource === 'function',
   );
 
-  const handleOpenSidechat = useCallback((sidechatId, title = '') => {
+  const handleOpenSidechat = useCallback((sidechatId, title = '', ownerSessionId = '') => {
     if (!sidechatId) return;
+    const targetSid = ownerSessionId || sessionId;
     try {
-      if (typeof localStorage !== 'undefined' && sessionId) {
+      if (typeof localStorage !== 'undefined' && targetSid) {
         const raw = localStorage.getItem(SIDECHAT_LAST_THREAD_STORAGE_KEY);
         const parsed = raw ? JSON.parse(raw) : {};
         const map = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-        map[sessionId] = sidechatId;
+        map[targetSid] = sidechatId;
         localStorage.setItem(SIDECHAT_LAST_THREAD_STORAGE_KEY, JSON.stringify(map));
       }
     } catch {
@@ -1565,7 +1597,7 @@ export function DebateWorkbenchPanel({
           id: `sidechat:${sidechatId}`,
           title: title || t('orchUnitSidechat'),
           meta: { threadId: sidechatId },
-        }, sessionId ? { sessionId } : undefined);
+        }, targetSid ? { sessionId: targetSid } : undefined);
         return;
       }
       clientSidebarRight?.openTab?.('sidechat');
@@ -1610,43 +1642,89 @@ export function DebateWorkbenchPanel({
   }, [t]);
 
   const effectiveSessionOrch = useMemo(() => {
-    const baseSidechats = Array.isArray(sessionOrch?.sidechats) ? sessionOrch.sidechats : [];
     if (!sessionId || typeof clientSessionsSvc?.list?.getSnapshot !== 'function') {
       return sessionOrch;
     }
     try {
       const byId = clientSessionsSvc.list.getSnapshot()?.byId;
       if (!byId || typeof byId !== 'object') return sessionOrch;
-      const seen = new Set(baseSidechats.map(sc => sc.id));
-      const coldExtras = [];
-      for (const row of Object.values(byId)) {
-        if (
-          row
-          && row.origin === 'subagent'
-          && row.parentId === sessionId
-          && SIDECHAT_TITLE_PREFIX_RE.test(String(row.displayTitle || ''))
-          && !seen.has(row.id)
-        ) {
-          seen.add(row.id);
-          coldExtras.push({
-            id: row.id,
-            parentSession: sessionId,
-            agentPreset: 'sidechat',
-            delegationDepth: 1,
-            title: cleanClientSidechatTitle(row.displayTitle),
-            isTurnActive: Boolean(row.running),
-            turnCount: 0,
-            lastEndReason: '',
-            recentTools: [],
-            updatedAt: '',
-          });
+
+      const mergeSidechatsForRoot = (rootSid, baseSides = [], baseSubs = []) => {
+        if (!rootSid) return { sidechats: baseSides, subagents: baseSubs, changed: false };
+        const seen = new Set(baseSides.map(sc => sc.id));
+        const coldExtras = [];
+        for (const row of Object.values(byId)) {
+          if (
+            row
+            && row.origin === 'subagent'
+            && row.parentId === rootSid
+            && SIDECHAT_TITLE_PREFIX_RE.test(String(row.displayTitle || ''))
+            && !seen.has(row.id)
+          ) {
+            seen.add(row.id);
+            coldExtras.push({
+              id: row.id,
+              parentSession: rootSid,
+              agentPreset: 'sidechat',
+              delegationDepth: 1,
+              title: cleanClientSidechatTitle(row.displayTitle),
+              isTurnActive: Boolean(row.running),
+              turnCount: 0,
+              lastEndReason: '',
+              recentTools: [],
+              updatedAt: '',
+            });
+          }
         }
-      }
-      if (coldExtras.length === 0) return sessionOrch;
+        if (coldExtras.length === 0) {
+          return { sidechats: baseSides, subagents: baseSubs, changed: false };
+        }
+        return {
+          sidechats: [...baseSides, ...coldExtras].slice(0, 12),
+          subagents: baseSubs.filter(sub => !seen.has(sub.id)),
+          changed: true,
+        };
+      };
+
+      const ownMerged = mergeSidechatsForRoot(
+        sessionId,
+        Array.isArray(sessionOrch?.sidechats) ? sessionOrch.sidechats : [],
+        Array.isArray(sessionOrch?.subagents) ? sessionOrch.subagents : [],
+      );
+
+      let anyUnitChanged = false;
+      const enrichUnitList = (list) => {
+        if (!Array.isArray(list) || list.length === 0) return list;
+        return list.map((u) => {
+          if (!u?.id) return u;
+          const m = mergeSidechatsForRoot(
+            u.id,
+            Array.isArray(u.companions?.sidechats) ? u.companions.sidechats : [],
+            Array.isArray(u.companions?.subagents) ? u.companions.subagents : [],
+          );
+          if (!m.changed) return u;
+          anyUnitChanged = true;
+          return {
+            ...u,
+            companions: {
+              ...(u.companions || {}),
+              sidechats: m.sidechats,
+              subagents: m.subagents,
+            },
+          };
+        });
+      };
+
+      const nextPeers = enrichUnitList(sessionOrch?.peerMains);
+      const nextCanonical = enrichUnitList(sessionOrch?.canonicalMainSessions);
+      if (!ownMerged.changed && !anyUnitChanged) return sessionOrch;
+
       return {
         ...sessionOrch,
-        sidechats: [...baseSidechats, ...coldExtras].slice(0, 12),
-        subagents: (sessionOrch?.subagents || []).filter(sub => !seen.has(sub.id)),
+        sidechats: ownMerged.sidechats,
+        subagents: ownMerged.subagents,
+        peerMains: nextPeers || [],
+        canonicalMainSessions: nextCanonical || [],
       };
     } catch {
       return sessionOrch;

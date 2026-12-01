@@ -237,7 +237,7 @@
     "orchUnitSub": "Subagent",
     "orchUnitBot": "Bot",
     "orchUnitPatrol": "Patrol",
-    "orchUnitGroup": "Collab",
+    "orchUnitGroup": "Group",
     "orchUnitSupervise": "Supervise",
     "orchJumpBtn": "Open",
     "orchLocateMainBtn": "Locate",
@@ -338,6 +338,8 @@
     "orchBackToGalaxyBtn": "← All Domains",
     "orchDoubleClickDomainHint": "Double-click to enter session domain",
     "orchMetroZoneSupervise": "Supervise",
-    "orchMetroZoneConverge": "Converge"
+    "orchMetroZoneConverge": "Converge",
+    "orchMetroZoneLocalGroups": "Session Groups",
+    "orchGroupsCount": "Groups ×{count}"
   }
 }

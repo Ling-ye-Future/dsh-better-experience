@@ -439,6 +439,104 @@ export async function listCandidateMainSessions(ctx, {
   return results.slice(0, limit);
 }
 
+function sliceOwnSidechatEvents(events = []) {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (ev?.type === 'session/end-seed' && ev.data?.inherited === true) {
+      return events.slice(i + 1);
+    }
+  }
+  return events;
+}
+
+export async function discoverColdSubtreeSessions(ctx, rootSessionIds = [], {
+  knownIds = null,
+  maxInspect = 36,
+} = {}) {
+  const rootSet = new Set(
+    (Array.isArray(rootSessionIds) ? rootSessionIds : [])
+      .map(id => String(id ?? '').trim())
+      .filter(Boolean),
+  );
+  if (rootSet.size === 0) return [];
+
+  const sessionsSvc = readService(ctx, 'sessions');
+  const persistence = readService(ctx, 'sessionPersistence');
+  const registry = readService(ctx, 'workspaceRegistry');
+  if (!persistence || !registry) return [];
+
+  const candidateIds = [];
+  const seen = new Set();
+  try {
+    const regList = typeof registry.list === 'function' ? registry.list() : [];
+    if (Array.isArray(regList)) {
+      for (const rec of regList) {
+        const rawIds = rec?.sessions ?? rec?.sessionIds;
+        const iter = Array.isArray(rawIds)
+          ? rawIds
+          : (rawIds && typeof rawIds[Symbol.iterator] === 'function' ? [...rawIds] : []);
+        for (const item of iter) {
+          const sid = String(typeof item === 'string' ? item : (item?.id ?? item?.sessionId ?? '')).trim();
+          if (!sid || rootSet.has(sid) || seen.has(sid)) continue;
+          if (knownIds?.has?.(sid) || sessionsSvc?.get?.(sid)) continue;
+          seen.add(sid);
+          candidateIds.push(sid);
+          if (candidateIds.length >= maxInspect) break;
+        }
+        if (candidateIds.length >= maxInspect) break;
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  if (candidateIds.length === 0) return [];
+
+  const discovered = await Promise.all(candidateIds.map(async (sid) => {
+    try {
+      let header = null;
+      if (typeof persistence.stat === 'function') {
+        header = (await persistence.stat(sid).catch(() => null))?.header || null;
+      }
+      if (header && (header.origin !== 'subagent' || !rootSet.has(String(header.parentSession || '').trim()))) {
+        return null;
+      }
+
+      const { events, header: openHeader } = await readSessionEventsWithColdFallback(ctx, sid);
+      const effHeader = header || openHeader;
+      if (!effHeader || effHeader.origin !== 'subagent') return null;
+      const parentSession = String(effHeader.parentSession || '').trim();
+      if (!rootSet.has(parentSession)) return null;
+
+      const rawTitle = String(effHeader.title ?? '').trim() || extractTitleFromEvents(events);
+      const isSidechat = SIDECHAT_TITLE_PREFIX_RE.test(rawTitle) || detectSidechatEvents(events);
+      const ownEvents = isSidechat ? sliceOwnSidechatEvents(events) : events;
+      const summary = ownEvents.length > 0 ? summarizeMainSessionEvents(ownEvents) : null;
+
+      return {
+        id: sid,
+        origin: 'subagent',
+        parentSession,
+        agentPreset: effHeader.agentPreset || (isSidechat ? 'sidechat' : 'subagent'),
+        delegationDepth: Number(effHeader.delegationDepth) || 1,
+        cwd: effHeader.cwd || '',
+        isSidechat,
+        title: isSidechat ? stripSidechatPrefix(rawTitle) : rawTitle,
+        isTurnActive: Boolean(summary?.isTurnActive),
+        turnCount: summary?.turnCount || 0,
+        lastEndReason: summary?.lastEndReason || '',
+        recentTools: summary?.recentTools?.slice(-5) || [],
+        createdAt: effHeader.createdAt || '',
+        updatedAt: effHeader.createdAt || '',
+      };
+    } catch {
+      return null;
+    }
+  }));
+
+  return discovered.filter(Boolean);
+}
+
 export async function extractMainSessionContextDigest(ctx, sessionId, {
   maxChars = 3200,
   includeWorkspaceBrief = true,

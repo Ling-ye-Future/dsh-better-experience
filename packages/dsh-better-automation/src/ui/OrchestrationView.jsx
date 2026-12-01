@@ -243,17 +243,19 @@ function buildWorkflowGraph({
     const phaseShort = getDebatePhaseLabel(g.phase, t);
     const cleanGroupTopic = cleanDisplayTitle(g.topic) || t('orchUnitGroup');
     const isContractSrc = Boolean(contractSourceId && contractSourceId === g.id);
+    const isConverged = (Array.isArray(g.linkedSessionIds) && g.linkedSessionIds.length >= 2)
+      || peerMains.some(pm => pm?.linkedDebateIds?.includes(g.id));
     collabSuperviseNodes.push({
       id: `group:${g.id}`,
       kind: 'group',
       role: 'collab',
-      visualState: gPaused ? 'warn' : (gLive || isContractSrc ? 'live' : 'muted'),
-      tone: gLive ? 'live' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
-      dotTone: gLive ? 'pass' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
+      visualState: gPaused ? 'warn' : (gLive || isContractSrc || isConverged ? 'live' : 'muted'),
+      tone: gLive ? 'live' : gPaused ? 'warn' : (isContractSrc || isConverged) ? 'accent' : 'idle',
+      dotTone: gLive ? 'pass' : gPaused ? 'warn' : (isContractSrc || isConverged) ? 'accent' : 'idle',
       current: g.id === activeCollabId,
-      title: cleanGroupTopic,
+      title: isConverged ? cleanGroupTopic : `${t('orchUnitGroup')} · ${cleanGroupTopic}`,
       sub: `${g.turnCount ?? 0}/${g.maxTurns ?? 6} · ${phaseShort}`,
-      detail: `${cleanGroupTopic} (${g.membersCount || 2}) · ${phaseShort}`,
+      detail: `${t('orchUnitGroup')} · ${cleanGroupTopic} (${g.membersCount || 2}) · ${phaseShort}`,
       group: g,
       gLive,
       gPaused,
@@ -465,17 +467,41 @@ function buildWorkflowGraph({
           actionable: unit.isCurrent ? true : Boolean(linkedDebateId),
         });
       }
-      if (unit.isCurrent) {
-        for (const extraGrp of collabSuperviseNodes) {
-          if (extraGrp.kind === 'group' && extraGrp.id !== sunNode.id) {
-            pMoons.push(extraGrp);
-          }
-        }
+      const pGroupMoons = [];
+      for (const g of (unit.groups || []).slice(0, 4)) {
+        if (!g || g.id === sunNode.group?.id) continue;
+        const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
+        const gPaused = g.phase === 'paused';
+        const isDone = !gLive && !gPaused && ['completed', 'aborted'].includes(g.phase);
+        if (activeOnly && isDone) continue;
+        const phaseShort = getDebatePhaseLabel(g.phase, t);
+        const cleanGroupTopic = cleanDisplayTitle(g.topic) || t('orchUnitGroup');
+        const isContractSrc = Boolean(
+          (unit.supervise?.sourceDebateId && unit.supervise.sourceDebateId === g.id)
+          || (unit.isCurrent && contractSourceId && contractSourceId === g.id),
+        );
+        pGroupMoons.push({
+          id: unit.isCurrent ? `group:${g.id}` : `peer-grp:${unit.id}:${g.id}`,
+          kind: 'group',
+          role: 'collab',
+          visualState: gPaused ? 'warn' : (gLive || isContractSrc ? 'live' : 'muted'),
+          tone: gLive ? 'live' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
+          dotTone: gLive ? 'pass' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
+          current: unit.isCurrent && g.id === activeCollabId,
+          title: `${t('orchUnitGroup')} · ${cleanGroupTopic}`,
+          sub: `${g.turnCount ?? 0}/${g.maxTurns ?? 6} · ${phaseShort}`,
+          detail: `${wsTag}${t('orchUnitGroup')} · ${cleanGroupTopic} (${g.membersCount || 2}) · ${phaseShort}`,
+          group: g,
+          gLive,
+          gPaused,
+          actionable: true,
+        });
       }
 
       return {
         planet: pNode,
-        moons: pMoons,
+        companionMoons: pMoons,
+        groupMoons: pGroupMoons,
         label: `${unit.workspaceLabel || (unit.isCurrent ? t('orchUnitMain') : t('orchPeerMainLabel'))} · ${cleanUnitTitle}${curSuffix}`,
         isCurrent: Boolean(unit.isCurrent),
       };
@@ -511,12 +537,21 @@ function buildWorkflowGraph({
       });
 
       const memberIds = [placedPlanet.id];
-      const moons = sys.moons.slice(0, 6);
-      if (moons.length > 0) {
-        const cols = moons.length >= 2 ? 2 : 1;
-        const gridW = cols * moonW + (cols - 1) * gap;
-        const rows = Math.ceil(moons.length / cols);
-        const gridH = rows * moonH + (rows - 1) * gap;
+      const compMoons = sys.companionMoons.slice(0, 6);
+      const grpMoons = sys.groupMoons.slice(0, 4);
+      const totalItems = compMoons.length + grpMoons.length;
+
+      if (totalItems > 0) {
+        const compCols = compMoons.length >= 2 ? 2 : (compMoons.length === 1 ? 1 : 0);
+        const grpCols = grpMoons.length >= 2 ? 2 : (grpMoons.length === 1 ? 1 : 0);
+        const maxCols = Math.max(compCols, grpCols, 1);
+        const gridW = maxCols * moonW + (maxCols - 1) * gap;
+        const compRows = compCols > 0 ? Math.ceil(compMoons.length / compCols) : 0;
+        const grpRows = grpCols > 0 ? Math.ceil(grpMoons.length / grpCols) : 0;
+        const compH = compRows > 0 ? compRows * moonH + (compRows - 1) * gap : 0;
+        const grpH = grpRows > 0 ? grpRows * moonH + (grpRows - 1) * gap : 0;
+        const sectionSep = (compRows > 0 && grpRows > 0) ? 16 : 0;
+        const gridH = compH + sectionSep + grpH;
 
         let startX;
         let startY;
@@ -528,25 +563,33 @@ function buildWorkflowGraph({
           startY = Math.round(py + planetH / 2 - gridH / 2);
         }
 
-        moons.forEach((m, mIdx) => {
-          const col = mIdx % cols;
-          const row = Math.floor(mIdx / cols);
-          const mx = startX + col * (moonW + gap);
-          const my = startY + row * (moonH + gap);
-          orbitalNodes.push({ ...m, orbitalTier: 'moon', x: mx, y: my, w: moonW, h: moonH });
-          memberIds.push(m.id);
-          orbitalEdges.push({
-            id: `e_orb_moon_${m.id}`,
-            from: placedPlanet.id,
-            to: m.id,
-            role: m.role || 'subagent',
-            visualState: m.visualState || 'muted',
-            tone: m.tone || 'idle',
-            dashed: m.visualState !== 'live' && m.visualState !== 'pass',
-            animated: m.visualState === 'live',
-            radialEdge: true,
+        const placeSubBlock = (items, cols, topY) => {
+          if (items.length === 0) return;
+          const blockW = cols * moonW + (cols - 1) * gap;
+          const blockX = startX + Math.round((gridW - blockW) / 2);
+          items.forEach((m, mIdx) => {
+            const col = mIdx % cols;
+            const row = Math.floor(mIdx / cols);
+            const mx = blockX + col * (moonW + gap);
+            const my = topY + row * (moonH + gap);
+            orbitalNodes.push({ ...m, orbitalTier: 'moon', x: mx, y: my, w: moonW, h: moonH });
+            memberIds.push(m.id);
+            orbitalEdges.push({
+              id: `e_orb_moon_${m.id}`,
+              from: placedPlanet.id,
+              to: m.id,
+              role: m.role || 'subagent',
+              visualState: m.visualState || 'muted',
+              tone: m.tone || 'idle',
+              dashed: m.visualState !== 'live' && m.visualState !== 'pass',
+              animated: m.visualState === 'live',
+              radialEdge: true,
+            });
           });
-        });
+        };
+
+        placeSubBlock(compMoons, Math.max(1, compCols), startY);
+        placeSubBlock(grpMoons, Math.max(1, grpCols), startY + compH + sectionSep);
       }
 
       clusterPods.push({

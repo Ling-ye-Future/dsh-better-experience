@@ -17,7 +17,10 @@ import {
   buildSessionDeliveryMessage,
   listAvailableCatalog,
 } from './model-router.js';
-import { summarizeDebateList } from './record-summary.js';
+import {
+  summarizeDebateList,
+  summarizeDebateRecord,
+} from './record-summary.js';
 import {
   DEBATE_TEMPLATES,
   getEffectiveRoles,
@@ -27,6 +30,7 @@ import {
 import {
   computeWorkspaceKey,
   detectSidechatEvents,
+  discoverColdSubtreeSessions,
   extractTitleFromEvents,
   listCandidateMainSessions,
   readSessionEventsWithColdFallback,
@@ -429,6 +433,47 @@ class SessionLineageTracker {
     }
   }
 
+  ingestSubtreeDescriptors(descriptors = []) {
+    if (!Array.isArray(descriptors)) return;
+    for (const desc of descriptors) {
+      if (!desc || typeof desc !== 'object') continue;
+      const id = String(desc.id ?? '').trim();
+      const parentSession = String(desc.parentSession ?? desc.parentId ?? '').trim();
+      if (!id || !parentSession || id === parentSession) continue;
+      const rawTitle = String(desc.title ?? '').trim();
+      const isSidechat = Boolean(desc.isSidechat || SIDECHAT_TITLE_PREFIX_RE.test(rawTitle));
+      const hintedTitle = isSidechat && !SIDECHAT_TITLE_PREFIX_RE.test(rawTitle) && rawTitle
+        ? `Side: ${rawTitle}`
+        : rawTitle;
+      const node = this.#ensureNode(id, {
+        id,
+        origin: 'subagent',
+        parentSession,
+        agentPreset: desc.agentPreset || (isSidechat ? 'sidechat' : 'subagent'),
+        delegationDepth: Number(desc.delegationDepth) || 1,
+        cwd: typeof desc.cwd === 'string' ? desc.cwd : '',
+        title: hintedTitle,
+        createdAt: desc.createdAt || undefined,
+      });
+      if (!node) continue;
+      if (isSidechat) {
+        node.isSidechat = true;
+        node.title = stripSidechatPrefix(node.title || rawTitle);
+      }
+      if (!node.isTurnActive && desc.isTurnActive) {
+        node.isTurnActive = true;
+      }
+      const tc = Number(desc.turnCount) || 0;
+      if (tc > (node.turnCount || 0)) node.turnCount = tc;
+      if (!node.lastEndReason && typeof desc.lastEndReason === 'string' && desc.lastEndReason) {
+        node.lastEndReason = desc.lastEndReason;
+      }
+      if ((!node.recentTools || node.recentTools.length === 0) && Array.isArray(desc.recentTools) && desc.recentTools.length > 0) {
+        node.recentTools = desc.recentTools.slice(-5);
+      }
+    }
+  }
+
   getCompanionSubtree(rootId, sessionsService = null) {
     if (!rootId) return { node: null, sidechats: [], subagents: [] };
     const liveRoot = sessionsService?.get?.(rootId);
@@ -676,10 +721,23 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     return { delivered: false, mode: 'unsupported' };
   };
 
+  const clusterRefreshTimers = new Map();
+  let scheduleClusterRefresh = () => {};
+
+  const clearClusterRefreshTimers = () => {
+    for (const timer of clusterRefreshTimers.values()) {
+      clearTimeout(timer);
+    }
+    clusterRefreshTimers.clear();
+  };
+
   const debateEngine = new DebateEngine({
     ctx,
     globalDir,
     onEvent: (sessionId, payload) => sseHub.publish(sessionId, payload),
+    onRecordStateChange: (rec) => {
+      if (rec?.sessionId) scheduleClusterRefresh(rec.sessionId);
+    },
     onPatrolAnomaly: async (record, decision) => {
       if (!record?.sessionId) return { delivered: false };
       const msgBody = String(decision?.messageToMain ?? '').trim();
@@ -744,6 +802,19 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     const sub = lineageTracker.getCompanionSubtree(unit.id, sessionsService);
     const memSup = supervisorEngine.getSessionStatus(unit.id);
     const prevSup = unit.companions?.supervise || {};
+    const prevGroups = Array.isArray(unit.companions?.groups) ? unit.companions.groups : [];
+    const groupMap = new Map(prevGroups.map(g => [g.id, g]));
+    for (const run of debateEngine.activeRuns.values()) {
+      const r = run?.record;
+      if (!r?.id || r.patrol || isMultiSessionConvergedRecord(r)) continue;
+      if (r.sessionId === unit.id) {
+        groupMap.set(r.id, summarizeDebateRecord(r, { debateEngine, prevItem: groupMap.get(r.id) }));
+      }
+    }
+    const refreshedGroups = [...groupMap.values()].map((g) => {
+      const liveRun = debateEngine.activeRuns.get(g.id)?.record;
+      return liveRun ? summarizeDebateRecord(liveRun, { debateEngine, prevItem: g }) : g;
+    });
     return {
       ...unit,
       isTurnActive: Boolean(sub.node?.isTurnActive ?? unit.isTurnActive),
@@ -753,6 +824,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
         ...(unit.companions || {}),
         sidechats: sub.sidechats,
         subagents: sub.subagents,
+        groups: refreshedGroups,
         supervise: {
           ...prevSup,
           ...memSup,
@@ -779,11 +851,19 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     });
   };
 
-  const buildSessionOrchestration = async (sessionId, { cwd = '', recentDebates = null, webScope = ctx } = {}) => {
+  const buildSessionOrchestration = async (sessionId, {
+    cwd = '',
+    recentDebates = null,
+    clientCompanionHints = [],
+    webScope = ctx,
+  } = {}) => {
     if (!sessionId) {
       return { main: null, sidechats: [], subagents: [], peerMains: [], canonicalMainSessions: [], events: [] };
     }
     const scope = webScope || ctx;
+    if (Array.isArray(clientCompanionHints) && clientCompanionHints.length > 0) {
+      lineageTracker.ingestSubtreeDescriptors(clientCompanionHints);
+    }
     const resolvedCwd = cwd || (await resolveSessionCwd(sessionId));
     const mainWsMeta = resolveWorkspaceMeta(scope, { sessionId, cwd: resolvedCwd });
     const debates = Array.isArray(recentDebates)
@@ -837,6 +917,15 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     }
 
     const hasConvergence = orderedSessionIds.length >= 2;
+    const coldSubtree = await discoverColdSubtreeSessions(
+      scope,
+      hasConvergence ? orderedSessionIds : [sessionId],
+      { knownIds: lineageTracker.nodes },
+    ).catch(() => []);
+    if (coldSubtree.length > 0) {
+      lineageTracker.ingestSubtreeDescriptors(coldSubtree);
+    }
+
     const pendingItems = hasConvergence ? await readPendingHandoffs(storageOpts) : [];
     const sessionsService = readService(scope, 'sessions');
     const projections = readService(scope, 'sessionProjections');
@@ -937,6 +1026,24 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
           };
         });
 
+        // Gather this participating session's own single-session group chats (`localGroups`)
+        const localGroupMap = new Map();
+        for (const run of debateEngine.activeRuns.values()) {
+          const r = run?.record;
+          if (!r?.id || r.patrol || isMultiSessionConvergedRecord(r)) continue;
+          if (r.sessionId === targetSid) localGroupMap.set(r.id, r);
+        }
+        for (const rec of unitDebates) {
+          if (!rec?.id || rec.patrol || isMultiSessionConvergedRecord(rec) || localGroupMap.has(rec.id)) continue;
+          if (rec.sessionId === targetSid || (!rec.sessionId && targetSid === sessionId)) {
+            localGroupMap.set(rec.id, rec);
+          }
+        }
+        const groups = [...localGroupMap.values()]
+          .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0))
+          .slice(0, 8)
+          .map(r => summarizeDebateRecord(r, { debateEngine }));
+
         const supMem = supervisorEngine.getSessionStatus(targetSid);
         const latestAudit = Array.isArray(unitAudits) && unitAudits.length > 0 ? unitAudits[0] : null;
         const effectiveVerdict = supMem.lastVerdict && supMem.lastVerdict !== 'IDLE'
@@ -992,6 +1099,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
             triggers,
             sidechats: subTree.sidechats,
             subagents: subTree.subagents,
+            groups,
             supervise,
           },
         };
@@ -1050,6 +1158,36 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
       const orch = await buildSessionOrchestration(sid, { webScope }).catch(() => getSyncSessionOrchestration(sid, webScope));
       sseHub.publish(sid, { type: 'orchestration/session', sessionOrchestration: orch });
     }));
+  };
+
+  scheduleClusterRefresh = (seedSessionId) => {
+    const sid = String(seedSessionId ?? '').trim();
+    if (!sid || debateEngine.disposed) return;
+    const prev = clusterRefreshTimers.get(sid);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      clusterRefreshTimers.delete(sid);
+      if (debateEngine.disposed) return;
+      void publishOrchestrationCluster(sid).catch(() => {});
+    }, 65);
+    timer.unref?.();
+    clusterRefreshTimers.set(sid, timer);
+  };
+
+  const resolveDebateSnapshotAcrossCluster = async (cwd, sessionId, explicitDebateId = '') => {
+    const snap = await debateEngine.getSessionDebateSnapshot(cwd, sessionId, explicitDebateId);
+    if (!explicitDebateId || snap?.id === explicitDebateId) return snap;
+    const cachedUnits = sessionId ? cachedClusterBySession.get(sessionId) : null;
+    if (Array.isArray(cachedUnits)) {
+      for (const u of cachedUnits) {
+        if (!u?.id || u.id === sessionId) continue;
+        const peerCwd = await resolveSessionCwd(u.id);
+        if (!peerCwd) continue;
+        const peerLoaded = await readDebateRecord(peerCwd, explicitDebateId);
+        if (peerLoaded) return peerLoaded;
+      }
+    }
+    return snap;
   };
 
   const flushPendingHandoffsForSession = async (targetSessionId) => {
@@ -1308,6 +1446,9 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     buildSessionOrchestration,
     getSyncSessionOrchestration,
     publishOrchestrationCluster,
+    scheduleClusterRefresh,
+    clearClusterRefreshTimers,
+    resolveDebateSnapshotAcrossCluster,
     listSessionsForOrchestration,
   };
 }
@@ -1332,6 +1473,9 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
     buildSessionOrchestration,
     getSyncSessionOrchestration,
     publishOrchestrationCluster,
+    scheduleClusterRefresh,
+    clearClusterRefreshTimers,
+    resolveDebateSnapshotAcrossCluster,
     listSessionsForOrchestration,
   } = runtime;
 
@@ -1361,20 +1505,14 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
           type: 'orchestration/session',
           sessionOrchestration: rootSync,
         });
-        for (const peer of (rootSync.peerMains || [])) {
-          if (peer?.id) {
-            sseHub.publish(peer.id, {
-              type: 'orchestration/session',
-              sessionOrchestration: getSyncSessionOrchestration(peer.id),
-            });
-          }
-        }
+        scheduleClusterRefresh(observed.rootSessionId);
       }
     }, { global: true });
 
     if (typeof ctx.effect === 'function' && typeof offEvent === 'function') {
       ctx.effect(() => () => {
         offEvent();
+        clearClusterRefreshTimers();
         debateEngine.disposeAll();
         supervisorEngine.disposeAll();
         lineageTracker.nodes.clear();
@@ -1588,7 +1726,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
 
           if (action === 'debate-snapshot') {
             const [activeDebate, recentDebates] = await Promise.all([
-              debateEngine.getSessionDebateSnapshot(cwd, sessionId, body.debateId || ''),
+              resolveDebateSnapshotAcrossCluster(cwd, sessionId, body.debateId || ''),
               (cwd || sessionId) ? listSessionDebateRecords(cwd, sessionId, { limit: 15, ...storageOpts }) : [],
             ]);
             if (cwd) {
@@ -1597,6 +1735,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
             const sessionOrchestration = await buildSessionOrchestration(sessionId, {
               cwd,
               recentDebates,
+              clientCompanionHints: body.clientCompanionHints,
               webScope,
             });
             return sendJson(res, 200, {
@@ -1624,7 +1763,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
               pendingHandoffs,
             ] = await Promise.all([
               listAvailableCatalog(webScope, sessionId),
-              debateEngine.getSessionDebateSnapshot(cwd, sessionId, body.debateId || ''),
+              resolveDebateSnapshotAcrossCluster(cwd, sessionId, body.debateId || ''),
               (cwd || sessionId) ? listSessionDebateRecords(cwd, sessionId, { limit: 15, ...storageOpts }) : [],
               cwd ? readActiveContract(cwd) : null,
               cwd && sessionId ? readAuditRecords(cwd, sessionId, 25) : [],
@@ -1638,6 +1777,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
             const sessionOrchestration = await buildSessionOrchestration(sessionId, {
               cwd,
               recentDebates,
+              clientCompanionHints: body.clientCompanionHints,
               webScope,
             });
 

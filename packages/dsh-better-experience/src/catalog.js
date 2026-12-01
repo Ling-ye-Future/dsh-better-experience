@@ -61,7 +61,7 @@ export const SUITE_MODULES = [
     entryId: 'exp-better-automation',
     packageName: '@local/dsh-better-automation',
     legacyNames: ['@local/dsh-better-debate', '@local/dsh-agents-debate'],
-    version: pkgVersion('@local/dsh-better-automation', '0.2.15'),
+    version: pkgVersion('@local/dsh-better-automation', '0.2.16'),
     category: 'automation',
     origin: 'new',
     requiresSidebar: true,

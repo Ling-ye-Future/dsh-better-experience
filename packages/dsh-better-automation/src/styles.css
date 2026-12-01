@@ -1325,12 +1325,46 @@
   transition: stroke-width 0.14s ease, stroke 0.14s ease;
 }
 
+.dad-metro-group-capsule {
+  fill: color-mix(in srgb, var(--dad-item-color, var(--dad-role-collab)) var(--dad-wash-alpha), var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.98)));
+  stroke: var(--dad-item-color, color-mix(in srgb, var(--dsw-alias-label-tertiary) 75%, transparent));
+  stroke-width: 1.9;
+  transition: stroke-width 0.14s ease, stroke 0.14s ease;
+}
+
+.dad-metro-group-capsule[data-dashed="true"] {
+  stroke-dasharray: 4 3;
+}
+
+.dad-metro-group-tag {
+  fill: color-mix(in srgb, var(--dad-item-color, var(--dad-role-collab)) var(--dad-badge-alpha), var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.96)));
+  stroke: color-mix(in srgb, var(--dad-item-color, var(--dad-role-collab)) 42%, transparent);
+  stroke-width: 1;
+}
+
+.dad-metro-group-tag-text {
+  fill: var(--dad-item-color, var(--dsw-alias-label-secondary));
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.dad-metro-capsule-title {
+  font-size: 11px;
+}
+
+.dad-metro-capsule-sub {
+  font-size: 9.8px;
+}
+
 .dad-metro-stop:hover .dad-metro-ring,
 .dad-metro-stop:focus-visible .dad-metro-ring,
 .dad-metro-stop[data-active="true"] .dad-metro-ring,
 .dad-metro-stop:hover .dad-metro-gate-shape,
 .dad-metro-stop:focus-visible .dad-metro-gate-shape,
-.dad-metro-stop[data-active="true"] .dad-metro-gate-shape {
+.dad-metro-stop[data-active="true"] .dad-metro-gate-shape,
+.dad-metro-stop:hover .dad-metro-group-capsule,
+.dad-metro-stop:focus-visible .dad-metro-group-capsule,
+.dad-metro-stop[data-active="true"] .dad-metro-group-capsule {
   stroke: var(--dsw-alias-label-primary);
   stroke-width: 3;
 }
@@ -1478,6 +1512,17 @@
   inline-size: 15px;
   block-size: 15px;
   border-width: 1.9px;
+}
+
+.dad-syn-orb[data-group-moon="true"] {
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: 4.5px;
+  border-width: 2px;
+}
+
+.dad-syn-orb[data-group-sat="true"] {
+  border-radius: 6px;
 }
 
 .dad-syn-planet-orbit {

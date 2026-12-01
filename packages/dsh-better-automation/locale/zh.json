@@ -237,7 +237,7 @@
     "orchUnitSub": "子代理",
     "orchUnitBot": "Bot",
     "orchUnitPatrol": "巡检",
-    "orchUnitGroup": "协作",
+    "orchUnitGroup": "群聊",
     "orchUnitSupervise": "督导",
     "orchJumpBtn": "查看",
     "orchLocateMainBtn": "定位",
@@ -338,6 +338,8 @@
     "orchBackToGalaxyBtn": "← 返回总星域",
     "orchDoubleClickDomainHint": "双击进入该主会话星域",
     "orchMetroZoneSupervise": "独立督导",
-    "orchMetroZoneConverge": "群聊汇聚"
+    "orchMetroZoneConverge": "群聊汇聚",
+    "orchMetroZoneLocalGroups": "会话群聊",
+    "orchGroupsCount": "群聊 ×{count}"
   }
 }

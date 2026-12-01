@@ -827,6 +827,45 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(multiDispatchHtml, />撤回</);
     assert.match(multiDispatchHtml, />复制</);
 
+    const feLocalGroupSummary = {
+      id: 'grp_local_gw_1',
+      sessionId: 'sess-e2e',
+      mode: 'free',
+      topic: '网关熔断阈值会诊',
+      phase: 'free_debate',
+      running: true,
+      turnCount: 2,
+      maxTurns: 6,
+      membersCount: 3,
+      linkedSessionIds: [],
+    };
+    const beLocalGroupSummaries = [
+      {
+        id: 'grp_local_be_1',
+        sessionId: 'sess-peer-be',
+        mode: 'tasks',
+        topic: '清算对账锁粒度评审',
+        phase: 'free_debate',
+        running: true,
+        turnCount: 3,
+        maxTurns: 6,
+        membersCount: 3,
+        linkedSessionIds: [],
+      },
+      {
+        id: 'grp_local_be_2',
+        sessionId: 'sess-peer-be',
+        mode: 'free',
+        topic: '死信队列重试策略',
+        phase: 'completed',
+        running: false,
+        turnCount: 4,
+        maxTurns: 4,
+        membersCount: 2,
+        linkedSessionIds: [],
+      },
+    ];
+
     const multiSessionOrch = {
       main: { id: 'sess-e2e', title: '重构支付网关', workspaceLabel: 'ws-gateway', isTurnActive: true, turnCount: 3, recentTools: ['edit_file'] },
       sidechats: [{ id: 'side-gw-1', parentSession: 'sess-e2e', title: '核对网关超时', isTurnActive: false, turnCount: 1 }],
@@ -845,8 +884,9 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
           handoffReceipt: { status: 'queued', mode: 'pending-wake', pendingId: 'ph_demo_1', summary: '校验幂等键去重表并落库' },
           companions: {
             triggers: [{ id: 'pat_be_1', kind: 'bot', title: '自动推进清算单测', enabled: true, runCount: 2, maxRuns: 8 }],
-            sidechats: [],
+            sidechats: [{ id: 'side-be-1', parentSession: 'sess-peer-be', title: '核查幂等去重表索引', isTurnActive: false, turnCount: 2 }],
             subagents: [{ id: 'sub-be-1', parentSession: 'sess-peer-be', agentPreset: 'verifier', title: '对账回归', isTurnActive: false, turnCount: 2 }],
+            groups: beLocalGroupSummaries,
             supervise: { active: true, lastVerdict: 'PASS' },
           },
         },
@@ -865,6 +905,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
             triggers: [],
             sidechats: [{ id: 'side-ml-1', parentSession: 'sess-peer-ml', title: '核查特征分布', isTurnActive: false, turnCount: 1 }],
             subagents: [],
+            groups: [],
             supervise: { active: false, lastVerdict: 'IDLE' },
           },
         },
@@ -877,31 +918,46 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
         sessionId: 'sess-e2e',
         defaultOrchMode: 'metro',
         initialActiveDebate: convergedDebateRecord,
+        initialRecentDebates: [convergedDebateRecord, feLocalGroupSummary],
         initialSessionOrch: multiSessionOrch,
       }),
     );
     assert.match(convMetroHtml, /data-multi-trunk="true"/);
     assert.match(convMetroHtml, /dad-metro-interchange-outer/);
+    assert.match(convMetroHtml, /dad-metro-group-capsule/);
+    assert.match(convMetroHtml, /dad-metro-group-tag-text[^>]*>群聊</);
+    assert.match(convMetroHtml, />会话群聊</);
     assert.match(convMetroHtml, /dad-orch-pan-shell/);
     assert.match(convMetroHtml, /dad-wf-zoom-readout/);
     assert.match(convMetroHtml, /\[ws-OrderSvc\] 订单清算服务/);
     assert.match(convMetroHtml, /Bot · 自动推进清算单测/);
+    assert.match(convMetroHtml, /↖ 核对网关超时/);
+    assert.match(convMetroHtml, /↖ 核查幂等去重表索引/);
     assert.match(convMetroHtml, /↳ 对账回归/);
+    assert.match(convMetroHtml, /网关熔断阈值会诊/);
+    assert.match(convMetroHtml, /清算对账锁粒度评…|清算对账锁粒度评审/);
+    assert.match(convMetroHtml, /死信队列重试策略/);
     assert.match(convMetroHtml, /汇聚 ×3/);
 
-    // Verify Group Convergence Hub X coordinate is strictly AFTER Supervisor Gate X coordinate in Metro!
+    // Verify Option A horizontal station ordering: Main Hub < Local Group Capsule < Supervisor Gate < Converged Hub!
+    const mainHubMatch = /data-kind="main-hub"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
+    const localGrpMatch = /data-kind="local-group"[\s\S]*?<rect x="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
     const supGateMatch = /data-kind="supervise-gate"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
     const convHubMatch = /data-kind="converged-hub"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
-    assert.ok(supGateMatch && convHubMatch, 'Metro must render both supervise-gate and converged-hub');
+    assert.ok(mainHubMatch && localGrpMatch && supGateMatch && convHubMatch, 'Metro must render main-hub, local-group, supervise-gate, and converged-hub');
+    const xMain = Number(mainHubMatch[1]);
+    const xLocalGrp = Number(localGrpMatch[1]);
+    const xSupGate = Number(supGateMatch[1]);
+    const xConvHub = Number(convHubMatch[1]);
     assert.ok(
-      Number(convHubMatch[1]) > Number(supGateMatch[1]),
-      `Converged hub X (${convHubMatch[1]}) must sit AFTER supervisor gate X (${supGateMatch[1]})`,
+      xMain < xLocalGrp && xLocalGrp < xSupGate && xSupGate < xConvHub,
+      `Metro Option A X order violated: main(${xMain}) < localGroup(${xLocalGrp}) < supervise(${xSupGate}) < convergedHub(${xConvHub})`,
     );
 
-    // Verify canonical ordering symmetry when viewing from peer session `sess-peer-be`!
+    // Verify canonical ordering & sidechat/group sync symmetry when viewing from peer session `sess-peer-be`!
     const peerPerspectiveOrch = {
       main: { id: 'sess-peer-be', title: '订单清算服务', workspaceLabel: 'ws-OrderSvc', isTurnActive: false, turnCount: 5 },
-      sidechats: [],
+      sidechats: [{ id: 'side-be-1', parentSession: 'sess-peer-be', title: '核查幂等去重表索引', isTurnActive: false, turnCount: 2 }],
       subagents: [{ id: 'sub-be-1', parentSession: 'sess-peer-be', agentPreset: 'verifier', title: '对账回归', isTurnActive: false, turnCount: 2 }],
       peerMains: [
         {
@@ -916,6 +972,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
             triggers: [],
             sidechats: [{ id: 'side-gw-1', parentSession: 'sess-e2e', title: '核对网关超时', isTurnActive: false, turnCount: 1 }],
             subagents: [{ id: 'sub-gw-1', parentSession: 'sess-e2e', agentPreset: 'explore', title: '扫描重试器', isTurnActive: true, turnCount: 1 }],
+            groups: [feLocalGroupSummary],
             supervise: { active: false, lastVerdict: 'IDLE' },
           },
         },
@@ -928,6 +985,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
         sessionId: 'sess-peer-be',
         defaultOrchMode: 'metro',
         initialActiveDebate: convergedDebateRecord,
+        initialRecentDebates: [convergedDebateRecord, ...beLocalGroupSummaries],
         initialSessionOrch: peerPerspectiveOrch,
       }),
     );
@@ -941,13 +999,17 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       'Both participating sessions must see the exact same canonical corridor order',
     );
     assert.match(peerPerspectiveMetroHtml, /\[ws-OrderSvc\] 订单清算服务 · 当前/);
+    assert.match(peerPerspectiveMetroHtml, /↖ 核对网关超时/);
+    assert.match(peerPerspectiveMetroHtml, /网关熔断阈值会诊/);
+    assert.match(peerPerspectiveMetroHtml, /死信队列重试策略/);
 
-    // Verify Synapse Total Star Domain: caption-free colored moon dots + `伴生 ×N` counts on planets
+    // Verify Synapse Total Star Domain: caption-free colored moon dots + separated `伴生 ×M · 群聊 ×K` counts + rounded-square `data-group-moon="true"`
     const convSynHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
         defaultOrchMode: 'synapse',
         initialActiveDebate: convergedDebateRecord,
+        initialRecentDebates: [convergedDebateRecord, feLocalGroupSummary],
         initialSessionOrch: multiSessionOrch,
       }),
     );
@@ -955,26 +1017,31 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(convSynHtml, /data-sun="true"/);
     assert.match(convSynHtml, /data-planet="true"/);
     assert.match(convSynHtml, /data-moon="true"/);
+    assert.match(convSynHtml, /data-group-moon="true"/);
     assert.match(convSynHtml, /dad-syn-moon-dot/);
     assert.match(convSynHtml, /dad-syn-planet-orbit/);
     assert.match(convSynHtml, /dad-syn-lunar-ring/);
-    assert.match(convSynHtml, /伴生 ×3/);
-    assert.match(convSynHtml, /伴生 ×2/);
+    assert.match(convSynHtml, /伴生 ×2 · 群聊 ×1/);
+    assert.match(convSynHtml, /伴生 ×4 · 群聊 ×2/);
     assert.match(convSynHtml, /伴生 ×1/);
     assert.doesNotMatch(convSynHtml, /dad-syn-moon-dot[\s\S]*?dad-syn-caption/);
 
-    // Verify Synapse Drilled-in Single-Session Star Domain (`initialFocusedDomainId`): expands full companion captions + `← 返回总星域`
+    // Verify Synapse Drilled-in Single-Session Star Domain (`initialFocusedDomainId`): expands full separated captions + `data-group-sat="true"` + `← 返回总星域`
     const drilledSynHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
         defaultOrchMode: 'synapse',
         initialFocusedDomainId: 'sess-peer-be',
         initialActiveDebate: convergedDebateRecord,
+        initialRecentDebates: [convergedDebateRecord, feLocalGroupSummary],
         initialSessionOrch: multiSessionOrch,
       }),
     );
     assert.match(drilledSynHtml, /dad-syn-back-btn/);
     assert.match(drilledSynHtml, /← 返回总星域/);
+    assert.match(drilledSynHtml, /data-group-sat="true"/);
+    assert.match(drilledSynHtml, /侧边对话 · 核查幂等去重表索引/);
+    assert.match(drilledSynHtml, /群聊 · 清算对账锁粒度评审/);
     assert.match(drilledSynHtml, /自动推进清算单测/);
     assert.match(drilledSynHtml, /对账回归/);
     assert.match(drilledSynHtml, /独立执行督导/);
@@ -984,6 +1051,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
         sessionId: 'sess-e2e',
         defaultOrchMode: 'graph',
         initialActiveDebate: convergedDebateRecord,
+        initialRecentDebates: [convergedDebateRecord, feLocalGroupSummary],
         initialSessionOrch: multiSessionOrch,
       }),
     );
@@ -993,6 +1061,10 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(convGraphHtml, /dad-wf-cluster-pod/);
     assert.match(convGraphHtml, /data-kind="peer-main"/);
     assert.match(convGraphHtml, /ws-OrderSvc · 订单清算服务/);
+    assert.match(convGraphHtml, /侧边对话 · 核查幂等去重表索引/);
+    assert.match(convGraphHtml, /群聊 · 网关熔断阈值会诊/);
+    assert.match(convGraphHtml, /群聊 · 清算对账锁粒度评审/);
+    assert.match(convGraphHtml, /群聊 · 死信队列重试策略/);
   } finally {
     await rm(tmpCwd, { recursive: true, force: true });
   }

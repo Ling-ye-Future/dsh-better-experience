@@ -61,7 +61,7 @@ export function openOrchestrationNode(node, handlers = {}) {
     onOpenCollab?.(node.linkedDebateId);
   }
   else if (node.kind === 'supervise') onOpenSupervise?.();
-  else if (node.kind === 'sidechat' && node.sidechat) onOpenSidechat?.(node.sidechat.id, node.sidechat.title);
+  else if (node.kind === 'sidechat' && node.sidechat) onOpenSidechat?.(node.sidechat.id, node.sidechat.title, node.sidechat.parentSession);
   else if (node.kind === 'subagent' && node.subagent) onOpenSubagent?.(node.subagent.id, node.subagent.parentSession);
   else if (node.kind === 'placeholder') onOpenQuickSetup?.('bot');
   else if (node.kind === 'main' && node.latestCheckpoint) onLocateMainCheckpoint?.(node.latestCheckpoint);
@@ -321,6 +321,29 @@ function normalizeTriggerEntry(tr) {
   };
 }
 
+function mergeCompanionById(primary = [], fallback = []) {
+  const out = [];
+  const seen = new Set();
+  for (const list of [primary, fallback]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item?.id || seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export function isGroupConverged(g, { peerMains = [], canonicalUnits = [] } = {}) {
+  if (!g) return false;
+  const lIds = Array.isArray(g.linkedSessionIds) ? g.linkedSessionIds : [];
+  if (lIds.length >= 2) return true;
+  if (peerMains.some(pm => pm?.linkedDebateIds?.includes(g.id))) return true;
+  if (canonicalUnits.filter(u => u?.linkedDebateIds?.includes(g.id)).length >= 2) return true;
+  return false;
+}
+
 /**
  * Produces a deterministic, cross-session-identical ordered list of participating main session units
  * whenever a multi-main-session converged group chat exists.
@@ -343,11 +366,10 @@ export function resolveCanonicalSessionUnits({
   const effectiveSessionId = sessionId || mainInfo?.id || '';
   const latestAudit = Array.isArray(recentAudits) && recentAudits.length > 0 ? recentAudits[0] : null;
 
-  const convergedGroup = groupItems.find((g) => {
-    const lIds = Array.isArray(g?.linkedSessionIds) ? g.linkedSessionIds : [];
-    const peerHit = peerMains.some(pm => pm?.linkedDebateIds?.includes(g?.id));
-    return lIds.length >= 2 || peerHit;
-  }) || null;
+  const convergedGroup = groupItems.find(g => isGroupConverged(g, {
+    peerMains,
+    canonicalUnits: canonicalMainSessions,
+  })) || null;
 
   const hasConvergence = Boolean(
     convergedGroup && (peerMains.length > 0 || canonicalMainSessions.length >= 2),
@@ -389,8 +411,20 @@ export function resolveCanonicalSessionUnits({
   const ownFilteredTriggers = triggerItems
     .filter(it => !it?.sessionId || !effectiveSessionId || it.sessionId === effectiveSessionId)
     .map(normalizeTriggerEntry);
-  const selfTriggers = (selfCanonical?.companions?.triggers?.length ? selfCanonical.companions.triggers : ownFilteredTriggers)
+  const selfTriggers = mergeCompanionById(ownFilteredTriggers, selfCanonical?.companions?.triggers || [])
     .map(normalizeTriggerEntry);
+
+  const ownSingleGroups = groupItems.filter(
+    g => g && !g.isPatrol
+      && !isGroupConverged(g, { peerMains, canonicalUnits: canonicalMainSessions })
+      && (!g.sessionId || !effectiveSessionId || g.sessionId === effectiveSessionId),
+  );
+  const selfGroups = mergeCompanionById(
+    ownSingleGroups,
+    (selfCanonical?.companions?.groups || []).filter(
+      g => !isGroupConverged(g, { peerMains, canonicalUnits: canonicalMainSessions }),
+    ),
+  );
 
   const selfReceipt = selfCanonical?.handoffReceipt
     || mainInfo?.handoffReceipt
@@ -415,8 +449,9 @@ export function resolveCanonicalSessionUnits({
     linkedDebateIds: selfCanonical?.linkedDebateIds?.length ? selfCanonical.linkedDebateIds : [convergedGroup.id],
     handoffReceipt: selfReceipt,
     triggers: selfTriggers,
-    sidechats: sidechats.length > 0 ? sidechats : (selfCanonical?.companions?.sidechats || []),
-    subagents: subagents.length > 0 ? subagents : (selfCanonical?.companions?.subagents || []),
+    sidechats: mergeCompanionById(sidechats, selfCanonical?.companions?.sidechats || []),
+    subagents: mergeCompanionById(subagents, selfCanonical?.companions?.subagents || []),
+    groups: selfGroups,
     supervise: {
       active: Boolean(superviseState?.active ?? selfCanonical?.companions?.supervise?.active),
       auditing: Boolean(superviseState?.auditing ?? selfCanonical?.companions?.supervise?.auditing),
@@ -444,6 +479,16 @@ export function resolveCanonicalSessionUnits({
         ? { ...convergedGroup.handoffReceipts[sid], debateId: convergedGroup.id }
         : null);
     const rawSup = src.companions?.supervise || {};
+    const peerLocalGroups = mergeCompanionById(
+      (src.companions?.groups || []).filter(
+        g => !isGroupConverged(g, { peerMains, canonicalUnits: canonicalMainSessions }),
+      ),
+      groupItems.filter(
+        g => g && !g.isPatrol
+          && g.sessionId === sid
+          && !isGroupConverged(g, { peerMains, canonicalUnits: canonicalMainSessions }),
+      ),
+    );
     units.push({
       id: sid,
       isCurrent: Boolean(effectiveSessionId && sid === effectiveSessionId),
@@ -463,6 +508,7 @@ export function resolveCanonicalSessionUnits({
       triggers: (src.companions?.triggers || []).map(normalizeTriggerEntry),
       sidechats: src.companions?.sidechats || [],
       subagents: src.companions?.subagents || [],
+      groups: peerLocalGroups,
       supervise: {
         active: Boolean(rawSup.active),
         auditing: Boolean(rawSup.auditing),
@@ -698,6 +744,60 @@ function buildSuperviseUnitNode(sup, { t, nodeId = 'supervise:hub', isPeer = fal
   };
 }
 
+function buildGroupUnitNode(g, {
+  t,
+  idPrefix = 'group',
+  wsTag = '',
+  activeCollabId = '',
+  contractSourceId = '',
+  canonicalUnits = [],
+  peerMains = [],
+  isPeer = false,
+}) {
+  const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
+  const gPaused = g.phase === 'paused';
+  const isDone = !gLive && !gPaused && ['completed', 'aborted'].includes(g.phase);
+  const phaseShort = getDebatePhaseLabel(g.phase, t);
+  const cleanTopic = cleanDisplayTitle(g.topic) || t('orchUnitGroup');
+  const isContractSrc = Boolean(contractSourceId && contractSourceId === g.id);
+  const linkedIds = Array.isArray(g.linkedSessionIds) ? g.linkedSessionIds : [];
+  const unitHitCount = canonicalUnits.filter(u => u.linkedDebateIds?.includes(g.id)).length;
+  const peerHit = peerMains.some(pm => pm?.linkedDebateIds?.includes(g.id));
+  const convergedMainCount = Math.max(linkedIds.length, unitHitCount, peerHit ? 2 : 0);
+  const isConvergedHub = convergedMainCount >= 2;
+  const convergeTag = isConvergedHub
+    ? ` · ${t('orchConvergedHubBadge').replace('{count}', String(convergedMainCount))}`
+    : '';
+  const badgeLabel = isConvergedHub
+    ? t('orchConvergedHubBadge').replace('{count}', String(convergedMainCount))
+    : t('orchUnitGroup');
+
+  return {
+    id: `${idPrefix}:${g.id}`,
+    kind: 'group',
+    role: 'collab',
+    visualState: gPaused ? 'warn' : (gLive || isContractSrc || isConvergedHub ? 'live' : 'muted'),
+    badgeLabel,
+    tone: gLive ? 'live' : gPaused ? 'warn' : (isContractSrc || isConvergedHub) ? 'accent' : 'idle',
+    dotTone: gLive ? 'pass' : gPaused ? 'warn' : (isContractSrc || isConvergedHub) ? 'accent' : 'idle',
+    isLive: gLive,
+    isCompleted: isDone,
+    current: !isPeer && g.id === activeCollabId,
+    isContractSrc,
+    isConvergedHub,
+    convergedMainCount,
+    unitPrefix: t('orchUnitGroup'),
+    shortTitle: cleanTopic,
+    title: isConvergedHub ? cleanTopic : `${wsTag}${t('orchUnitGroup')} · ${cleanTopic}`,
+    sub: `${g.turnCount ?? 0}/${g.maxTurns ?? 6} · ${phaseShort}${convergeTag}`,
+    detail: `${wsTag}${t('orchUnitGroup')} · ${cleanTopic} (${g.membersCount || 2}) · ${phaseShort}${convergeTag}`,
+    group: g,
+    gLive,
+    gPaused,
+    actionable: true,
+  };
+}
+
 export function buildOrchestrationModel({
   t,
   sessionId = '',
@@ -760,47 +860,15 @@ export function buildOrchestrationModel({
     groupItems,
   });
 
-  const rawGroups = groupItems.slice(0, 8).map((g) => {
-    const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
-    const gPaused = g.phase === 'paused';
-    const isDone = !gLive && !gPaused && ['completed', 'aborted'].includes(g.phase);
-    const phaseShort = getDebatePhaseLabel(g.phase, t);
-    const cleanTopic = cleanDisplayTitle(g.topic) || t('orchUnitGroup');
-    const isContractSrc = Boolean(contractSourceId && contractSourceId === g.id);
-    const linkedIds = Array.isArray(g.linkedSessionIds) ? g.linkedSessionIds : [];
-    const unitHitCount = canonical.units.filter(u => u.linkedDebateIds?.includes(g.id)).length;
-    const convergedMainCount = Math.max(linkedIds.length, unitHitCount);
-    const isConvergedHub = convergedMainCount >= 2;
-    const convergeTag = isConvergedHub
-      ? ` · ${t('orchConvergedHubBadge').replace('{count}', String(convergedMainCount))}`
-      : '';
-    return {
-      id: `group:${g.id}`,
-      kind: 'group',
-      role: 'collab',
-      visualState: gPaused ? 'warn' : (gLive || isContractSrc || isConvergedHub ? 'live' : 'muted'),
-      badgeLabel: isConvergedHub
-        ? t('orchConvergedHubBadge').replace('{count}', String(convergedMainCount))
-        : t('orchUnitGroup'),
-      tone: gLive ? 'live' : gPaused ? 'warn' : (isContractSrc || isConvergedHub) ? 'accent' : 'idle',
-      dotTone: gLive ? 'pass' : gPaused ? 'warn' : (isContractSrc || isConvergedHub) ? 'accent' : 'idle',
-      isLive: gLive,
-      isCompleted: isDone,
-      current: g.id === activeCollabId,
-      isContractSrc,
-      isConvergedHub,
-      convergedMainCount,
-      unitPrefix: t('orchUnitGroup'),
-      shortTitle: cleanTopic,
-      title: cleanTopic,
-      sub: `${g.turnCount ?? 0}/${g.maxTurns ?? 6} · ${phaseShort}${convergeTag}`,
-      detail: `${cleanTopic} (${g.membersCount || 2}) · ${phaseShort}${convergeTag}`,
-      group: g,
-      gLive,
-      gPaused,
-      actionable: true,
-    };
-  });
+  const rawGroups = groupItems.slice(0, 8).map(g => buildGroupUnitNode(g, {
+    t,
+    idPrefix: 'group',
+    activeCollabId,
+    contractSourceId,
+    canonicalUnits: canonical.units,
+    peerMains,
+    isPeer: false,
+  }));
 
   const toolBadges = summarizeToolTrail(mainInfo?.recentTools, 3);
   const fullToolBadges = summarizeToolTrail(mainInfo?.recentTools, 6);
@@ -946,6 +1014,16 @@ export function buildOrchestrationModel({
         wsTag: unit.isCurrent ? '' : wsTag,
         canOpenSubagent,
       }));
+      const uRawLocalGroups = (unit.groups || []).slice(0, 8).map(g => buildGroupUnitNode(g, {
+        t,
+        idPrefix: unit.isCurrent ? 'group' : `peer-grp:${unit.id}`,
+        wsTag: unit.isCurrent ? '' : wsTag,
+        activeCollabId,
+        contractSourceId: unit.supervise?.sourceDebateId || (unit.isCurrent ? contractSourceId : ''),
+        canonicalUnits: canonical.units,
+        peerMains,
+        isPeer: !unit.isCurrent,
+      }));
 
       const uTrigPart = partitionUnitHistory(uRawTriggers, {
         activeOnly,
@@ -971,6 +1049,14 @@ export function buildOrchestrationModel({
         role: 'subagent',
         t,
       });
+      const uGrpPart = partitionUnitHistory(uRawLocalGroups, {
+        activeOnly,
+        maxDone: maxDonePerKind,
+        unitLabel: t('orchUnitGroup'),
+        archiveKey: `grp_${unit.id}`,
+        role: 'collab',
+        t,
+      });
 
       const uSupNode = unit.isCurrent
         ? superviseNode
@@ -982,18 +1068,25 @@ export function buildOrchestrationModel({
           linkedDebateId,
         });
 
-      const overviewMoons = [
+      const overviewCompanionMoons = [
         ...uTrigPart.visible,
         ...uSidePart.visible,
         ...uSubPart.visible,
         ...(uSupNode.isLive ? [uSupNode] : []),
       ];
+      const overviewGroupMoons = uGrpPart.visible;
+      const overviewMoons = [...overviewCompanionMoons, ...overviewGroupMoons];
+
       const totalCompanionCount = uRawTriggers.length
         + uRawSides.length
         + uRawSubs.length
         + (uSupNode.isLive ? 1 : 0);
-      const visibleCompanionCount = activeOnly ? overviewMoons.length : totalCompanionCount;
+      const visibleCompanionCount = activeOnly ? overviewCompanionMoons.length : totalCompanionCount;
+      const visibleLocalGroupCount = activeOnly ? overviewGroupMoons.length : uRawLocalGroups.length;
       const companionTag = t('orchCompanionsCount').replace('{count}', String(visibleCompanionCount));
+      const groupCountTag = visibleLocalGroupCount > 0
+        ? ` · ${t('orchGroupsCount').replace('{count}', String(visibleLocalGroupCount))}`
+        : '';
 
       const unitVisualState = unit.isTurnActive
         ? 'live'
@@ -1022,16 +1115,17 @@ export function buildOrchestrationModel({
         shortTitle: `${wsTag}${cleanUnitTitle}`,
         title: `${unit.isCurrent ? t('orchMainLabel') : t('orchPeerMainLabel')} · ${wsTag}${cleanUnitTitle}`,
         sub: `${stateLabel}${unit.turnCount > 0 ? ` · #${unit.turnCount}` : ''}${unitToolsSuffix}${receiptSuffix}`,
-        planetSub: `${stateLabel} · ${companionTag}${receiptSuffix}`,
-        detail: `${wsTag}${cleanUnitTitle} · ${stateLabel} · ${companionTag}${unitToolsSuffix}${receiptSuffix}`,
+        planetSub: `${stateLabel} · ${companionTag}${groupCountTag}${receiptSuffix}`,
+        detail: `${wsTag}${cleanUnitTitle} · ${stateLabel} · ${companionTag}${groupCountTag}${unitToolsSuffix}${receiptSuffix}`,
         turnCount: Math.max(1, Number(unit.turnCount) || 1),
         toolBadges: unitToolBadges,
         peer: unit,
         mainInfo: unit.isCurrent ? mainInfo : null,
         latestCheckpoint: unit.isCurrent ? latestMainCheckpoint : null,
         linkedDebateId,
-        companionNodes: overviewMoons,
+        companionNodes: overviewCompanionMoons,
         companionCount: visibleCompanionCount,
+        localGroupCount: visibleLocalGroupCount,
         actionable: unit.isCurrent
           ? Boolean(canLocateCheckpoint && latestMainCheckpoint)
           : Boolean(linkedDebateId),
@@ -1049,9 +1143,13 @@ export function buildOrchestrationModel({
         subagents: uSubPart.visible,
         rawSubagents: uRawSubs,
         superviseNode: uSupNode,
-        localGroups: unit.isCurrent ? localSingleGroups : [],
+        localGroups: uGrpPart.visible,
+        rawLocalGroups: uRawLocalGroups,
+        overviewCompanionMoons,
+        overviewGroupMoons,
         overviewMoons,
         companionCount: visibleCompanionCount,
+        localGroupCount: visibleLocalGroupCount,
       };
     })
     : [];
@@ -1070,6 +1168,7 @@ export function buildOrchestrationModel({
       s.rawTriggers.some(x => x.isCompleted)
       || s.rawSidechats.some(x => x.isCompleted)
       || s.rawSubagents.some(x => x.isCompleted)
+      || s.rawLocalGroups.some(x => x.isCompleted)
     ));
 
   const byId = new Map();
@@ -1078,7 +1177,16 @@ export function buildOrchestrationModel({
   for (const sys of orderedSubsystems) {
     byId.set(sys.mainNode.id, sys.mainNode);
     byId.set(sys.superviseNode.id, sys.superviseNode);
-    for (const item of [...sys.triggers, ...sys.sidechats, ...sys.subagents, ...sys.rawTriggers, ...sys.rawSidechats, ...sys.rawSubagents]) {
+    for (const item of [
+      ...sys.triggers,
+      ...sys.sidechats,
+      ...sys.subagents,
+      ...sys.localGroups,
+      ...sys.rawTriggers,
+      ...sys.rawSidechats,
+      ...sys.rawSubagents,
+      ...sys.rawLocalGroups,
+    ]) {
       if (!byId.has(item.id)) byId.set(item.id, item);
     }
   }
@@ -1522,24 +1630,27 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
     superviseNode,
     orderedSubsystems = [],
     convergedGroups = [],
+    localSingleGroups = [],
     hasMultiSessionConvergence,
     triggers,
     sidechats,
     subagents,
-    groups,
   } = model;
 
   // Build unified corridor list:
-  // - Multi-session convergence: 1 symmetric corridor per participating main session (in canonical seat order)
-  // - Single-session: 1 corridor for the current main session
+  // - Sidechats stay strictly on the upper-right 45° dead-end fork (`upperBranches`)
+  // - Single-session Group Chats (`localGroups`) sit on an Inline Multi-Track Parallel Council Island
+  //   AFTER the fork zone and BEFORE `◆ 独立执行督导` (Option A)
+  // - Converged Multi-Session Group Chats (`convergedGroups`) sit AFTER `◆ 独立执行督导`
   const corridors = hasMultiSessionConvergence
     ? orderedSubsystems.map(sys => ({
       id: sys.id,
       isCurrent: sys.isCurrent,
       mainNode: sys.mainNode,
       triggers: sys.triggers,
-      upperBranches: [...sys.sidechats, ...sys.localGroups],
+      upperBranches: sys.sidechats,
       subagents: sys.subagents,
+      localGroups: sys.localGroups,
       superviseNode: sys.superviseNode,
     }))
     : [{
@@ -1549,14 +1660,17 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
       triggers,
       upperBranches: sidechats,
       subagents,
+      localGroups: localSingleGroups,
       superviseNode,
     }];
 
-  const downstreamGroups = hasMultiSessionConvergence ? convergedGroups : groups;
+  const downstreamGroups = hasMultiSessionConvergence ? convergedGroups : [];
   const hasDownstreamHub = downstreamGroups.length > 0;
+  const hasAnyLocalGroups = corridors.some(cor => cor.localGroups.length > 0);
 
   const feederPitch = 48;
   const branchPitch = 46;
+  const localGroupPitch = 38;
   const corridorGap = 30;
   let cursorY = 44;
 
@@ -1564,12 +1678,17 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
     const feederHalf = cor.triggers.length > 0
       ? Math.ceil(((cor.triggers.length - 1) * feederPitch) / 2) + 32
       : 32;
+    const localGroupHalf = cor.localGroups.length > 0
+      ? Math.ceil(((cor.localGroups.length - 1) * localGroupPitch) / 2) + 28
+      : 0;
     const upperHalf = Math.max(
       feederHalf,
+      localGroupHalf,
       cor.upperBranches.length > 0 ? cor.upperBranches.length * branchPitch + 34 : 44,
     );
     const lowerHalf = Math.max(
       feederHalf,
+      localGroupHalf,
       cor.subagents.length > 0 ? cor.subagents.length * branchPitch + 34 : 42,
     );
     const trunkY = cursorY + upperHalf;
@@ -1601,17 +1720,25 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
   const forkStartX = 398;
   const upperStationX = 466;
   const subStationX = 448;
-  const subMergeX = 562;
-  const supX = 626;
-  const hubX = 804;
-  const worldW = hasDownstreamHub ? 920 : 728;
+  const subMergeX = 550;
+
+  const capW = 164;
+  const capH = 30;
+  const yardIn = hasAnyLocalGroups ? 562 : subMergeX;
+  const yardCx = hasAnyLocalGroups ? 672 : subMergeX;
+  const yardOut = hasAnyLocalGroups ? 782 : subMergeX;
+  const supX = hasAnyLocalGroups ? 846 : 626;
+  const hubX = hasAnyLocalGroups ? 1004 : 804;
+  const worldW = hasAnyLocalGroups
+    ? (hasDownstreamHub ? 1116 : 932)
+    : (hasDownstreamHub ? 920 : 728);
 
   return (
     <PanZoomSvgFrame
       t={t}
       worldW={worldW}
       worldH={svgH}
-      autoFitKey={`metro:${laidCorridors.length}:${downstreamGroups.length}:${svgH}`}
+      autoFitKey={`metro:${laidCorridors.length}:${Number(hasAnyLocalGroups)}:${downstreamGroups.length}:${svgH}`}
       onBlankClick={() => setLockedId('')}
     >
       <svg
@@ -1622,6 +1749,9 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
       >
         <text x="30" y="22" className="dad-metro-zone">{t('orchMetroZoneFeeders')}</text>
         <text x="286" y="22" className="dad-metro-zone">{t('orchMetroZoneTrunk')}</text>
+        {hasAnyLocalGroups && (
+          <text x={yardCx} y="22" textAnchor="middle" className="dad-metro-zone">{t('orchMetroZoneLocalGroups')}</text>
+        )}
         <text x={supX} y="22" textAnchor="middle" className="dad-metro-zone">{t('orchMetroZoneSupervise')}</text>
         {hasDownstreamHub && (
           <text x={hubX} y="22" textAnchor="middle" className="dad-metro-zone">{t('orchMetroZoneConverge')}</text>
@@ -1643,12 +1773,14 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
           );
         })}
 
-        {/* Per-Corridor Tracks (Feeders -> Main Trunk -> Sidechat/Subagent Forks -> Supervisor Gate) */}
+        {/* Per-Corridor Tracks (Feeders -> Main Trunk -> Sidechat/Subagent Forks -> Local Group Council Island -> Supervisor Gate) */}
         {laidCorridors.map((cor) => {
           const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
           const hasFeeders = cor.triggers.length > 0;
           const feederStartTop = trunkY - ((cor.triggers.length - 1) * feederPitch) / 2;
           const trunkStartX = hasFeeders ? mergeX : stubStartX;
+          const localCount = cor.localGroups.length;
+          const capX = Math.round(yardCx - capW / 2);
 
           return (
             <g key={`cor_tracks_${cor.id}`}>
@@ -1673,7 +1805,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 );
               })}
 
-              {/* Upper 45° Fork Tracks (Sidechats & Local Single-Session Groups) */}
+              {/* Upper 45° Fork Tracks (Sidechats ONLY — dead-end exploration threads) */}
               {cor.upperBranches.map((ub, idx) => {
                 const sy = trunkY - 52 - idx * branchPitch;
                 const diag = Math.min(Math.abs(trunkY - sy), 48);
@@ -1691,7 +1823,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 );
               })}
 
-              {/* Lower 45° Subagent Loop Tracks (Merge back into corridor trunk before Supervisor!) */}
+              {/* Lower 45° Subagent Loop Tracks (Merge back into corridor trunk before Council Island / Supervisor!) */}
               {cor.subagents.map((sub, idx) => {
                 const subY = trunkY + 52 + idx * branchPitch;
                 const diag = Math.min(Math.abs(subY - trunkY), 48);
@@ -1719,16 +1851,69 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 );
               })}
 
-              {/* Corridor Horizontal Main Trunk -> Supervisor Checkpoint Gate */}
-              <path
-                d={`M ${trunkStartX} ${trunkY} L ${supX - 13} ${trunkY}`}
-                className="dad-metro-track"
-                data-trunk="true"
-                data-role={cMain.role}
-                data-state={cMain.visualState}
-                data-dashed={String(!cMain.isLive && cMain.visualState === 'muted')}
-                data-animated={String(Boolean(cMain.peer?.isTurnActive || (cMain.isCurrentSession && cMain.isLive)))}
-              />
+              {/* Corridor Horizontal Main Trunk & Optional Inline Multi-Track Council Island */}
+              {localCount > 0 ? (
+                <>
+                  <path
+                    d={`M ${trunkStartX} ${trunkY} L ${yardIn} ${trunkY}`}
+                    className="dad-metro-track"
+                    data-trunk="true"
+                    data-role={cMain.role}
+                    data-state={cMain.visualState}
+                    data-dashed={String(!cMain.isLive && cMain.visualState === 'muted')}
+                    data-animated={String(Boolean(cMain.peer?.isTurnActive || (cMain.isCurrentSession && cMain.isLive)))}
+                  />
+                  {cor.localGroups.map((grp, gIdx) => {
+                    const gy = Math.round(trunkY + (gIdx - (localCount - 1) / 2) * localGroupPitch);
+                    const dy = Math.abs(gy - trunkY);
+                    const inPts = dy < 2
+                      ? [[yardIn, trunkY], [capX, gy]]
+                      : [[yardIn, trunkY], [yardIn + 20, gy], [capX, gy]];
+                    const outPts = dy < 2
+                      ? [[capX + capW, gy], [yardOut, trunkY]]
+                      : [[capX + capW, gy], [yardOut - 20, gy], [yardOut, trunkY]];
+                    return (
+                      <g key={`lgtrk_${grp.id}`}>
+                        <path
+                          d={roundedMetroPolyline(inPts, 8)}
+                          className="dad-metro-track"
+                          data-role="collab"
+                          data-state={grp.visualState}
+                          data-dashed={String(Boolean(grp.isCompleted || grp.kind === 'archive'))}
+                          data-animated={String(Boolean(grp.isLive))}
+                        />
+                        <path
+                          d={roundedMetroPolyline(outPts, 8)}
+                          className="dad-metro-track"
+                          data-role="collab"
+                          data-state={grp.visualState}
+                          data-dashed={String(Boolean(grp.isCompleted || grp.kind === 'archive'))}
+                          data-animated={String(Boolean(grp.isLive))}
+                        />
+                      </g>
+                    );
+                  })}
+                  <path
+                    d={`M ${yardOut} ${trunkY} L ${supX - 13} ${trunkY}`}
+                    className="dad-metro-track"
+                    data-trunk="true"
+                    data-role={cMain.role}
+                    data-state={cMain.visualState}
+                    data-dashed={String(!cMain.isLive && cMain.visualState === 'muted')}
+                    data-animated={String(Boolean(cMain.peer?.isTurnActive || (cMain.isCurrentSession && cMain.isLive)))}
+                  />
+                </>
+              ) : (
+                <path
+                  d={`M ${trunkStartX} ${trunkY} L ${supX - 13} ${trunkY}`}
+                  className="dad-metro-track"
+                  data-trunk="true"
+                  data-role={cMain.role}
+                  data-state={cMain.visualState}
+                  data-dashed={String(!cMain.isLive && cMain.visualState === 'muted')}
+                  data-animated={String(Boolean(cMain.peer?.isTurnActive || (cMain.isCurrentSession && cMain.isLive)))}
+                />
+              )}
 
               {/* Post-Supervisor Tail or 45° Convergence into Downstream Group Hub */}
               {!hasDownstreamHub ? (
@@ -1800,6 +1985,8 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
             : '';
           const mainLabel = `${truncateChars(cMain.shortTitle, 22)}${currentSuffix}`;
           const mainPillW = Math.min(252, Math.max(114, mainLabel.length * 10.2 + 20));
+          const localCount = cor.localGroups.length;
+          const capX = Math.round(yardCx - capW / 2);
 
           return (
             <g key={`cor_stops_${cor.id}`}>
@@ -1835,16 +2022,16 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 );
               })}
 
-              {/* Upper Branch Stations (Sidechats & Local Groups) */}
+              {/* Upper Branch Stations (Sidechats ONLY: `↖` circular station) */}
               {cor.upperBranches.map((ub, idx) => {
                 const sy = trunkY - 52 - idx * branchPitch;
-                const pfx = ub.kind === 'sidechat' ? '↖ ' : '⇄ ';
                 return (
                   <g
                     key={ub.id}
                     role="button"
                     tabIndex={0}
                     className="dad-metro-stop"
+                    data-kind="sidechat-fork"
                     data-role={ub.role}
                     data-state={ub.visualState}
                     data-active={String(activeId === ub.id)}
@@ -1859,7 +2046,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                       data-accent-text={String(Boolean(ub.isLive || ub.visualState === 'critical'))}
                       data-muted={String(Boolean(ub.isCompleted))}
                     >
-                      {truncateChars(`${pfx}${ub.shortTitle}`, 14)}
+                      {truncateChars(`↖ ${ub.shortTitle}`, 14)}
                     </text>
                     <text x={upperStationX + 11} y={sy + 12} className="dad-metro-sub">
                       {truncateChars(ub.sub, 16)}
@@ -1908,6 +2095,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 role="button"
                 tabIndex={0}
                 className="dad-metro-stop"
+                data-kind="main-hub"
                 data-role={cMain.role}
                 data-state={cMain.visualState}
                 data-current-session={String(Boolean(cor.isCurrent))}
@@ -1935,7 +2123,79 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                 </text>
               </g>
 
-              {/* Rotated Diamond Supervisor Checkpoint Gate (Positioned BEFORE Convergence Hub!) */}
+              {/* Inline Parallel Council Island: Single-Session Group Chat Capsules (Positioned BEFORE Supervisor Gate!) */}
+              {cor.localGroups.map((grp, gIdx) => {
+                const gy = Math.round(trunkY + (gIdx - (localCount - 1) / 2) * localGroupPitch);
+                const isDashed = Boolean(grp.isCompleted || grp.kind === 'archive');
+                const tagLabel = grp.kind === 'archive' ? t('orchDoneTag') : t('orchUnitGroup');
+                return (
+                  <g
+                    key={grp.id}
+                    role="button"
+                    tabIndex={0}
+                    className="dad-metro-stop"
+                    data-kind="local-group"
+                    data-role="collab"
+                    data-state={grp.visualState}
+                    data-active={String(activeId === grp.id)}
+                    {...bindItemEvents(grp, onOpenNode)}
+                  >
+                    {grp.isLive && (
+                      <rect
+                        x={capX - 3}
+                        y={gy - capH / 2 - 3}
+                        width={capW + 6}
+                        height={capH + 6}
+                        rx="9"
+                        className="dad-metro-halo"
+                      />
+                    )}
+                    <rect
+                      x={capX}
+                      y={gy - capH / 2}
+                      width={capW}
+                      height={capH}
+                      rx="7"
+                      className="dad-metro-group-capsule"
+                      data-dashed={String(isDashed)}
+                    />
+                    <rect
+                      x={capX + 5}
+                      y={gy - 9}
+                      width="30"
+                      height="18"
+                      rx="4"
+                      className="dad-metro-group-tag"
+                    />
+                    <text
+                      x={capX + 20}
+                      y={gy + 3.5}
+                      textAnchor="middle"
+                      className="dad-metro-group-tag-text"
+                    >
+                      {tagLabel}
+                    </text>
+                    <text
+                      x={capX + 41}
+                      y={gy - 2}
+                      className="dad-metro-title dad-metro-capsule-title"
+                      data-accent-text={String(Boolean(grp.isLive || grp.visualState === 'warn'))}
+                      data-muted={String(Boolean(grp.isCompleted))}
+                    >
+                      {truncateChars(grp.shortTitle, 10)}
+                    </text>
+                    <text
+                      x={capX + 41}
+                      y={gy + 10}
+                      className="dad-metro-sub dad-metro-capsule-sub"
+                    >
+                      {truncateChars(grp.sub, 14)}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Rotated Diamond Supervisor Checkpoint Gate (Positioned AFTER Local Groups & BEFORE Convergence Hub!) */}
               <g
                 role="button"
                 tabIndex={0}
@@ -2190,9 +2450,9 @@ function SynapseConstellationStage({
       : groups;
 
     const raw = [];
-    domSides.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: -Math.PI / 2 + (i - (domSides.length - 1) / 2) * 0.44 }));
-    domGroups.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: -Math.PI / 5 + i * 0.4 }));
-    raw.push({ node: domSup, dir: 'out', targetAngle: Math.PI / 10 });
+    domSides.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: -Math.PI / 2 + (i - (domSides.length - 1) / 2) * 0.4 }));
+    domGroups.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: -Math.PI / 8 + (i - (domGroups.length - 1) / 2) * 0.38 }));
+    raw.push({ node: domSup, dir: 'out', targetAngle: Math.PI / 4 });
     domSubs.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: Math.PI / 2 + (i - (domSubs.length - 1) / 2) * 0.44 }));
     domTriggers.forEach((n, i) => raw.push({ node: n, dir: 'in', targetAngle: Math.PI + (i - (domTriggers.length - 1) / 2) * 0.46 }));
 
@@ -2393,9 +2653,10 @@ function SynapseConstellationStage({
             );
           })}
 
-          {/* Outward Semicircle Moons: Caption-Free Colored Dots (Hover previews in HUD; zero text overlap!) */}
+          {/* Outward Semicircle Moons: Caption-Free Colored Dots & Rounded-Square Group Satellites */}
           {planets.flatMap(pl => pl.moons.map((mn) => {
             const dim = Boolean(focusedSubsystemId && focusedSubsystemId !== pl.node.id);
+            const isGroupMoon = mn.node.role === 'collab';
             return (
               <button
                 key={mn.node.id}
@@ -2404,6 +2665,7 @@ function SynapseConstellationStage({
                 data-role={mn.node.role}
                 data-state={mn.node.visualState}
                 data-tier="moon"
+                data-group-moon={isGroupMoon ? 'true' : undefined}
                 data-active={String(activeId === mn.node.id)}
                 data-dim={String(dim)}
                 aria-label={mn.node.title}
@@ -2411,7 +2673,11 @@ function SynapseConstellationStage({
                 style={{ left: `${mn.x}px`, top: `${mn.y}px` }}
                 {...bindItemEvents(mn.node, onOpenNode)}
               >
-                <span className="dad-syn-orb" data-moon="true">
+                <span
+                  className="dad-syn-orb"
+                  data-moon="true"
+                  data-group-moon={isGroupMoon ? 'true' : undefined}
+                >
                   <span className="dad-sdot" data-tone={mn.node.dotTone} />
                 </span>
               </button>
@@ -2583,6 +2849,12 @@ function SynapseConstellationStage({
         {/* Satellites (Full 2-line captions inside dedicated Star Domain!) */}
         {satellites.map(({ node, x, y }) => {
           const dim = focusedSatellite && activeId !== node.id;
+          const isGroupSat = node.role === 'collab';
+          const satLabel = isGroupSat && !node.isConvergedHub
+            ? `${t('orchUnitGroup')} · ${node.shortTitle}`
+            : node.role === 'sidechat'
+              ? `${t('orchUnitSidechat')} · ${node.shortTitle}`
+              : node.shortTitle;
           return (
             <button
               key={node.id}
@@ -2595,12 +2867,12 @@ function SynapseConstellationStage({
               style={{ left: `${x}px`, top: `${y}px` }}
               {...bindItemEvents(node, onOpenNode)}
             >
-              <span className="dad-syn-orb">
+              <span className="dad-syn-orb" data-group-sat={isGroupSat ? 'true' : undefined}>
                 {!node.placeholder && <span className="dad-sdot" data-tone={node.dotTone} />}
               </span>
               <span className="dad-syn-caption">
-                <span className="dad-meta dad-truncate" style={{ maxInlineSize: 138 }}>{node.shortTitle}</span>
-                <span className="dad-subtle dad-truncate" style={{ maxInlineSize: 138 }}>{node.sub}</span>
+                <span className="dad-meta dad-truncate" style={{ maxInlineSize: 146 }}>{satLabel}</span>
+                <span className="dad-subtle dad-truncate" style={{ maxInlineSize: 146 }}>{node.sub}</span>
               </span>
             </button>
           );

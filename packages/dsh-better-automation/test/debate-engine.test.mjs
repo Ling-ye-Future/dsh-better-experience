@@ -908,14 +908,30 @@ test('Multi-main-session orchestration discovers hot/cold cross-workspace sessio
       },
       async open(id, mode) {
         assert.equal(mode, 'read');
-        if (id !== 'sess-be') throw new Error('unknown cold session');
-        return {
-          header: coldBackendHeader,
-          async read() {
-            return { events: coldBackendEvents };
-          },
-          async close() {},
-        };
+        if (id === 'sess-be') {
+          return {
+            header: coldBackendHeader,
+            async read() {
+              return { events: coldBackendEvents };
+            },
+            async close() {},
+          };
+        }
+        if (id === 'side-ignored') {
+          return {
+            header: { id: 'side-ignored', cwd: wsBackend, origin: 'subagent', parentSession: 'sess-be', title: 'Side: 临时旁路问答' },
+            async read() {
+              return {
+                events: [
+                  { type: 'turn/start', data: { turn: 1 } },
+                  { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
+                ],
+              };
+            },
+            async close() {},
+          };
+        }
+        throw new Error('unknown cold session');
       },
     },
     workspaceRegistry: {
@@ -1113,6 +1129,32 @@ test('Multi-main-session orchestration discovers hot/cold cross-workspace sessio
     assert.equal(handoffOut.pendingHandoffs.length, 1);
     assert.equal(handoffOut.pendingHandoffs[0].targetSessionId, 'sess-be');
 
+    // Create single-session group chats on BOTH `sess-fe` (1 group) and `sess-be` (2 groups) to verify cross-session group sync!
+    const feLocalGroup = await runtime.debateEngine.startDebate({
+      sessionId: 'sess-fe',
+      cwd: wsFrontend,
+      mode: 'free',
+      topic: '前端组件表单校验会诊',
+      maxTurns: 2,
+    });
+    await feLocalGroup.completion;
+    const beLocalGroup1 = await runtime.debateEngine.startDebate({
+      sessionId: 'sess-be',
+      cwd: wsBackend,
+      mode: 'free',
+      topic: '后端鉴权幂等策略会诊',
+      maxTurns: 2,
+    });
+    await beLocalGroup1.completion;
+    const beLocalGroup2 = await runtime.debateEngine.startDebate({
+      sessionId: 'sess-be',
+      cwd: wsBackend,
+      mode: 'free',
+      topic: '后端限流降级评审',
+      maxTurns: 2,
+    });
+    await beLocalGroup2.completion;
+
     // Verify canonical & symmetric `buildSessionOrchestration` across BOTH sessions (identical order & companion snapshots, zero paths!)
     const orchFromFe = await runtime.buildSessionOrchestration('sess-fe', { cwd: wsFrontend });
     const orchFromBe = await runtime.buildSessionOrchestration('sess-be', { cwd: wsBackend });
@@ -1129,14 +1171,70 @@ test('Multi-main-session orchestration discovers hot/cold cross-workspace sessio
     assert.equal(orchFromFe.peerMains[0].id, 'sess-be');
     assert.equal(orchFromFe.peerMains[0].handoffReceipt?.status, 'queued');
     assert.equal(orchFromFe.peerMains[0].companions?.triggers?.length, 1);
+    // Cold `Side: 临时旁路问答` on `sess-be` is discovered and synced to `sess-fe`!
+    assert.equal(orchFromFe.peerMains[0].companions?.sidechats?.length, 1);
+    assert.equal(orchFromFe.peerMains[0].companions?.sidechats?.[0]?.id, 'side-ignored');
+    assert.equal(orchFromFe.peerMains[0].companions?.sidechats?.[0]?.title, '临时旁路问答');
+    assert.equal(orchFromFe.peerMains[0].companions?.sidechats?.[0]?.turnCount, 1);
+    // Both single-session group chats on `sess-be` are synced to `sess-fe` (excluding the converged hub)!
+    assert.equal(orchFromFe.peerMains[0].companions?.groups?.length, 2);
+    assert.deepEqual(
+      orchFromFe.peerMains[0].companions.groups.map(g => g.id).sort(),
+      [beLocalGroup1.debateId, beLocalGroup2.debateId].sort(),
+    );
     assert.equal(JSON.stringify(orchFromFe).includes(wsBackend), false);
 
     assert.equal(orchFromBe.peerMains.length, 1);
     assert.equal(orchFromBe.peerMains[0].id, 'sess-fe');
     assert.equal(orchFromBe.peerMains[0].companions?.subagents?.length, 1);
+    assert.equal(orchFromBe.peerMains[0].companions?.groups?.length, 1);
+    assert.equal(orchFromBe.peerMains[0].companions?.groups?.[0]?.id, feLocalGroup.debateId);
     assert.equal(orchFromBe.peerMains[0].companions?.supervise?.active, true);
     assert.equal(orchFromBe.peerMains[0].companions?.supervise?.contractObjective, '保持前端接口向后兼容');
     assert.equal(JSON.stringify(orchFromBe).includes(wsFrontend), false);
+
+    // Canonical symmetry check: `canonicalMainSessions` companions (`sidechats` & `groups`) match 100% between both windows!
+    assert.deepEqual(
+      orchFromFe.canonicalMainSessions.map(u => u.companions.sidechats.map(s => s.id)),
+      orchFromBe.canonicalMainSessions.map(u => u.companions.sidechats.map(s => s.id)),
+    );
+    assert.deepEqual(
+      orchFromFe.canonicalMainSessions.map(u => u.companions.groups.map(g => g.id)),
+      orchFromBe.canonicalMainSessions.map(u => u.companions.groups.map(g => g.id)),
+    );
+
+    // Cross-workspace local group snapshot lookup: `sess-fe` can open `sess-be`'s single-session group chat without path leaks!
+    const crossLoadedBeGroup = await runtime.resolveDebateSnapshotAcrossCluster(wsFrontend, 'sess-fe', beLocalGroup1.debateId);
+    assert.equal(crossLoadedBeGroup?.id, beLocalGroup1.debateId);
+    assert.equal(crossLoadedBeGroup?.topic, '后端鉴权幂等策略会诊');
+    assert.equal(JSON.stringify(crossLoadedBeGroup).includes(wsBackend), false);
+
+    // Client-reported companion hints propagate immediately across converged sessions!
+    const orchWithHint = await runtime.buildSessionOrchestration('sess-fe', {
+      cwd: wsFrontend,
+      clientCompanionHints: [
+        { id: 'side-fe-hint-1', parentSession: 'sess-fe', isSidechat: true, title: 'Side: 即时前端旁路草稿', isTurnActive: true },
+      ],
+    });
+    assert.ok(orchWithHint.sidechats.some(s => s.id === 'side-fe-hint-1' && s.title === '即时前端旁路草稿'));
+    const orchBeAfterHint = await runtime.buildSessionOrchestration('sess-be', { cwd: wsBackend });
+    assert.ok(orchBeAfterHint.peerMains[0].companions.sidechats.some(s => s.id === 'side-fe-hint-1'));
+
+    // Updating a single-session group chat on `sess-be` triggers cluster SSE `orchestration/session` broadcast to `sess-fe`!
+    sseBySession.set('sess-fe', []);
+    const beExtraGroup = await runtime.debateEngine.startDebate({
+      sessionId: 'sess-be',
+      cwd: wsBackend,
+      mode: 'free',
+      topic: '后端慢查询索引评估',
+      maxTurns: 2,
+    });
+    await beExtraGroup.completion;
+    await new Promise(resolve => setTimeout(resolve, 110));
+    assert.ok(
+      (sseBySession.get('sess-fe') || []).some(e => e.type === 'orchestration/session'),
+      'Single-session group chat state change on peer session must broadcast orchestration/session to converged cluster',
+    );
 
     // 4. Cancel pending handoff, then re-queue and verify auto-flush when cold `sess-be` wakes up!
     const canceled = await runtime.cancelPendingHandoff({
