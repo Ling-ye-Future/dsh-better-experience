@@ -437,6 +437,7 @@ export function DebateWorkbenchPanel({
   t: rawT,
   defaultSubTab = 'orchestrate',
   defaultOrchMode,
+  defaultColorful,
   defaultCollabView = 'room',
   defaultSetupMode = 'tasks',
   initialActiveDebate = null,
@@ -1631,6 +1632,7 @@ export function DebateWorkbenchPanel({
           t={t}
           busy={busy}
           defaultOrchMode={defaultOrchMode}
+          defaultColorful={defaultColorful}
           customNodePos={customNodePos}
           setCustomNodePos={setCustomNodePos}
           activeCollabId={activeCollabId}

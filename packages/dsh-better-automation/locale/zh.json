@@ -256,6 +256,8 @@
     "orchViewList": "列表",
     "orchActiveOnlyBtn": "仅活跃",
     "orchActiveOnlyTitle": "隐藏已完成的触发器与分支历史记录",
+    "orchColorBtn": "彩色",
+    "orchColorTitle": "切换清透多色配色或极简黑白模式",
     "orchArchiveTitle": "已归档{unit} ×{count}",
     "orchArchiveSub": "单击锁定后可在底部切换查看历史完成记录",
     "orchNowBadge": "NOW",

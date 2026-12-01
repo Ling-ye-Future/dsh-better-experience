@@ -256,6 +256,8 @@
     "orchViewList": "List",
     "orchActiveOnlyBtn": "Active Only",
     "orchActiveOnlyTitle": "Hide completed triggers and branch records",
+    "orchColorBtn": "Color",
+    "orchColorTitle": "Toggle multi-color palette or monochrome ink mode",
     "orchArchiveTitle": "Archived {unit} ×{count}",
     "orchArchiveSub": "Click to pin and browse completed records below",
     "orchNowBadge": "NOW",

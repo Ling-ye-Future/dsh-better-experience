@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   CountdownBadge,
   GUARDRAIL_LABEL_KEYS,
@@ -63,7 +63,14 @@ export function openOrchestrationNode(node, handlers = {}) {
   else if (node.kind === 'main' && node.latestCheckpoint) onLocateMainCheckpoint?.(node.latestCheckpoint);
 }
 
-function partitionUnitHistory(items, { activeOnly = false, maxDone = 2, unitLabel = '', archiveKey = 'unit', t }) {
+function partitionUnitHistory(items, {
+  activeOnly = false,
+  maxDone = 2,
+  unitLabel = '',
+  archiveKey = 'unit',
+  role = 'driver',
+  t,
+}) {
   const active = [];
   const done = [];
   for (const item of items) {
@@ -85,6 +92,9 @@ function partitionUnitHistory(items, { activeOnly = false, maxDone = 2, unitLabe
     id: `archive:${archiveKey}`,
     kind: 'archive',
     archiveKey,
+    role,
+    visualState: 'muted',
+    badgeLabel: unitLabel || t('orchDoneTag'),
     tone: 'idle',
     dotTone: 'idle',
     isCompleted: true,
@@ -143,16 +153,20 @@ export function buildOrchestrationModel({
             ? runRatio
             : t('phasePatrolIdle');
     const cleanTopic = cleanDisplayTitle(item.topic) || t(item.isBot ? 'botAgentName' : 'patrolAgentName');
+    const unitBadge = t(item.isBot ? 'orchUnitBot' : 'orchUnitPatrol');
 
     return {
       id: `trigger:${item.id}`,
       kind: item.isBot ? 'bot' : 'patrol',
+      role: 'driver',
+      visualState: isLive ? 'live' : 'muted',
+      badgeLabel: unitBadge,
       tone: isLive ? 'live' : 'idle',
       dotTone: isLive ? 'pass' : 'idle',
       isLive,
       isCompleted: isDone,
       current: item.id === activeAutoId,
-      unitPrefix: t(item.isBot ? 'orchUnitBot' : 'orchUnitPatrol'),
+      unitPrefix: unitBadge,
       shortTitle: cleanTopic,
       title: cleanTopic,
       sub: subText,
@@ -177,6 +191,9 @@ export function buildOrchestrationModel({
     return {
       id: `side:${sc.id}`,
       kind: 'sidechat',
+      role: 'sidechat',
+      visualState: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'muted',
+      badgeLabel: t('orchUnitSidechat'),
       tone: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'idle',
       dotTone: sc.isTurnActive ? 'pass' : isSideErr ? 'critical' : 'idle',
       isLive: Boolean(sc.isTurnActive),
@@ -208,6 +225,9 @@ export function buildOrchestrationModel({
     return {
       id: `sub:${sub.id}`,
       kind: 'subagent',
+      role: 'subagent',
+      visualState: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'muted',
+      badgeLabel: t('orchUnitSub'),
       tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
       dotTone: sub.isTurnActive ? 'pass' : isSubErr ? 'critical' : 'idle',
       isLive: Boolean(sub.isTurnActive),
@@ -233,6 +253,9 @@ export function buildOrchestrationModel({
     return {
       id: `group:${g.id}`,
       kind: 'group',
+      role: 'collab',
+      visualState: gPaused ? 'warn' : (gLive || isContractSrc ? 'live' : 'muted'),
+      badgeLabel: t('orchUnitGroup'),
       tone: gLive ? 'live' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
       dotTone: gLive ? 'pass' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
       isLive: gLive,
@@ -259,6 +282,9 @@ export function buildOrchestrationModel({
   const mainNode = {
     id: 'main:hub',
     kind: 'main',
+    role: 'main',
+    visualState: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'live' : 'main-idle',
+    badgeLabel: t('orchUnitMain'),
     tone: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'live' : 'idle',
     dotTone: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'pass' : 'idle',
     isLive: mainVerdict === 'PASS',
@@ -288,12 +314,22 @@ export function buildOrchestrationModel({
       : superviseState?.active
         ? 'pass'
         : 'idle';
+  const supVisualState = !superviseState?.active
+    ? 'off'
+    : activeVerdict === 'CRITICAL'
+      ? 'critical'
+      : activeVerdict === 'WARN'
+        ? 'warn'
+        : 'pass';
   const latestAudit = Array.isArray(recentAudits) && recentAudits.length > 0 ? recentAudits[0] : null;
   const triggeredDims = new Set(Array.isArray(latestAudit?.triggeredDimensions) ? latestAudit.triggeredDimensions : []);
 
   const superviseNode = {
     id: 'supervise:hub',
     kind: 'supervise',
+    role: 'supervise',
+    visualState: supVisualState,
+    badgeLabel: t('orchUnitSupervise'),
     tone: supTone,
     dotTone: supDot,
     isLive: Boolean(superviseState?.active),
@@ -313,6 +349,7 @@ export function buildOrchestrationModel({
     maxDone: maxDonePerKind,
     unitLabel: t('orchUnitBot'),
     archiveKey: 'trigger',
+    role: 'driver',
     t,
   });
   const sidePart = partitionUnitHistory(rawSidechats, {
@@ -320,6 +357,7 @@ export function buildOrchestrationModel({
     maxDone: maxDonePerKind,
     unitLabel: t('orchUnitSidechat'),
     archiveKey: 'sidechat',
+    role: 'sidechat',
     t,
   });
   const subPart = partitionUnitHistory(rawSubagents, {
@@ -327,6 +365,7 @@ export function buildOrchestrationModel({
     maxDone: maxDonePerKind,
     unitLabel: t('orchUnitSub'),
     archiveKey: 'subagent',
+    role: 'subagent',
     t,
   });
   const groupPart = partitionUnitHistory(rawGroups, {
@@ -334,12 +373,16 @@ export function buildOrchestrationModel({
     maxDone: maxDonePerKind,
     unitLabel: t('orchUnitGroup'),
     archiveKey: 'group',
+    role: 'collab',
     t,
   });
 
   const placeholderTrigger = {
     id: 'trigger:empty',
     kind: 'placeholder',
+    role: 'driver',
+    visualState: 'off',
+    badgeLabel: t('orchUnitBot'),
     tone: 'idle',
     dotTone: 'idle',
     placeholder: true,
@@ -572,12 +615,26 @@ function OrchHudBar({
     : rawActiveNode;
 
   return (
-    <div className="dad-hud-bar" onClick={e => e.stopPropagation()}>
+    <div
+      className="dad-hud-bar"
+      data-role={effectiveNode.role || 'main'}
+      data-state={effectiveNode.visualState || 'main-idle'}
+      onClick={e => e.stopPropagation()}
+    >
       <div className="dad-space-between">
         <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
           <span className="dad-sdot" data-tone={effectiveNode.dotTone || 'idle'} />
+          {effectiveNode.badgeLabel && (
+            <span
+              className="dad-role-badge"
+              data-role={effectiveNode.role || 'main'}
+              data-state={effectiveNode.visualState || 'main-idle'}
+            >
+              {effectiveNode.badgeLabel}
+            </span>
+          )}
           <span className="dad-label dad-truncate" title={effectiveNode.title}>
-            {effectiveNode.title}
+            {effectiveNode.shortTitle || effectiveNode.title}
           </span>
           {isLocked && <span className="dad-hud-lock-tag">{t('orchHudLocked')}</span>}
         </div>
@@ -716,6 +773,7 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
 
     const supY = cursorY + 14;
     const svgH = supY + 42;
+    const mainLabel = truncateChars(mainNode.title, 22);
 
     return (
       <svg className="dad-metro-svg" viewBox={`0 0 344 ${svgH}`} preserveAspectRatio="xMidYMin meet">
@@ -728,24 +786,27 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
               key={`trk_${node.id}`}
               d={d}
               className="dad-metro-track"
-              data-tone={node.tone}
+              data-role={node.role}
+              data-state={node.visualState}
               data-dashed={String(Boolean(node.placeholder || (!node.isLive && node.kind === 'patrol')))}
               data-animated={String(Boolean(node.isLive))}
             />
           );
         })}
 
-        {/* Vertical Main Trunk */}
+        {/* Vertical Main Trunk & Forward Supervisor Track */}
         <path
           d={`M ${trunkX} ${Math.max(18, mergeY - 10)} L ${trunkX} ${supY - 14}`}
           className="dad-metro-track"
           data-trunk="true"
-          data-tone={mainNode.tone}
+          data-role={mainNode.role}
+          data-state={mainNode.visualState}
         />
         <path
           d={`M ${trunkX} ${supY - 14} L ${trunkX} ${supY + 24}`}
           className="dad-metro-track"
-          data-tone={superviseNode.tone}
+          data-role={superviseNode.role}
+          data-state={superviseNode.visualState}
           data-dashed={String(!superviseNode.isLive)}
           data-animated={String(Boolean(superviseNode.isLive && mainNode.isLive))}
         />
@@ -761,12 +822,18 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
               <path
                 d={forkPath}
                 className="dad-metro-track"
-                data-tone={node.tone}
+                data-role={node.role}
+                data-state={node.visualState}
                 data-dashed={String(node.kind === 'sidechat' && !node.isLive)}
                 data-animated={String(Boolean(node.isLive))}
               />
               {returnPath && (
-                <path d={returnPath} className="dad-metro-track" data-tone="idle" />
+                <path
+                  d={returnPath}
+                  className="dad-metro-track"
+                  data-role={node.role}
+                  data-state="muted"
+                />
               )}
             </g>
           );
@@ -779,12 +846,20 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             role="button"
             tabIndex={0}
             className="dad-metro-stop"
+            data-role={node.role}
+            data-state={node.visualState}
             data-active={String(activeId === node.id)}
             {...bindItemEvents(node, onOpenNode)}
           >
-            {node.isLive && <circle cx={x} cy={y} r="10" className="dad-metro-halo" data-tone={node.tone} />}
-            <circle cx={x} cy={y} r="5.5" className="dad-metro-ring" data-tone={node.dotTone} />
-            <text x={x + 14} y={y - 2} className="dad-metro-title" data-muted={String(Boolean(node.isCompleted))}>
+            {node.isLive && <circle cx={x} cy={y} r="10" className="dad-metro-halo" />}
+            <circle cx={x} cy={y} r="5.5" className="dad-metro-ring" />
+            <text
+              x={x + 14}
+              y={y - 2}
+              className="dad-metro-title"
+              data-accent-text={String(Boolean(node.isLive))}
+              data-muted={String(Boolean(node.isCompleted))}
+            >
               {truncateChars(node.unitPrefix ? `${node.unitPrefix} · ${node.shortTitle}` : node.shortTitle, 20)}
             </text>
             <text x={x + 14} y={y + 13} className="dad-metro-sub">
@@ -798,16 +873,26 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
           role="button"
           tabIndex={0}
           className="dad-metro-stop"
+          data-role={mainNode.role}
+          data-state={mainNode.visualState}
           data-active={String(activeId === mainNode.id)}
           {...bindItemEvents(mainNode, onOpenNode)}
         >
-          {mainNode.isLive && <circle cx={trunkX} cy={mainY} r="15" className="dad-metro-halo" data-tone={mainNode.tone} />}
-          <circle cx={trunkX} cy={mainY} r="9.5" className="dad-metro-ring" data-tone={mainNode.dotTone} />
-          <circle cx={trunkX} cy={mainY} r="4" className="dad-metro-core" data-tone={mainNode.dotTone} />
-          <text x={trunkX + 18} y={mainY - 2} className="dad-metro-title">
-            {truncateChars(mainNode.title, 22)}
+          <rect
+            x={trunkX + 13}
+            y={mainY - 15}
+            width={Math.min(268, Math.max(96, mainLabel.length * 11 + 14))}
+            height="19"
+            rx="9.5"
+            className="dad-metro-hub-pill"
+          />
+          {mainNode.isLive && <circle cx={trunkX} cy={mainY} r="15" className="dad-metro-halo" />}
+          <circle cx={trunkX} cy={mainY} r="9.5" className="dad-metro-ring" />
+          <circle cx={trunkX} cy={mainY} r="4" className="dad-metro-core" />
+          <text x={trunkX + 20} y={mainY - 1.5} className="dad-metro-title" data-accent-text="true">
+            {mainLabel}
           </text>
-          <text x={trunkX + 18} y={mainY + 13} className="dad-metro-sub">
+          <text x={trunkX + 18} y={mainY + 14} className="dad-metro-sub">
             {truncateChars(mainNode.sub, 28)}
           </text>
         </g>
@@ -824,12 +909,20 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
               role="button"
               tabIndex={0}
               className="dad-metro-stop"
+              data-role={node.role}
+              data-state={node.visualState}
               data-active={String(activeId === node.id)}
               {...bindItemEvents(node, onOpenNode)}
             >
-              {node.isLive && <circle cx={x} cy={y} r="10" className="dad-metro-halo" data-tone={node.tone} />}
-              <circle cx={x} cy={y} r="5.5" className="dad-metro-ring" data-tone={node.dotTone} />
-              <text x={x + 14} y={y - 2} className="dad-metro-title" data-muted={String(Boolean(node.isCompleted))}>
+              {node.isLive && <circle cx={x} cy={y} r="10" className="dad-metro-halo" />}
+              <circle cx={x} cy={y} r="5.5" className="dad-metro-ring" />
+              <text
+                x={x + 14}
+                y={y - 2}
+                className="dad-metro-title"
+                data-accent-text={String(Boolean(node.isLive || node.visualState === 'warn' || node.visualState === 'critical'))}
+                data-muted={String(Boolean(node.isCompleted))}
+              >
                 {truncateChars(`${prefix}${node.title}`, 21)}
               </text>
               <text x={x + 14} y={y + 13} className="dad-metro-sub">
@@ -844,6 +937,8 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
           role="button"
           tabIndex={0}
           className="dad-metro-stop"
+          data-role={superviseNode.role}
+          data-state={superviseNode.visualState}
           data-active={String(activeId === superviseNode.id)}
           {...bindItemEvents(superviseNode, onOpenNode)}
         >
@@ -854,11 +949,15 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             height="18"
             rx="4"
             transform={`rotate(45 ${trunkX} ${supY})`}
-            className="dad-metro-ring"
-            data-tone={superviseNode.dotTone}
+            className="dad-metro-gate-shape"
           />
-          <circle cx={trunkX} cy={supY} r="3.2" className="dad-metro-core" data-tone={superviseNode.dotTone} />
-          <text x={trunkX + 18} y={supY - 2} className="dad-metro-title">
+          <circle cx={trunkX} cy={supY} r="3.2" className="dad-metro-core" />
+          <text
+            x={trunkX + 18}
+            y={supY - 2}
+            className="dad-metro-title"
+            data-accent-text={String(Boolean(superviseNode.isLive))}
+          >
             {superviseNode.title}
           </text>
           <text x={trunkX + 18} y={supY + 13} className="dad-metro-sub">
@@ -886,6 +985,8 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
   const endX = 716;
 
   const feederStartTop = trunkY - ((triggers.length - 1) * feederPitch) / 2;
+  const mainTitleText = truncateChars(mainNode.title, 20);
+  const mainPillW = Math.min(236, Math.max(112, mainTitleText.length * 11 + 18));
 
   return (
     <svg className="dad-metro-svg" viewBox={`0 0 740 ${svgH}`} preserveAspectRatio="xMidYMid meet">
@@ -906,7 +1007,8 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             key={`ftrk_${node.id}`}
             d={roundedMetroPolyline(pts, 10)}
             className="dad-metro-track"
-            data-tone={node.tone}
+            data-role={node.role}
+            data-state={node.visualState}
             data-dashed={String(Boolean(node.placeholder || (!node.isLive && node.kind === 'patrol')))}
             data-animated={String(Boolean(node.isLive))}
           />
@@ -923,7 +1025,8 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             key={`sctrk_${sc.id}`}
             d={roundedMetroPolyline(pts, 10)}
             className="dad-metro-track"
-            data-tone={sc.tone}
+            data-role={sc.role}
+            data-state={sc.visualState}
             data-dashed={String(!sc.isLive)}
             data-animated={String(Boolean(sc.isLive))}
           />
@@ -943,13 +1046,15 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             <path
               d={roundedMetroPolyline(outPts, 10)}
               className="dad-metro-track"
-              data-tone={sub.tone}
+              data-role={sub.role}
+              data-state={sub.visualState}
               data-animated={String(Boolean(sub.isLive))}
             />
             <path
               d={roundedMetroPolyline(retPts, 10)}
               className="dad-metro-track"
-              data-tone="idle"
+              data-role={sub.role}
+              data-state="muted"
               data-dashed={String(!sub.isCompleted)}
             />
           </g>
@@ -966,14 +1071,16 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             <path
               d={roundedMetroPolyline(pts, 10)}
               className="dad-metro-track"
-              data-tone={grp.tone}
+              data-role={grp.role}
+              data-state={grp.visualState}
               data-animated={String(Boolean(grp.isLive))}
             />
             {grp.isContractSrc && (
               <path
                 d={roundedMetroPolyline([[636, gy], [636, trunkY - 14]], 6)}
                 className="dad-metro-track"
-                data-tone="accent"
+                data-role="collab"
+                data-state="live"
                 data-dashed="true"
               />
             )}
@@ -986,12 +1093,14 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
         d={`M ${mergeX} ${trunkY} L ${supX - 14} ${trunkY}`}
         className="dad-metro-track"
         data-trunk="true"
-        data-tone={mainNode.tone}
+        data-role={mainNode.role}
+        data-state={mainNode.visualState}
       />
       <path
         d={`M ${supX - 14} ${trunkY} L ${endX} ${trunkY}`}
         className="dad-metro-track"
-        data-tone={superviseNode.tone}
+        data-role={superviseNode.role}
+        data-state={superviseNode.visualState}
         data-dashed={String(!superviseNode.isLive)}
         data-animated={String(Boolean(superviseNode.isLive && mainNode.isLive))}
       />
@@ -1005,12 +1114,20 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             role="button"
             tabIndex={0}
             className="dad-metro-stop"
+            data-role={node.role}
+            data-state={node.visualState}
             data-active={String(activeId === node.id)}
             {...bindItemEvents(node, onOpenNode)}
           >
-            {node.isLive && <circle cx={feederX} cy={fy} r="10.5" className="dad-metro-halo" data-tone={node.tone} />}
-            <circle cx={feederX} cy={fy} r="6" className="dad-metro-ring" data-tone={node.dotTone} />
-            <text x={feederX + 13} y={fy - 3} className="dad-metro-title" data-muted={String(Boolean(node.isCompleted))}>
+            {node.isLive && <circle cx={feederX} cy={fy} r="10.5" className="dad-metro-halo" />}
+            <circle cx={feederX} cy={fy} r="6" className="dad-metro-ring" />
+            <text
+              x={feederX + 13}
+              y={fy - 3}
+              className="dad-metro-title"
+              data-accent-text={String(Boolean(node.isLive))}
+              data-muted={String(Boolean(node.isCompleted))}
+            >
               {truncateChars(node.unitPrefix ? `${node.unitPrefix} · ${node.shortTitle}` : node.shortTitle, 14)}
             </text>
             <text x={feederX + 13} y={fy + 13} className="dad-metro-sub">
@@ -1030,12 +1147,20 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             role="button"
             tabIndex={0}
             className="dad-metro-stop"
+            data-role={sc.role}
+            data-state={sc.visualState}
             data-active={String(activeId === sc.id)}
             {...bindItemEvents(sc, onOpenNode)}
           >
-            {sc.isLive && <circle cx={sx} cy={sy} r="10" className="dad-metro-halo" data-tone={sc.tone} />}
-            <circle cx={sx} cy={sy} r="5.8" className="dad-metro-ring" data-tone={sc.dotTone} />
-            <text x={sx + 12} y={sy - 3} className="dad-metro-title" data-muted={String(Boolean(sc.isCompleted))}>
+            {sc.isLive && <circle cx={sx} cy={sy} r="10" className="dad-metro-halo" />}
+            <circle cx={sx} cy={sy} r="5.8" className="dad-metro-ring" />
+            <text
+              x={sx + 12}
+              y={sy - 3}
+              className="dad-metro-title"
+              data-accent-text={String(Boolean(sc.isLive || sc.visualState === 'critical'))}
+              data-muted={String(Boolean(sc.isCompleted))}
+            >
               {truncateChars(`↖ ${sc.shortTitle}`, 16)}
             </text>
             <text x={sx + 12} y={sy + 12} className="dad-metro-sub">
@@ -1050,14 +1175,24 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
         role="button"
         tabIndex={0}
         className="dad-metro-stop"
+        data-role={mainNode.role}
+        data-state={mainNode.visualState}
         data-active={String(activeId === mainNode.id)}
         {...bindItemEvents(mainNode, onOpenNode)}
       >
-        {mainNode.isLive && <circle cx={mainX} cy={trunkY} r="16" className="dad-metro-halo" data-tone={mainNode.tone} />}
-        <circle cx={mainX} cy={trunkY} r="10.5" className="dad-metro-ring" data-tone={mainNode.dotTone} />
-        <circle cx={mainX} cy={trunkY} r="4.2" className="dad-metro-core" data-tone={mainNode.dotTone} />
-        <text x={mainX} y={trunkY - 18} textAnchor="middle" className="dad-metro-title">
-          {truncateChars(mainNode.title, 20)}
+        <rect
+          x={Math.round(mainX - mainPillW / 2)}
+          y={trunkY - 33}
+          width={mainPillW}
+          height="20"
+          rx="10"
+          className="dad-metro-hub-pill"
+        />
+        {mainNode.isLive && <circle cx={mainX} cy={trunkY} r="16" className="dad-metro-halo" />}
+        <circle cx={mainX} cy={trunkY} r="10.5" className="dad-metro-ring" />
+        <circle cx={mainX} cy={trunkY} r="4.2" className="dad-metro-core" />
+        <text x={mainX} y={trunkY - 19} textAnchor="middle" className="dad-metro-title" data-accent-text="true">
+          {mainTitleText}
         </text>
         <text x={mainX} y={trunkY + 25} textAnchor="middle" className="dad-metro-sub">
           {truncateChars(mainNode.sub, 26)}
@@ -1077,12 +1212,20 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             role="button"
             tabIndex={0}
             className="dad-metro-stop"
+            data-role={sub.role}
+            data-state={sub.visualState}
             data-active={String(activeId === sub.id)}
             {...bindItemEvents(sub, onOpenNode)}
           >
-            {sub.isLive && <circle cx={subX} cy={subY} r="10.5" className="dad-metro-halo" data-tone={sub.tone} />}
-            <circle cx={subX} cy={subY} r="5.8" className="dad-metro-ring" data-tone={sub.dotTone} />
-            <text x={subX + 12} y={subY - 3} className="dad-metro-title" data-muted={String(Boolean(sub.isCompleted))}>
+            {sub.isLive && <circle cx={subX} cy={subY} r="10.5" className="dad-metro-halo" />}
+            <circle cx={subX} cy={subY} r="5.8" className="dad-metro-ring" />
+            <text
+              x={subX + 12}
+              y={subY - 3}
+              className="dad-metro-title"
+              data-accent-text={String(Boolean(sub.isLive || sub.visualState === 'critical'))}
+              data-muted={String(Boolean(sub.isCompleted))}
+            >
               {truncateChars(`↳ ${sub.title}`, 18)}
             </text>
             <text x={subX + 12} y={subY + 12} className="dad-metro-sub">
@@ -1102,12 +1245,20 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
             role="button"
             tabIndex={0}
             className="dad-metro-stop"
+            data-role={grp.role}
+            data-state={grp.visualState}
             data-active={String(activeId === grp.id)}
             {...bindItemEvents(grp, onOpenNode)}
           >
-            {grp.isLive && <circle cx={gx} cy={gy} r="10.5" className="dad-metro-halo" data-tone={grp.tone} />}
-            <circle cx={gx} cy={gy} r="5.8" className="dad-metro-ring" data-tone={grp.dotTone} />
-            <text x={gx + 12} y={gy - 3} className="dad-metro-title" data-muted={String(Boolean(grp.isCompleted))}>
+            {grp.isLive && <circle cx={gx} cy={gy} r="10.5" className="dad-metro-halo" />}
+            <circle cx={gx} cy={gy} r="5.8" className="dad-metro-ring" />
+            <text
+              x={gx + 12}
+              y={gy - 3}
+              className="dad-metro-title"
+              data-accent-text={String(Boolean(grp.isLive || grp.visualState === 'warn'))}
+              data-muted={String(Boolean(grp.isCompleted))}
+            >
               {truncateChars(`⇄ ${grp.shortTitle}`, 14)}
             </text>
             <text x={gx + 12} y={gy + 12} className="dad-metro-sub">
@@ -1122,6 +1273,8 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
         role="button"
         tabIndex={0}
         className="dad-metro-stop"
+        data-role={superviseNode.role}
+        data-state={superviseNode.visualState}
         data-active={String(activeId === superviseNode.id)}
         {...bindItemEvents(superviseNode, onOpenNode)}
       >
@@ -1132,11 +1285,16 @@ function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
           height="22"
           rx="5"
           transform={`rotate(45 ${supX} ${trunkY})`}
-          className="dad-metro-ring"
-          data-tone={superviseNode.dotTone}
+          className="dad-metro-gate-shape"
         />
-        <circle cx={supX} cy={trunkY} r="3.6" className="dad-metro-core" data-tone={superviseNode.dotTone} />
-        <text x={supX} y={trunkY - 20} textAnchor="middle" className="dad-metro-title">
+        <circle cx={supX} cy={trunkY} r="3.6" className="dad-metro-core" />
+        <text
+          x={supX}
+          y={trunkY - 20}
+          textAnchor="middle"
+          className="dad-metro-title"
+          data-accent-text={String(Boolean(superviseNode.isLive))}
+        >
           {superviseNode.title}
         </text>
         <text x={supX} y={trunkY + 27} textAnchor="middle" className="dad-metro-sub">
@@ -1162,7 +1320,8 @@ function PlayheadSequencerStage({ t, model, selection, narrow, onOpenNode }) {
       key={node.id}
       type="button"
       className="dad-seq-clip"
-      data-tone={node.tone}
+      data-role={node.role}
+      data-state={node.visualState}
       data-dashed={String(Boolean(node.placeholder || (node.kind === 'supervise' && !node.isLive) || (node.kind === 'patrol' && !node.isLive && !node.isCompleted)))}
       data-active={String(activeId === node.id)}
       {...bindItemEvents(node, onOpenNode)}
@@ -1203,7 +1362,7 @@ function PlayheadSequencerStage({ t, model, selection, narrow, onOpenNode }) {
 
       {/* Track 1: Main Session */}
       <div className="dad-seq-row">
-        <div className="dad-seq-track-head">
+        <div className="dad-seq-track-head" data-role="main" data-state={mainNode.visualState}>
           <span className="dad-sdot" data-tone={mainNode.dotTone} />
           <span className="dad-truncate">{t('orchUnitMain')}</span>
         </div>
@@ -1230,7 +1389,11 @@ function PlayheadSequencerStage({ t, model, selection, narrow, onOpenNode }) {
 
       {/* Track 2: Autonomous Drivers (Past Batons <- NOW -> Armed Queue) */}
       <div className="dad-seq-row">
-        <div className="dad-seq-track-head">
+        <div
+          className="dad-seq-track-head"
+          data-role="driver"
+          data-state={armedTriggers.some(x => x.isLive) ? 'live' : 'muted'}
+        >
           <span className="dad-sdot" data-tone={armedTriggers.some(x => x.isLive) ? 'pass' : 'idle'} />
           <span className="dad-truncate">{t('orchTrackDrivers')}</span>
         </div>
@@ -1254,7 +1417,11 @@ function PlayheadSequencerStage({ t, model, selection, narrow, onOpenNode }) {
 
       {/* Track 3: Context Forks (Sidechats & Subagents) */}
       <div className="dad-seq-row">
-        <div className="dad-seq-track-head">
+        <div
+          className="dad-seq-track-head"
+          data-role="subagent"
+          data-state={liveBranchCount > 0 ? 'live' : 'muted'}
+        >
           <span className="dad-sdot" data-tone={liveBranchCount > 0 ? 'pass' : 'idle'} />
           <span className="dad-truncate">{t('orchTrackBranches')}</span>
         </div>
@@ -1279,7 +1446,11 @@ function PlayheadSequencerStage({ t, model, selection, narrow, onOpenNode }) {
 
       {/* Track 4: Multi-Agent Collab & Supervisor Guardrail */}
       <div className="dad-seq-row">
-        <div className="dad-seq-track-head">
+        <div
+          className="dad-seq-track-head"
+          data-role="supervise"
+          data-state={superviseNode.isLive ? superviseNode.visualState : (groups.some(g => g.isLive) ? 'live' : 'muted')}
+        >
           <span className="dad-sdot" data-tone={superviseNode.dotTone} />
           <span className="dad-truncate">{t('orchTrackCollabSup')}</span>
         </div>
@@ -1316,6 +1487,8 @@ function PlayheadSequencerStage({ t, model, selection, narrow, onOpenNode }) {
 }
 
 function SynapseConstellationStage({ model, selection, stageSize, onOpenNode }) {
+  const rawId = useId();
+  const gradPrefix = useMemo(() => `dad-syn-grad-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId]);
   const { activeId, bindItemEvents } = selection;
   const { mainNode, superviseNode, triggers, sidechats, subagents, groups } = model;
 
@@ -1336,7 +1509,6 @@ function SynapseConstellationStage({ model, selection, stageSize, onOpenNode }) 
 
     raw.sort((a, b) => a.targetAngle - b.targetAngle);
 
-    // Guarantee minimum angular separation around the ellipse so labels never overlap
     const count = raw.length;
     const minGap = Math.min(0.46, (Math.PI * 2) / Math.max(4, count + 1));
     for (let pass = 0; pass < 3; pass += 1) {
@@ -1363,9 +1535,61 @@ function SynapseConstellationStage({ model, selection, stageSize, onOpenNode }) 
   return (
     <div className="dad-syn-stage">
       <svg className="dad-syn-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          {satellites.map(({ node, dir, x, y }, idx) => {
+            const sx = dir === 'in' ? x : cx;
+            const sy = dir === 'in' ? y : cy;
+            const tx = dir === 'in' ? cx : x;
+            const ty = dir === 'in' ? cy : y;
+            return (
+              <linearGradient
+                key={`grad_${node.id}`}
+                id={`${gradPrefix}-${idx}`}
+                x1={sx}
+                y1={sy}
+                x2={tx}
+                y2={ty}
+                gradientUnits="userSpaceOnUse"
+              >
+                {dir === 'in' ? (
+                  <>
+                    <stop
+                      offset="0%"
+                      data-role={node.role}
+                      data-state={node.visualState}
+                      style={{ stopColor: 'var(--dad-item-color)' }}
+                    />
+                    <stop
+                      offset="100%"
+                      data-role={mainNode.role}
+                      data-state={mainNode.visualState}
+                      style={{ stopColor: 'var(--dad-item-color)' }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <stop
+                      offset="0%"
+                      data-role={mainNode.role}
+                      data-state={mainNode.visualState}
+                      style={{ stopColor: 'var(--dad-item-color)' }}
+                    />
+                    <stop
+                      offset="100%"
+                      data-role={node.role}
+                      data-state={node.visualState}
+                      style={{ stopColor: 'var(--dad-item-color)' }}
+                    />
+                  </>
+                )}
+              </linearGradient>
+            );
+          })}
+        </defs>
+
         <ellipse cx={cx} cy={cy} rx={Math.round(rx * 0.88)} ry={Math.round(ry * 0.88)} className="dad-syn-ring-guide" />
 
-        {satellites.map(({ node, dir, x, y }) => {
+        {satellites.map(({ node, dir, x, y }, idx) => {
           const sx = dir === 'in' ? x : cx;
           const sy = dir === 'in' ? y : cy;
           const tx = dir === 'in' ? cx : x;
@@ -1378,21 +1602,24 @@ function SynapseConstellationStage({ model, selection, stageSize, onOpenNode }) 
               key={`arc_${node.id}`}
               d={`M ${sx} ${sy} Q ${cpx} ${cpy} ${tx} ${ty}`}
               className="dad-syn-arc"
-              data-tone={node.tone}
+              data-role={node.role}
+              data-state={node.visualState}
               data-dashed={String(!node.isLive)}
               data-animated={String(Boolean(node.isLive))}
               data-dim={String(dim)}
+              style={{ stroke: `url(#${gradPrefix}-${idx})` }}
             />
           );
         })}
 
         {/* Optional contract link between source group and supervisor */}
-        {supPos && satellites.filter(s => s.node.isContractSrc).map((grpSat) => (
+        {supPos && satellites.filter(s => s.node.isContractSrc).map(grpSat => (
           <path
             key={`ctrk_${grpSat.node.id}`}
             d={`M ${grpSat.x} ${grpSat.y} L ${supPos.x} ${supPos.y}`}
             className="dad-syn-arc"
-            data-tone="accent"
+            data-role="collab"
+            data-state="live"
             data-dashed="true"
           />
         ))}
@@ -1402,11 +1629,13 @@ function SynapseConstellationStage({ model, selection, stageSize, onOpenNode }) 
       <button
         type="button"
         className="dad-syn-node"
+        data-role={mainNode.role}
+        data-state={mainNode.visualState}
         data-active={String(activeId === mainNode.id)}
         style={{ left: `${cx}px`, top: `${cy}px` }}
         {...bindItemEvents(mainNode, onOpenNode)}
       >
-        <span className="dad-syn-orb" data-hub="true" data-tone={mainNode.tone}>
+        <span className="dad-syn-orb" data-hub="true">
           <span className="dad-sdot" data-tone={mainNode.dotTone} />
         </span>
         <span className="dad-syn-caption">
@@ -1423,12 +1652,14 @@ function SynapseConstellationStage({ model, selection, stageSize, onOpenNode }) 
             key={node.id}
             type="button"
             className="dad-syn-node"
+            data-role={node.role}
+            data-state={node.visualState}
             data-active={String(activeId === node.id)}
             data-dim={String(dim)}
             style={{ left: `${x}px`, top: `${y}px` }}
             {...bindItemEvents(node, onOpenNode)}
           >
-            <span className="dad-syn-orb" data-tone={node.tone}>
+            <span className="dad-syn-orb">
               {!node.placeholder && <span className="dad-sdot" data-tone={node.dotTone} />}
             </span>
             <span className="dad-syn-caption">
@@ -1465,7 +1696,11 @@ export function NovelOrchestrationSurface({
       data-orch-mode={mode}
       onClick={() => selection.setLockedId('')}
     >
-      <div ref={stageRef} className="dad-orch-stage-body">
+      <div
+        ref={stageRef}
+        className="dad-orch-stage-body"
+        data-aura={String(mode === 'metro')}
+      >
         {mode === 'metro' && (
           <MetroLineageStage
             t={t}

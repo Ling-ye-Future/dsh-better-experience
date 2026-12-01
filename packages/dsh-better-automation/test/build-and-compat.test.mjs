@@ -288,18 +288,30 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       'Orchestration subbar must order 干线 -> 音序 -> 星场 -> 流图 -> 列表',
     );
     assert.match(defaultPanelHtml, /title="角色与模型预设"/);
-    assert.match(defaultPanelHtml, /dad-orch-shell/);
+    assert.match(defaultPanelHtml, /dad-orch-shell[^>]*data-colorful="true"/);
+    assert.match(defaultPanelHtml, />彩色</);
     assert.match(defaultPanelHtml, /data-orch-mode="metro"/);
     assert.match(defaultPanelHtml, /dad-metro-svg/);
+    assert.match(defaultPanelHtml, /dad-metro-hub-pill/);
+    assert.match(defaultPanelHtml, /dad-metro-gate-shape/);
     assert.match(defaultPanelHtml, /dad-hud-bar/);
     assert.match(defaultPanelHtml, /rotate\(45 /);
     assert.match(defaultPanelHtml, /主对话/);
     assert.match(defaultPanelHtml, /独立执行督导/);
     assert.match(defaultPanelHtml, />事件流</);
 
-    // Verify saved localStorage preference restores last selected orchestration mode when defaultOrchMode is omitted
+    // Verify dual-theme HSL role palette & monochrome override CSS rules exist in compiled bundle
+    assert.match(clientCode, /--dad-role-main:\s*hsl\(224 76% 48%\)/);
+    assert.match(clientCode, /body\[data-ds-dark-theme\].*--dad-role-main:\s*hsl\(217 92% 68%\)/s);
+    assert.match(clientCode, /\.dad-orch-shell\[data-colorful="false"\]/);
+
+    // Verify saved localStorage preferences restore last selected orchestration mode & monochrome color toggle
     sandbox.window.localStorage = {
-      getItem: k => (k === 'dsh-automation:v1:orch-view-mode' ? 'sequencer' : null),
+      getItem: (k) => {
+        if (k === 'dsh-automation:v1:orch-view-mode') return 'sequencer';
+        if (k === 'dsh-automation:v1:orch-color-mode') return 'mono';
+        return null;
+      },
       setItem: () => {},
     };
     try {
@@ -308,6 +320,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
           sessionId: 'sess-e2e',
         }),
       );
+      assert.match(rememberedSeqHtml, /dad-orch-shell[^>]*data-colorful="false"/);
       assert.match(rememberedSeqHtml, /data-orch-mode="sequencer"/);
       assert.match(rememberedSeqHtml, /dad-seq-wrap/);
       assert.match(rememberedSeqHtml, /dad-seq-now-pill[^>]*>NOW</);
@@ -488,8 +501,10 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       }),
     );
     assert.match(synModeHtml, /dad-syn-stage/);
+    assert.match(synModeHtml, /<linearGradient/);
     assert.match(synModeHtml, /dad-syn-arc/);
     assert.match(synModeHtml, /dad-syn-orb/);
+    assert.match(synModeHtml, /data-role="subagent"/);
     assert.match(synModeHtml, /已归档 子代理 ×2/);
 
     const populatedListHtml = renderToStaticMarkup(
@@ -501,6 +516,8 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
         initialSessionOrch: sampleSessionOrch,
       }),
     );
+    assert.match(populatedListHtml, /dad-hub-group-card/);
+    assert.match(populatedListHtml, /dad-role-badge/);
     const idxSideList = populatedListHtml.indexOf('↖ 侧边对话 · 核对幂等重试边界');
     const idxMainList = populatedListHtml.indexOf('主对话 · 重构支付网关');
     const idxSubList = populatedListHtml.indexOf('↳ explore · 扫描路由引用');

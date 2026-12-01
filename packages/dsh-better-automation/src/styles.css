@@ -99,11 +99,21 @@
   opacity: 1;
 }
 
-/* ==================== MINIMALIST WORKBENCH SHELL ==================== */
+/* ==================== MINIMALIST WORKBENCH SHELL & DUAL-THEME PALETTE ==================== */
 .dad-panel {
   --dad-hairline: var(--dsh-hairline, color-mix(in srgb, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22)) 74%, transparent));
   --dad-soft-bg: var(--dsh-soft-bg, color-mix(in srgb, var(--dsw-alias-label-primary, currentColor) 3.8%, transparent));
   --dad-hover-bg: var(--dsh-hover-bg, color-mix(in srgb, var(--dsw-alias-label-primary, currentColor) 6%, transparent));
+  /* Light Mode: Refined Scientific Multi-Hue Palette (High-contrast ink + translucent watercolor wash) */
+  --dad-role-main: hsl(224 76% 48%);
+  --dad-role-driver: hsl(188 78% 35%);
+  --dad-role-sidechat: hsl(262 68% 52%);
+  --dad-role-subagent: hsl(156 72% 34%);
+  --dad-role-collab: hsl(326 65% 46%);
+  --dad-role-supervise: hsl(35 84% 42%);
+  --dad-wash-alpha: 9%;
+  --dad-badge-alpha: 13%;
+  --dad-aura-alpha: 8%;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -114,6 +124,20 @@
   line-height: 1.5;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base, transparent);
+}
+
+:where(body[data-ds-dark-theme]) .dad-panel,
+.dad-panel[data-dark="true"] {
+  /* Dark Mode: Jewel-Glass Translucent Surfaces + Luminous Non-Glaring Strokes */
+  --dad-role-main: hsl(217 92% 68%);
+  --dad-role-driver: hsl(186 84% 58%);
+  --dad-role-sidechat: hsl(265 88% 74%);
+  --dad-role-subagent: hsl(154 76% 56%);
+  --dad-role-collab: hsl(328 84% 70%);
+  --dad-role-supervise: hsl(40 94% 62%);
+  --dad-wash-alpha: 14%;
+  --dad-badge-alpha: 18%;
+  --dad-aura-alpha: 14%;
 }
 
 .dad-panel *,
@@ -778,30 +802,14 @@
 
 .dad-wf-edge-path {
   fill: none;
-  stroke: color-mix(in srgb, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.48)) 80%, transparent);
-  stroke-width: 1.35;
+  stroke: var(--dad-item-color, color-mix(in srgb, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.48)) 80%, transparent));
+  stroke-width: 1.45;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 
 .dad-wf-edge-path[data-dashed="true"] {
   stroke-dasharray: 4 4;
-}
-
-.dad-wf-edge-path[data-tone="live"] {
-  stroke: color-mix(in srgb, var(--dsh-dot-pass) 75%, transparent);
-}
-
-.dad-wf-edge-path[data-tone="accent"] {
-  stroke: color-mix(in srgb, var(--dsh-dot-active) 72%, transparent);
-}
-
-.dad-wf-edge-path[data-tone="warn"] {
-  stroke: var(--dsh-dot-warn);
-}
-
-.dad-wf-edge-path[data-tone="critical"] {
-  stroke: var(--dsh-dot-critical);
 }
 
 @keyframes dad-wf-dash {
@@ -814,12 +822,13 @@
   animation: dad-wf-dash 0.95s linear infinite;
 }
 
-/* Clean 2-Line Minimalist Canvas Node */
+/* Clean 2-Line Canvas Node with Role Accent Stripe & Hero Hub Wash */
 .dad-wf-node {
   position: absolute;
   z-index: 3;
   border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28)) 85%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dad-item-color, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28))) 46%, var(--dad-hairline));
+  border-inline-start: 2.6px solid var(--dad-item-color, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)));
   background: var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.96));
   padding: 6px 9px;
   display: flex;
@@ -828,11 +837,17 @@
   gap: 2px;
   cursor: grab;
   touch-action: none;
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.dad-wf-node[data-kind="main"] {
+  background: color-mix(in srgb, var(--dad-item-color, var(--dad-role-main)) var(--dad-wash-alpha), var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.96)));
+  border-color: color-mix(in srgb, var(--dad-item-color, var(--dad-role-main)) 72%, var(--dad-hairline));
+  border-inline-start-width: 3px;
 }
 
 .dad-wf-node:hover {
-  border-color: var(--dsw-alias-label-secondary);
+  border-color: var(--dad-item-color, var(--dsw-alias-label-secondary));
 }
 
 .dad-wf-node[data-dragging="true"] {
@@ -847,16 +862,9 @@
   border-color: var(--dsw-alias-label-primary);
 }
 
-.dad-wf-node[data-tone="warn"] {
-  border-color: color-mix(in srgb, var(--dsh-dot-warn) 50%, transparent);
-}
-
-.dad-wf-node[data-tone="critical"] {
-  border-color: color-mix(in srgb, var(--dsh-dot-critical) 55%, transparent);
-}
-
 .dad-wf-node[data-placeholder="true"] {
   border-style: dashed;
+  border-inline-start-width: 1px;
   background: transparent;
 }
 
@@ -876,6 +884,10 @@
   white-space: nowrap;
   min-inline-size: 0;
   flex: 1 1 auto;
+}
+
+.dad-wf-node[data-kind="main"] .dad-wf-node-title {
+  font-weight: 600;
 }
 
 .dad-wf-node-open {
@@ -919,7 +931,7 @@
   block-size: 5px;
   border-radius: 50%;
   background: var(--dsw-alias-bg-base, rgba(28, 28, 30, 1));
-  border: 1px solid var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.55));
+  border: 1px solid var(--dad-item-color, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.55)));
   pointer-events: none;
 }
 
@@ -956,6 +968,7 @@
   padding: 7px 10px;
   border-radius: 6px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.3));
+  border-inline-start: 3px solid var(--dad-item-color, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)));
   background: var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-base, rgba(28, 28, 30, 0.97)));
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
   display: flex;
@@ -963,7 +976,112 @@
   gap: 4px;
 }
 
-/* ==================== 1B. MULTI-PARADIGM ORCHESTRATION VIEWS (METRO / SEQUENCER / SYNAPSE) ==================== */
+/* ==================== 1B. ROLE-STATE PALETTE CASCADE, MONOCHROME TOGGLE & MULTI-PARADIGM VIEWS ==================== */
+/* Monochrome Ink Override when user turns off "彩色" switch */
+.dad-orch-shell[data-colorful="false"] {
+  --dad-role-main: var(--dsw-alias-label-primary);
+  --dad-role-driver: var(--dsw-alias-label-secondary);
+  --dad-role-sidechat: var(--dsw-alias-label-secondary);
+  --dad-role-subagent: var(--dsw-alias-label-secondary);
+  --dad-role-collab: var(--dsw-alias-label-secondary);
+  --dad-role-supervise: var(--dsw-alias-label-primary);
+  --dad-wash-alpha: 4.5%;
+  --dad-badge-alpha: 7%;
+  --dad-aura-alpha: 0%;
+}
+
+.dad-orch-shell[data-colorful="false"] .dad-sdot {
+  background: var(--dsw-alias-label-tertiary);
+  box-shadow: none;
+  opacity: 0.42;
+}
+
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-tone="pass"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-tone="accent"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-tone="warn"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-tone="critical"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-verdict="PASS"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-verdict="WARN"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-verdict="CRITICAL"] {
+  background: var(--dsw-alias-label-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent);
+  opacity: 0.92;
+}
+
+/* Scoped Role -> State Derived Tokens (Shared across Metro, Sequencer, Synapse, Graph, List & HUD) */
+.dad-orch-shell [data-role="main"] { --dad-item-base: var(--dad-role-main); }
+.dad-orch-shell [data-role="driver"] { --dad-item-base: var(--dad-role-driver); }
+.dad-orch-shell [data-role="sidechat"] { --dad-item-base: var(--dad-role-sidechat); }
+.dad-orch-shell [data-role="subagent"] { --dad-item-base: var(--dad-role-subagent); }
+.dad-orch-shell [data-role="collab"] { --dad-item-base: var(--dad-role-collab); }
+.dad-orch-shell [data-role="supervise"] { --dad-item-base: var(--dad-role-supervise); }
+
+.dad-orch-shell [data-role] {
+  --dad-item-color: var(--dad-item-base);
+  --dad-item-wash: color-mix(in srgb, var(--dad-item-color) var(--dad-wash-alpha), transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-item-color) var(--dad-badge-alpha), transparent);
+}
+
+.dad-orch-shell [data-role][data-state="main-idle"] {
+  --dad-item-color: color-mix(in srgb, var(--dad-item-base) 74%, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)));
+  --dad-item-wash: color-mix(in srgb, var(--dad-item-base) 6.5%, transparent);
+}
+
+.dad-orch-shell [data-role][data-state="muted"] {
+  --dad-item-color: color-mix(in srgb, var(--dad-item-base) 52%, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)));
+  --dad-item-wash: color-mix(in srgb, var(--dad-item-base) 5%, transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-item-base) 9%, transparent);
+}
+
+.dad-orch-shell [data-role][data-state="off"] {
+  --dad-item-color: color-mix(in srgb, var(--dsw-alias-label-tertiary) 68%, transparent);
+  --dad-item-wash: transparent;
+  --dad-item-badge: var(--dad-soft-bg);
+}
+
+.dad-orch-shell[data-colorful="true"] [data-role="supervise"][data-state="pass"] {
+  --dad-item-color: var(--dad-role-subagent);
+  --dad-item-wash: color-mix(in srgb, var(--dad-role-subagent) var(--dad-wash-alpha), transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-role-subagent) var(--dad-badge-alpha), transparent);
+}
+
+.dad-orch-shell[data-colorful="true"] [data-role][data-state="warn"] {
+  --dad-item-color: var(--dad-role-supervise);
+  --dad-item-wash: color-mix(in srgb, var(--dad-role-supervise) var(--dad-wash-alpha), transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-role-supervise) var(--dad-badge-alpha), transparent);
+}
+
+.dad-orch-shell[data-colorful="true"] [data-role][data-state="critical"] {
+  --dad-item-color: var(--dsh-dot-critical);
+  --dad-item-wash: color-mix(in srgb, var(--dsh-dot-critical) var(--dad-wash-alpha), transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dsh-dot-critical) var(--dad-badge-alpha), transparent);
+}
+
+.dad-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5px 5.5px;
+  border-radius: 4px;
+  background: var(--dad-item-badge, var(--dad-soft-bg));
+  color: var(--dad-item-color, var(--dsw-alias-label-secondary));
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex: none;
+}
+
+.dad-hub-group-card {
+  margin-block: 4px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--dad-role-main) 34%, var(--dad-hairline));
+  background: color-mix(in srgb, var(--dad-role-main) var(--dad-wash-alpha), transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 .dad-filter-chip {
   appearance: none;
   display: inline-flex;
@@ -989,8 +1107,8 @@
 
 .dad-filter-chip[data-active="true"] {
   color: var(--dsw-alias-label-primary);
-  border-color: color-mix(in srgb, var(--dsh-dot-active) 55%, var(--dad-hairline));
-  background: color-mix(in srgb, var(--dsh-dot-active) 12%, transparent);
+  border-color: color-mix(in srgb, var(--dad-role-main) 55%, var(--dad-hairline));
+  background: color-mix(in srgb, var(--dad-role-main) 12%, transparent);
   font-weight: 500;
 }
 
@@ -1014,10 +1132,20 @@
   flex-direction: column;
 }
 
+.dad-orch-stage-body[data-aura="true"] {
+  background-image: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--dad-role-main) var(--dad-aura-alpha), transparent),
+    color-mix(in srgb, var(--dad-role-driver) calc(var(--dad-aura-alpha) * 0.45), transparent) 48%,
+    transparent 74%
+  );
+}
+
 .dad-hud-bar {
   flex: none;
   padding: 6px 10px;
   border-block-start: 1px solid var(--dad-hairline);
+  border-inline-start: 3px solid var(--dad-item-color, var(--dad-role-main));
   background: var(--dad-soft-bg);
   display: flex;
   flex-direction: column;
@@ -1055,42 +1183,25 @@
 
 .dad-metro-zone {
   fill: var(--dsw-alias-label-tertiary);
-  opacity: 0.62;
+  opacity: 0.65;
   font-size: 10.5px;
   font-weight: 600;
 }
 
 .dad-metro-track {
   fill: none;
-  stroke: color-mix(in srgb, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.46)) 82%, transparent);
-  stroke-width: 2.3;
+  stroke: var(--dad-item-color, color-mix(in srgb, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.46)) 82%, transparent));
+  stroke-width: 2.35;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 .dad-metro-track[data-trunk="true"] {
-  stroke-width: 3.4;
-  stroke: color-mix(in srgb, var(--dsw-alias-label-secondary) 72%, transparent);
+  stroke-width: 3.6;
 }
 
 .dad-metro-track[data-dashed="true"] {
   stroke-dasharray: 4.5 4.5;
-}
-
-.dad-metro-track[data-tone="live"] {
-  stroke: color-mix(in srgb, var(--dsh-dot-pass) 82%, transparent);
-}
-
-.dad-metro-track[data-tone="accent"] {
-  stroke: color-mix(in srgb, var(--dsh-dot-active) 80%, transparent);
-}
-
-.dad-metro-track[data-tone="warn"] {
-  stroke: var(--dsh-dot-warn);
-}
-
-.dad-metro-track[data-tone="critical"] {
-  stroke: var(--dsh-dot-critical);
 }
 
 .dad-metro-track[data-animated="true"] {
@@ -1099,28 +1210,22 @@
 }
 
 @keyframes dad-metro-pulse {
-  0%, 100% { opacity: 0.34; transform: scale(1); }
-  50% { opacity: 0.1; transform: scale(1.42); }
+  0%, 100% { opacity: 0.32; transform: scale(1); }
+  50% { opacity: 0.08; transform: scale(1.42); }
 }
 
 .dad-metro-halo {
   transform-box: fill-box;
   transform-origin: center;
-  fill: var(--dsh-dot-pass);
+  fill: var(--dad-item-color, var(--dad-role-main));
   animation: dad-metro-pulse 2s ease-in-out infinite;
   pointer-events: none;
 }
 
-.dad-metro-halo[data-tone="accent"] {
-  fill: var(--dsh-dot-active);
-}
-
-.dad-metro-halo[data-tone="warn"] {
-  fill: var(--dsh-dot-warn);
-}
-
-.dad-metro-halo[data-tone="critical"] {
-  fill: var(--dsh-dot-critical);
+.dad-metro-hub-pill {
+  fill: var(--dad-item-wash, transparent);
+  stroke: color-mix(in srgb, var(--dad-item-color, transparent) 26%, transparent);
+  stroke-width: 1;
 }
 
 .dad-metro-stop {
@@ -1130,65 +1235,40 @@
 
 .dad-metro-ring {
   fill: var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.98));
-  stroke: color-mix(in srgb, var(--dsw-alias-label-tertiary) 75%, transparent);
-  stroke-width: 2.2;
+  stroke: var(--dad-item-color, color-mix(in srgb, var(--dsw-alias-label-tertiary) 75%, transparent));
+  stroke-width: 2.3;
   transition: stroke-width 0.14s ease, stroke 0.14s ease;
 }
 
-.dad-metro-ring[data-tone="pass"],
-.dad-metro-ring[data-tone="live"] {
-  stroke: var(--dsh-dot-pass);
-}
-
-.dad-metro-ring[data-tone="accent"] {
-  stroke: var(--dsh-dot-active);
-}
-
-.dad-metro-ring[data-tone="warn"] {
-  stroke: var(--dsh-dot-warn);
-}
-
-.dad-metro-ring[data-tone="critical"] {
-  stroke: var(--dsh-dot-critical);
+.dad-metro-gate-shape {
+  fill: color-mix(in srgb, var(--dad-item-color) var(--dad-wash-alpha), var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.98)));
+  stroke: var(--dad-item-color, color-mix(in srgb, var(--dsw-alias-label-tertiary) 75%, transparent));
+  stroke-width: 2.4;
+  transition: stroke-width 0.14s ease, stroke 0.14s ease;
 }
 
 .dad-metro-stop:hover .dad-metro-ring,
 .dad-metro-stop:focus-visible .dad-metro-ring,
-.dad-metro-stop[data-active="true"] .dad-metro-ring {
+.dad-metro-stop[data-active="true"] .dad-metro-ring,
+.dad-metro-stop:hover .dad-metro-gate-shape,
+.dad-metro-stop:focus-visible .dad-metro-gate-shape,
+.dad-metro-stop[data-active="true"] .dad-metro-gate-shape {
   stroke: var(--dsw-alias-label-primary);
   stroke-width: 3;
 }
 
 .dad-metro-core {
-  fill: var(--dsw-alias-label-tertiary);
-  opacity: 0.65;
-}
-
-.dad-metro-core[data-tone="pass"],
-.dad-metro-core[data-tone="live"] {
-  fill: var(--dsh-dot-pass);
-  opacity: 1;
-}
-
-.dad-metro-core[data-tone="accent"] {
-  fill: var(--dsh-dot-active);
-  opacity: 1;
-}
-
-.dad-metro-core[data-tone="warn"] {
-  fill: var(--dsh-dot-warn);
-  opacity: 1;
-}
-
-.dad-metro-core[data-tone="critical"] {
-  fill: var(--dsh-dot-critical);
-  opacity: 1;
+  fill: var(--dad-item-color, var(--dsw-alias-label-tertiary));
 }
 
 .dad-metro-title {
   fill: var(--dsw-alias-label-primary);
   font-size: 12px;
   font-weight: 600;
+}
+
+.dad-metro-title[data-accent-text="true"] {
+  fill: var(--dad-item-color, var(--dsw-alias-label-primary));
 }
 
 .dad-metro-title[data-muted="true"] {
@@ -1236,8 +1316,11 @@
 }
 
 .dad-seq-track-head {
-  flex: 0 0 76px;
+  flex: 0 0 80px;
   min-inline-size: 0;
+  padding-inline-start: 6px;
+  border-inline-start: 3px solid var(--dad-item-color, var(--dad-hairline));
+  border-radius: 1.5px;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1246,8 +1329,12 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.dad-seq-ruler .dad-seq-track-head {
+  border-inline-start-color: transparent;
+}
+
 .dad-seq-wrap[data-narrow="true"] .dad-seq-track-head {
-  flex-basis: 54px;
+  flex-basis: 58px;
 }
 
 .dad-seq-lane {
@@ -1274,18 +1361,24 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding-inline-start: 9px;
-  border-inline-start: 1.5px solid color-mix(in srgb, var(--dsh-dot-active) 56%, transparent);
+  padding: 2px 6px 2px 9px;
+  border-radius: 0 5px 5px 0;
+  border-inline-start: 1.75px solid color-mix(in srgb, var(--dad-role-main) 65%, transparent);
+  background: color-mix(in srgb, var(--dad-role-main) calc(var(--dad-wash-alpha) * 0.35), transparent);
+}
+
+.dad-seq-ruler .dad-seq-next {
+  background: transparent;
 }
 
 .dad-seq-now-pill {
   display: inline-flex;
   align-items: center;
-  padding: 0.5px 5px;
+  padding: 0.5px 5.5px;
   border-radius: 4px;
-  border: 1px solid color-mix(in srgb, var(--dsh-dot-active) 52%, transparent);
-  background: color-mix(in srgb, var(--dsh-dot-active) 14%, var(--dsw-alias-bg-base, transparent));
-  color: var(--dsw-alias-label-primary);
+  border: 1px solid color-mix(in srgb, var(--dad-role-main) 55%, transparent);
+  background: color-mix(in srgb, var(--dad-role-main) var(--dad-badge-alpha), var(--dsw-alias-bg-base, transparent));
+  color: var(--dad-role-main);
   font-family: var(--ds-font-family-code, ui-monospace, monospace);
   font-size: 10.5px;
   font-weight: 600;
@@ -1297,8 +1390,8 @@
   min-inline-size: 0;
   padding: 4px 7px;
   border-radius: 5px;
-  border: 1px solid var(--dad-hairline);
-  background: var(--dad-soft-bg);
+  border: 1px solid color-mix(in srgb, var(--dad-item-color, var(--dad-hairline)) 65%, var(--dad-hairline));
+  background: var(--dad-item-wash, var(--dad-soft-bg));
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 11.5px;
@@ -1323,32 +1416,18 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.dad-seq-clip[data-tone="live"] {
-  border-color: color-mix(in srgb, var(--dsh-dot-pass) 55%, var(--dad-hairline));
-  background: color-mix(in srgb, var(--dsh-dot-pass) 10%, transparent);
-}
-
-.dad-seq-clip[data-tone="accent"] {
-  border-color: color-mix(in srgb, var(--dsh-dot-active) 55%, var(--dad-hairline));
-  background: color-mix(in srgb, var(--dsh-dot-active) 10%, transparent);
-}
-
-.dad-seq-clip[data-tone="warn"] {
-  border-color: color-mix(in srgb, var(--dsh-dot-warn) 58%, var(--dad-hairline));
-  background: color-mix(in srgb, var(--dsh-dot-warn) 11%, transparent);
-}
-
-.dad-seq-clip[data-tone="critical"] {
-  border-color: color-mix(in srgb, var(--dsh-dot-critical) 58%, var(--dad-hairline));
-  background: color-mix(in srgb, var(--dsh-dot-critical) 11%, transparent);
-}
-
 /* Mode 3: Declarative Synapse Constellation */
 .dad-syn-stage {
   position: relative;
   flex: 1 1 auto;
   min-block-size: 244px;
   overflow: hidden;
+  background-image: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--dad-role-main) var(--dad-aura-alpha), transparent),
+    color-mix(in srgb, var(--dad-role-sidechat) calc(var(--dad-aura-alpha) * 0.45), transparent) 46%,
+    transparent 72%
+  );
 }
 
 .dad-syn-svg {
@@ -1368,43 +1447,29 @@
 
 .dad-syn-arc {
   fill: none;
-  stroke: color-mix(in srgb, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)) 76%, transparent);
-  stroke-width: 1.4;
+  stroke: var(--dad-item-color, color-mix(in srgb, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)) 76%, transparent));
+  stroke-width: 1.5;
   stroke-linecap: round;
   transition: opacity 0.16s ease, stroke-width 0.16s ease;
+}
+
+.dad-syn-arc[data-state="live"],
+.dad-syn-arc[data-state="warn"],
+.dad-syn-arc[data-state="critical"] {
+  stroke-width: 2.05;
 }
 
 .dad-syn-arc[data-dashed="true"] {
   stroke-dasharray: 3.5 4;
 }
 
-.dad-syn-arc[data-tone="live"] {
-  stroke: color-mix(in srgb, var(--dsh-dot-pass) 82%, transparent);
-  stroke-width: 1.85;
-}
-
-.dad-syn-arc[data-tone="accent"] {
-  stroke: color-mix(in srgb, var(--dsh-dot-active) 80%, transparent);
-  stroke-width: 1.85;
-}
-
-.dad-syn-arc[data-tone="warn"] {
-  stroke: var(--dsh-dot-warn);
-  stroke-width: 1.85;
-}
-
-.dad-syn-arc[data-tone="critical"] {
-  stroke: var(--dsh-dot-critical);
-  stroke-width: 1.85;
-}
-
 .dad-syn-arc[data-animated="true"] {
-  stroke-dasharray: 4 5;
+  stroke-dasharray: 4.5 5;
   animation: dad-wf-dash 0.88s linear infinite;
 }
 
 .dad-syn-arc[data-dim="true"] {
-  opacity: 0.22;
+  opacity: 0.2;
 }
 
 .dad-syn-node {
@@ -1428,15 +1493,15 @@
 }
 
 .dad-syn-node[data-dim="true"] {
-  opacity: 0.42;
+  opacity: 0.4;
 }
 
 .dad-syn-orb {
   inline-size: 18px;
   block-size: 18px;
   border-radius: 999px;
-  border: 2px solid color-mix(in srgb, var(--dsw-alias-label-tertiary) 68%, transparent);
-  background: var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.96));
+  border: 2.2px solid var(--dad-item-color, color-mix(in srgb, var(--dsw-alias-label-tertiary) 68%, transparent));
+  background: color-mix(in srgb, var(--dad-item-color, transparent) var(--dad-wash-alpha), var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.96)));
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1446,28 +1511,14 @@
 .dad-syn-orb[data-hub="true"] {
   inline-size: 32px;
   block-size: 32px;
-  border-width: 2.6px;
-  border-color: color-mix(in srgb, var(--dsh-dot-active) 72%, var(--dad-hairline));
+  border-width: 2.8px;
+  box-shadow: 0 0 0 5px var(--dad-item-wash, transparent);
 }
 
-.dad-syn-orb[data-tone="live"] {
-  border-color: var(--dsh-dot-pass);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--dsh-dot-pass) 16%, transparent);
-}
-
-.dad-syn-orb[data-tone="accent"] {
-  border-color: var(--dsh-dot-active);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--dsh-dot-active) 16%, transparent);
-}
-
-.dad-syn-orb[data-tone="warn"] {
-  border-color: var(--dsh-dot-warn);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--dsh-dot-warn) 18%, transparent);
-}
-
-.dad-syn-orb[data-tone="critical"] {
-  border-color: var(--dsh-dot-critical);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--dsh-dot-critical) 18%, transparent);
+.dad-syn-node[data-state="live"] .dad-syn-orb,
+.dad-syn-node[data-state="warn"] .dad-syn-orb,
+.dad-syn-node[data-state="critical"] .dad-syn-orb {
+  box-shadow: 0 0 0 4px var(--dad-item-wash, transparent);
 }
 
 .dad-syn-node:hover .dad-syn-orb,

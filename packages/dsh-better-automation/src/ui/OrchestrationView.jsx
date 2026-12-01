@@ -17,6 +17,7 @@ import {
 } from './shared.jsx';
 
 const ORCH_MODE_STORAGE_KEY = 'dsh-automation:v1:orch-view-mode';
+const ORCH_COLOR_STORAGE_KEY = 'dsh-automation:v1:orch-color-mode';
 const VALID_ORCH_MODES = new Set(['metro', 'sequencer', 'synapse', 'graph', 'list']);
 
 function readInitialOrchMode(explicitMode) {
@@ -36,6 +37,30 @@ function persistOrchMode(mode) {
   try {
     if (typeof window !== 'undefined' && window.localStorage && VALID_ORCH_MODES.has(mode)) {
       window.localStorage.setItem(ORCH_MODE_STORAGE_KEY, mode);
+    }
+  } catch {
+    // Ignore storage write restrictions.
+  }
+}
+
+function readInitialColorful(explicitColorful) {
+  if (typeof explicitColorful === 'boolean') return explicitColorful;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(ORCH_COLOR_STORAGE_KEY);
+      if (saved === 'mono') return false;
+      if (saved === 'color') return true;
+    }
+  } catch {
+    // Ignore storage read restrictions.
+  }
+  return true;
+}
+
+function persistColorful(colorful) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(ORCH_COLOR_STORAGE_KEY, colorful ? 'color' : 'mono');
     }
   } catch {
     // Ignore storage write restrictions.
@@ -76,6 +101,8 @@ function buildWorkflowGraph({
     triggerNodes.push({
       id: 'trigger:empty',
       kind: 'placeholder',
+      role: 'driver',
+      visualState: 'off',
       tone: 'idle',
       dotTone: 'idle',
       placeholder: true,
@@ -103,6 +130,8 @@ function buildWorkflowGraph({
       triggerNodes.push({
         id: `trigger:${item.id}`,
         kind: item.isBot ? 'bot' : 'patrol',
+        role: 'driver',
+        visualState: isLive ? 'live' : 'muted',
         tone: isLive ? 'live' : 'idle',
         dotTone: isLive ? 'pass' : 'idle',
         current: item.id === activeAutoId,
@@ -129,6 +158,8 @@ function buildWorkflowGraph({
     sidechatNodes.push({
       id: `side:${sc.id}`,
       kind: 'sidechat',
+      role: 'sidechat',
+      visualState: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'muted',
       tone: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'idle',
       dotTone: sc.isTurnActive ? 'pass' : isSideErr ? 'critical' : 'idle',
       title: `${t('orchUnitSidechat')} · ${displayTitle}`,
@@ -147,6 +178,8 @@ function buildWorkflowGraph({
   const mainNode = {
     id: 'main:hub',
     kind: 'main',
+    role: 'main',
+    visualState: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'live' : 'main-idle',
     tone: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'live' : 'idle',
     dotTone: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'pass' : 'idle',
     title: cleanMainTitle ? `${t('orchMainLabel')} · ${cleanMainTitle}` : t('orchMainLabel'),
@@ -176,6 +209,8 @@ function buildWorkflowGraph({
     subagentNodes.push({
       id: `sub:${sub.id}`,
       kind: 'subagent',
+      role: 'subagent',
+      visualState: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'muted',
       tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
       dotTone: sub.isTurnActive ? 'pass' : isSubErr ? 'critical' : 'idle',
       title: combinedTitle,
@@ -203,6 +238,8 @@ function buildWorkflowGraph({
     collabSuperviseNodes.push({
       id: `group:${g.id}`,
       kind: 'group',
+      role: 'collab',
+      visualState: gPaused ? 'warn' : (gLive || isContractSrc ? 'live' : 'muted'),
       tone: gLive ? 'live' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
       dotTone: gLive ? 'pass' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
       current: g.id === activeCollabId,
@@ -229,9 +266,18 @@ function buildWorkflowGraph({
       : superviseState.active
         ? 'pass'
         : 'idle';
+  const supVisualState = !superviseState.active
+    ? 'off'
+    : activeVerdict === 'CRITICAL'
+      ? 'critical'
+      : activeVerdict === 'WARN'
+        ? 'warn'
+        : 'pass';
   collabSuperviseNodes.push({
     id: 'supervise:hub',
     kind: 'supervise',
+    role: 'supervise',
+    visualState: supVisualState,
     tone: supTone,
     dotTone: supDot,
     title: t('orchSuperviseTitle'),
@@ -332,6 +378,8 @@ function buildWorkflowGraph({
       id: 'e_empty_main',
       from: 'trigger:empty',
       to: 'main:hub',
+      role: 'driver',
+      visualState: 'off',
       dashed: true,
       tone: 'idle',
       animated: false,
@@ -346,6 +394,8 @@ function buildWorkflowGraph({
             id: `e_bot_main_${item.id}`,
             from: srcId,
             to: 'main:hub',
+            role: 'driver',
+            visualState: isLive ? 'live' : 'muted',
             tone: isLive ? 'live' : 'idle',
             animated: Boolean(item.running || mainInfo?.botPending),
           });
@@ -363,6 +413,8 @@ function buildWorkflowGraph({
               id: `e_bot_grp_${item.id}_${gid}`,
               from: srcId,
               to: `group:${gid}`,
+              role: 'collab',
+              visualState: isLive ? 'live' : 'muted',
               tone: isLive ? 'accent' : 'idle',
               animated: Boolean(item.running),
             });
@@ -373,6 +425,8 @@ function buildWorkflowGraph({
           id: `e_patrol_main_${item.id}`,
           from: srcId,
           to: 'main:hub',
+          role: 'driver',
+          visualState: isLive ? 'live' : 'muted',
           dashed: !item.running,
           tone: isLive ? 'live' : 'idle',
           animated: Boolean(item.running),
@@ -388,6 +442,8 @@ function buildWorkflowGraph({
       id: `e_side_${sc.id}`,
       from: `side:${sc.id}`,
       to: 'main:hub',
+      role: 'sidechat',
+      visualState: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'muted',
       verticalFlow: true,
       dashed: !sc.isTurnActive,
       tone: sc.isTurnActive ? 'accent' : isSideErr ? 'critical' : 'idle',
@@ -404,6 +460,8 @@ function buildWorkflowGraph({
       id: `e_sub_${sub.id}`,
       from: fromId,
       to: `sub:${sub.id}`,
+      role: 'subagent',
+      visualState: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'muted',
       verticalFlow: true,
       tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
       animated: Boolean(sub.isTurnActive),
@@ -412,10 +470,13 @@ function buildWorkflowGraph({
 
   for (const g of visibleGroups) {
     const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
+    const gPaused = g.phase === 'paused';
     edges.push({
       id: `e_main_grp_${g.id}`,
       from: 'main:hub',
       to: `group:${g.id}`,
+      role: 'collab',
+      visualState: gPaused ? 'warn' : (gLive ? 'live' : 'muted'),
       tone: gLive ? 'live' : 'idle',
       animated: gLive,
     });
@@ -424,6 +485,8 @@ function buildWorkflowGraph({
         id: `e_contract_${g.id}`,
         from: `group:${g.id}`,
         to: 'supervise:hub',
+        role: 'collab',
+        visualState: 'live',
         sameTier: true,
         dashed: true,
         tone: 'accent',
@@ -436,6 +499,8 @@ function buildWorkflowGraph({
     id: 'e_main_sup',
     from: 'main:hub',
     to: 'supervise:hub',
+    role: 'supervise',
+    visualState: supVisualState,
     dashed: !superviseState.active,
     tone: supTone,
     animated: Boolean(superviseState.active && (superviseState.auditing || mainInfo?.isTurnActive)),
@@ -999,6 +1064,8 @@ function WorkflowCanvas({
                 key={edge.id}
                 d={d}
                 className="dad-wf-edge-path"
+                data-role={edge.role || 'main'}
+                data-state={edge.visualState || 'muted'}
                 data-tone={edge.tone || 'idle'}
                 data-dashed={String(Boolean(edge.dashed))}
                 data-animated={String(Boolean(edge.animated))}
@@ -1016,6 +1083,8 @@ function WorkflowCanvas({
               key={node.id}
               className="dad-wf-node"
               data-kind={node.kind}
+              data-role={node.role || 'main'}
+              data-state={node.visualState || 'muted'}
               data-tone={node.tone}
               data-placeholder={node.placeholder ? 'true' : undefined}
               data-current={String(Boolean(node.current))}
@@ -1065,7 +1134,12 @@ function WorkflowCanvas({
       </div>
 
       {selectedNode && (
-        <div className="dad-wf-inspector" onPointerDown={e => e.stopPropagation()}>
+        <div
+          className="dad-wf-inspector"
+          data-role={selectedNode.role || 'main'}
+          data-state={selectedNode.visualState || 'muted'}
+          onPointerDown={e => e.stopPropagation()}
+        >
           <div className="dad-space-between">
             <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
               <span className="dad-sdot" data-tone={selectedNode.dotTone} />
@@ -1105,6 +1179,7 @@ export function OrchestrationView({
   t,
   busy,
   defaultOrchMode,
+  defaultColorful,
   customNodePos = {},
   setCustomNodePos,
   activeCollabId,
@@ -1129,6 +1204,7 @@ export function OrchestrationView({
   onAuditNow,
 }) {
   const [viewMode, setViewMode] = useState(() => readInitialOrchMode(defaultOrchMode));
+  const [colorful, setColorful] = useState(() => readInitialColorful(defaultColorful));
   const [activeOnly, setActiveOnly] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -1138,6 +1214,14 @@ export function OrchestrationView({
   const selectViewMode = useCallback((nextMode) => {
     setViewMode(nextMode);
     persistOrchMode(nextMode);
+  }, []);
+
+  const toggleColorful = useCallback(() => {
+    setColorful((prev) => {
+      const next = !prev;
+      persistColorful(next);
+      return next;
+    });
   }, []);
 
   const triggerItems = useMemo(() => recentDebates.filter(d => d.isPatrol), [recentDebates]);
@@ -1281,12 +1365,21 @@ export function OrchestrationView({
     return t('orchUnitMain');
   };
 
+  const unitRoleOf = (unit) => {
+    if (unit === 'bot' || unit === 'patrol') return 'driver';
+    if (unit === 'sidechat') return 'sidechat';
+    if (unit === 'subagent') return 'subagent';
+    if (unit === 'group') return 'collab';
+    if (unit === 'supervise') return 'supervise';
+    return 'main';
+  };
+
   const latestEvent = timelineEvents[0] || null;
   const isNovelMode = viewMode === 'metro' || viewMode === 'sequencer' || viewMode === 'synapse';
   const mainDedupTools = useMemo(() => summarizeToolTrail(mainInfo?.recentTools, 6), [mainInfo?.recentTools]);
 
   return (
-    <div className="dad-orch-shell">
+    <div className="dad-orch-shell" data-colorful={String(colorful)}>
       <div ref={subbarRef} className="dad-subbar">
         <div className="dad-text-switch" role="tablist">
           {[
@@ -1322,6 +1415,17 @@ export function OrchestrationView({
               {t('orchActiveOnlyBtn')}
             </button>
           )}
+
+          <button
+            type="button"
+            className="dad-filter-chip"
+            title={t('orchColorTitle')}
+            aria-pressed={colorful}
+            data-active={String(colorful)}
+            onClick={toggleColorful}
+          >
+            {t('orchColorBtn')}
+          </button>
 
           <button
             type="button"
@@ -1426,6 +1530,13 @@ export function OrchestrationView({
                     <div className="dad-space-between">
                       <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
                         <span className="dad-sdot" data-tone={isLive ? 'pass' : 'idle'} />
+                        <span
+                          className="dad-role-badge"
+                          data-role="driver"
+                          data-state={isLive ? 'live' : 'muted'}
+                        >
+                          {t(item.isBot ? 'orchUnitBot' : 'orchUnitPatrol')}
+                        </span>
                         <span className="dad-truncate">{cleanDisplayTitle(item.topic) || item.topic}</span>
                       </div>
                       <span className="dad-subtle dad-code">
@@ -1449,18 +1560,24 @@ export function OrchestrationView({
                   : t('orchSubagentsTitle').replace('{count}', String(subagents.length))}
               </span>
             </div>
-            <div className="dad-flat-row">
+            <div className="dad-hub-group-card">
               {sidechats.map((sc) => {
                 const scLabel = cleanDisplayTitle(sc.title) || t('orchSidechatUntitled');
                 return (
                   <div
                     key={sc.id}
                     className={onOpenSidechat ? 'dad-space-between dad-subtle dad-flat-row-interactive' : 'dad-space-between dad-subtle'}
-                    style={{ paddingInlineStart: 11 }}
+                    style={{ paddingInlineStart: 8 }}
                     onClick={onOpenSidechat ? () => onOpenSidechat(sc.id, sc.title) : undefined}
                   >
                     <span className="dad-truncate">↖ {t('orchUnitSidechat')} · {scLabel}</span>
-                    <span>{sc.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}</span>
+                    <span
+                      className="dad-role-badge"
+                      data-role="sidechat"
+                      data-state={sc.isTurnActive ? 'live' : 'muted'}
+                    >
+                      {sc.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}
+                    </span>
                   </div>
                 );
               })}
@@ -1472,7 +1589,13 @@ export function OrchestrationView({
                     {t('orchMainLabel')}{mainInfo?.title ? ` · ${cleanDisplayTitle(mainInfo.title)}` : ''}
                   </span>
                 </div>
-                <span className="dad-subtle">{mainStatusLabel}</span>
+                <span
+                  className="dad-role-badge"
+                  data-role="main"
+                  data-state={orchModel.mainNode.visualState}
+                >
+                  {mainStatusLabel}
+                </span>
               </div>
               {mainDedupTools.length > 0 && (
                 <div className="dad-subtle dad-code">{mainDedupTools.join(', ')}</div>
@@ -1485,11 +1608,17 @@ export function OrchestrationView({
                   <div
                     key={sub.id}
                     className={onOpenSubagent ? 'dad-space-between dad-subtle dad-flat-row-interactive' : 'dad-space-between dad-subtle'}
-                    style={{ paddingInlineStart: 11 }}
+                    style={{ paddingInlineStart: 8 }}
                     onClick={onOpenSubagent ? () => onOpenSubagent(sub.id, sub.parentSession) : undefined}
                   >
                     <span className="dad-truncate">↳ {preset} · {subTitle}</span>
-                    <span>{sub.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}</span>
+                    <span
+                      className="dad-role-badge"
+                      data-role="subagent"
+                      data-state={sub.isTurnActive ? 'live' : 'muted'}
+                    >
+                      {sub.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}
+                    </span>
                   </div>
                 );
               })}
@@ -1500,22 +1629,41 @@ export function OrchestrationView({
             <div className="dad-section-head">
               <span>{t('orchGroupsTitle')}</span>
             </div>
-            {groupItems.slice(0, 6).map(g => (
-              <div
-                key={g.id}
-                className="dad-flat-row dad-flat-row-interactive"
-                onClick={() => onOpenCollab(g.id)}
-              >
-                <div className="dad-space-between">
-                  <span className="dad-truncate">{g.topic}</span>
-                  <span className="dad-subtle dad-code">{g.turnCount ?? 0}/{g.maxTurns ?? 6}</span>
+            {groupItems.slice(0, 6).map((g) => {
+              const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
+              return (
+                <div
+                  key={g.id}
+                  className="dad-flat-row dad-flat-row-interactive"
+                  onClick={() => onOpenCollab(g.id)}
+                >
+                  <div className="dad-space-between">
+                    <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
+                      <span
+                        className="dad-role-badge"
+                        data-role="collab"
+                        data-state={gLive ? 'live' : 'muted'}
+                      >
+                        {t('orchUnitGroup')}
+                      </span>
+                      <span className="dad-truncate">{g.topic}</span>
+                    </div>
+                    <span className="dad-subtle dad-code">{g.turnCount ?? 0}/{g.maxTurns ?? 6}</span>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
             <div className="dad-flat-row dad-flat-row-interactive" onClick={onOpenSupervise}>
               <div className="dad-space-between">
                 <div className="dad-row-nowrap">
                   <span className="dad-sdot" data-verdict={activeVerdict} />
+                  <span
+                    className="dad-role-badge"
+                    data-role="supervise"
+                    data-state={orchModel.superviseNode.visualState}
+                  >
+                    {t('orchUnitSupervise')}
+                  </span>
                   <span>{t('orchSuperviseTitle')}</span>
                 </div>
                 <span className="dad-subtle dad-code">{superviseState.active ? activeVerdict : 'OFF'}</span>
@@ -1551,7 +1699,13 @@ export function OrchestrationView({
                   <div className="dad-space-between">
                     <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
                       {ev.createdAt && <span className="dad-subtle dad-code">{formatShortTime(ev.createdAt)}</span>}
-                      <span className="dad-subtle">{unitLabelOf(ev.unit)}</span>
+                      <span
+                        className="dad-role-badge"
+                        data-role={unitRoleOf(ev.unit)}
+                        data-state="muted"
+                      >
+                        {unitLabelOf(ev.unit)}
+                      </span>
                       <span className="dad-meta dad-truncate">{ev.text}</span>
                     </div>
                     <div className="dad-row-nowrap" style={{ flex: 'none' }}>
