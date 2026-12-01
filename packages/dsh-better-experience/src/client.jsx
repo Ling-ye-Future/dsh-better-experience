@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  AUTOMATION_ORBIT_MINI_SPEC,
   buildRemoteCommandExecutor,
   effectiveProjectionActive,
   ensureStyles,
@@ -169,12 +170,14 @@ function ShieldMiniIcon() {
   );
 }
 
-function AlarmClockMiniIcon() {
+function BetterAutomationMiniIcon() {
+  const { core, satA, satB, orbitPath } = AUTOMATION_ORBIT_MINI_SPEC;
   return (
-    <svg className="dbe-hub-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="8" cy="8.8" r="5.1" stroke="currentColor" strokeWidth="1.35" />
-      <path d="M2.8 4.3 5 2.4M13.2 4.3 11 2.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-      <path d="M8 6.1v2.8l1.9 1.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+    <svg className="dbe-hub-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx={core.cx} cy={core.cy} r={core.r} />
+      <circle cx={satA.cx} cy={satA.cy} r={satA.r} />
+      <circle cx={satB.cx} cy={satB.cy} r={satB.r} />
+      <path d={orbitPath} />
     </svg>
   );
 }
@@ -687,7 +690,7 @@ export function SuiteComposerHub(props) {
             }}
           >
             {debateRunning && <span className="dsh-sdot" data-tone="active" aria-hidden="true" />}
-            <AlarmClockMiniIcon />
+            <BetterAutomationMiniIcon />
           </button>
         )}
 

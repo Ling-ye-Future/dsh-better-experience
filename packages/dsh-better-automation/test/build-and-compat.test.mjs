@@ -92,7 +92,18 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
   assert.equal(registeredSlot?.meta?.name, 'conversation.input.right');
   assert.equal(registeredSidebarTab?.id, 'agents-debate:workbench');
 
-  // Verify standalone capsule renders alarm clock icon with "更好的自动化" tooltip and yields cleanly when Suite Composer Hub is active
+  // Verify brand icon.svg (Indigo-to-Teal gradient Orbit Nexus) and monochrome UI icons across sidebar tab & standalone capsule
+  const iconSvg = await readFile(path.join(pkgRoot, 'icon.svg'), 'utf8');
+  assert.match(iconSvg, /linearGradient id="dba-orbit"/);
+  assert.match(iconSvg, /#6366F1/i);
+  assert.match(iconSvg, /#14B8A6/i);
+  assert.doesNotMatch(iconSvg, /M4\.2 6\.2 7\.2 3\.5/);
+
+  const sidebarIconHtml = renderToStaticMarkup(registeredSidebarTab.icon(16));
+  assert.match(sidebarIconHtml, /stroke="currentColor"/);
+  assert.match(sidebarIconHtml, /M5\.2 15\.6A7\.8 7\.8 0 0 1 14\.5 4\.6/);
+  assert.doesNotMatch(sidebarIconHtml, /M4\.2 6\.2 7\.2 3\.5/);
+
   const standaloneHtml = renderToStaticMarkup(
     React.createElement(loadedClientModule.SuperviseCapsuleControl, {
       sessionId: 'sess-e2e',
@@ -102,6 +113,8 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
   );
   assert.match(standaloneHtml, /dad-capsule-btn/);
   assert.match(standaloneHtml, /title="更好的自动化"/);
+  assert.match(standaloneHtml, /M3\.3 10\.4A5\.3 5\.3 0 0 1 9\.7 3/);
+  assert.doesNotMatch(standaloneHtml, /M2\.8 4\.3 5 2\.4/);
 
   sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__ = true;
   try {

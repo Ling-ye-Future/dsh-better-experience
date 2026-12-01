@@ -232,3 +232,10 @@ export function createChunkLoader(specifier, loadAsync) {
     },
   };
 }
+
+export const AUTOMATION_ORBIT_MINI_SPEC = Object.freeze({
+  core: Object.freeze({ cx: 8, cy: 8, r: 1.55 }),
+  satA: Object.freeze({ cx: 11.8, cy: 4.2, r: 1.35 }),
+  satB: Object.freeze({ cx: 4.2, cy: 11.8, r: 1.35 }),
+  orbitPath: 'M3.3 10.4A5.3 5.3 0 0 1 9.7 3M8.1 2.2l1.8.8-.9 1.7M12.7 5.6A5.3 5.3 0 0 1 6.3 13M7.9 13.8l-1.8-.8.9-1.7',
+});

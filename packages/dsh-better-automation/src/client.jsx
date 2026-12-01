@@ -24,8 +24,8 @@ import { OrchestrationView } from './ui/OrchestrationView.jsx';
 import { RolePresetsView } from './ui/RolePresetsView.jsx';
 import { SupervisorView } from './ui/SupervisorView.jsx';
 import {
-  AlarmClockIcon,
-  AlarmClockMiniIcon,
+  BetterAutomationIcon,
+  BetterAutomationMiniIcon,
   GearMiniIcon,
   RefreshMiniIcon,
   createInitialTaskRows,
@@ -394,7 +394,7 @@ export function SuperviseCapsuleControl(props) {
           onClick={() => openWorkbench(sessionId)}
         >
           {chatRunning && <span className="dad-dot" data-verdict="PASS" />}
-          <AlarmClockMiniIcon size={13} />
+          <BetterAutomationMiniIcon size={13} />
         </button>
       )}
       {enabledInConfig && (
@@ -1872,7 +1872,7 @@ export function apply(ctx) {
       description: () => t('tabDesc'),
       single: true,
       order: 62,
-      icon: size => <AlarmClockIcon size={size} />,
+      icon: size => <BetterAutomationIcon size={size} />,
       component: (tabProps) => (
         <DebateWorkbenchPanel
           scope={tabProps?.scope}

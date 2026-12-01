@@ -9,6 +9,7 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import YAML from 'yaml';
+import { AUTOMATION_ORBIT_MINI_SPEC } from '@local/dsh-better-shared/client';
 import en from '../locale/en.json' with { type: 'json' };
 import zh from '../locale/zh.json' with { type: 'json' };
 import { SUITE_CATEGORIES, SUITE_MODULES } from '../src/catalog.js';
@@ -529,6 +530,8 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.match(activeHubHtml, /dbe-hub-boost/);
   assert.match(activeHubHtml, /dbe-hub-debate/);
   assert.match(activeHubHtml, /title="更好的自动化"/);
+  assert.equal(activeHubHtml.includes(AUTOMATION_ORBIT_MINI_SPEC.orbitPath), true);
+  assert.doesNotMatch(activeHubHtml, /M2\.8 4\.3 5 2\.4/);
   assert.match(activeHubHtml, /dbe-hub-supervise/);
   assert.match(activeHubHtml, /data-verdict="CRITICAL"/);
   assert.match(activeHubHtml, /dsh-sdot/);
