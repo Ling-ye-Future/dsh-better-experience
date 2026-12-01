@@ -341,6 +341,13 @@
     "orchMetroZoneConverge": "群聊汇聚",
     "orchMetroZoneLocalGroups": "会话群聊",
     "orchUnitConverged": "汇聚",
-    "orchGroupsCount": "群聊 ×{count}"
+    "orchGroupsCount": "群聊 ×{count}",
+    "backToListBtn": "返回列表",
+    "autoListTitle": "自动推进与巡检（{count}）",
+    "newAutoBtn": "+ 新建自动",
+    "roundBadge": "第 {round} 轮",
+    "latestRoundDivider": "最新 · 第 {round} 轮",
+    "membersCountTag": "{count} 席位",
+    "loadingDetailHint": "正在加载会话内容…"
   }
 }

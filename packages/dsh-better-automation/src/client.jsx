@@ -521,7 +521,7 @@ export function DebateWorkbenchPanel({
   defaultOrchMode,
   defaultColorful,
   defaultCollabView = 'room',
-  defaultSetupMode = 'tasks',
+  defaultSetupMode = '',
   initialActiveDebate = null,
   initialRecentDebates = null,
   initialSessionOrch = null,
@@ -571,7 +571,9 @@ export function DebateWorkbenchPanel({
   const [activityMap, setActivityMap] = useState({});
 
   // Collaboration setup & chat state
-  const [collabSetupOpen, setCollabSetupOpen] = useState(false);
+  const [collabSetupOpen, setCollabSetupOpen] = useState(
+    () => Boolean(!initialActiveDebate && ['tasks', 'template', 'multi-session'].includes(defaultSetupMode)),
+  );
   const [collabSetupMode, setCollabSetupMode] = useState(
     defaultSetupMode === 'template' ? 'template' : 'tasks',
   );
@@ -587,7 +589,9 @@ export function DebateWorkbenchPanel({
   const [foldedMsgIds, setFoldedMsgIds] = useState({});
 
   // Automation setup & follow-up state
-  const [autoSetupOpen, setAutoSetupOpen] = useState(false);
+  const [autoSetupOpen, setAutoSetupOpen] = useState(
+    () => Boolean(!initialActiveDebate && ['bot', 'patrol'].includes(defaultSetupMode)),
+  );
   const [autoSetupMode, setAutoSetupMode] = useState(
     defaultSetupMode === 'patrol' ? 'patrol' : 'bot',
   );
@@ -754,8 +758,12 @@ export function DebateWorkbenchPanel({
           setDraftSupDefaults(prev => ({ ...prev, ...data.settings.supervisorDefaults }));
         }
       }
-      if (data.activeDebate) {
-        ingestRecord(data.activeDebate);
+      if (data.activeDebate?.id) {
+        if (explicitDebateId) {
+          ingestRecord(data.activeDebate);
+        } else {
+          setRecordsById(prev => ({ ...prev, [data.activeDebate.id]: data.activeDebate }));
+        }
       }
       if (data.recentDebates) setRecentDebates(data.recentDebates);
       if (data.sessionOrchestration) setSessionOrch(data.sessionOrchestration);
@@ -805,16 +813,6 @@ export function DebateWorkbenchPanel({
 
   const groupItems = useMemo(() => recentDebates.filter(d => !d.isPatrol), [recentDebates]);
   const autoItems = useMemo(() => recentDebates.filter(d => d.isPatrol), [recentDebates]);
-
-  // Lazy-hydrate active Collab or Auto record when switching to its tab if not yet loaded
-  useEffect(() => {
-    if (!sessionId) return;
-    if (subTab === 'debate' && !activeCollabId && groupItems[0]?.id) {
-      void loadOverview(groupItems[0].id);
-    } else if (subTab === 'automation' && !activeAutoId && autoItems[0]?.id) {
-      void loadOverview(autoItems[0].id);
-    }
-  }, [sessionId, subTab, activeCollabId, activeAutoId, groupItems, autoItems, loadOverview]);
 
   // Real-time SSE stream
   useEffect(() => {
@@ -889,8 +887,6 @@ export function DebateWorkbenchPanel({
       } else if (payload.type === 'debate/state' && payload.record) {
         const rec = payload.record;
         setRecordsById(prev => ({ ...prev, [rec.id]: rec }));
-        if (rec.patrol) setActiveAutoId(prev => prev || rec.id);
-        else setActiveCollabId(prev => prev || rec.id);
         setRecentDebates((prev) => {
           const prevItem = prev.find(d => d.id === rec.id) || null;
           const item = summarizeClientRecord(rec, prevItem);
@@ -1618,6 +1614,28 @@ export function DebateWorkbenchPanel({
     }
   };
 
+  const openCollabList = useCallback(() => {
+    setActiveCollabId('');
+    setCollabSetupOpen(false);
+    navigateTab('debate');
+  }, [navigateTab]);
+
+  const openAutoList = useCallback(() => {
+    setActiveAutoId('');
+    setAutoSetupOpen(false);
+    navigateTab('automation');
+  }, [navigateTab]);
+
+  const handleSetAllFolded = useCallback((msgs, fold) => {
+    setFoldedMsgIds((prev) => {
+      const next = { ...prev };
+      for (const m of (Array.isArray(msgs) ? msgs : [])) {
+        if (m && m.roleId !== 'system' && m.roleId !== 'user') next[m.id] = fold;
+      }
+      return next;
+    });
+  }, []);
+
   const openCollabSession = useCallback((targetId) => {
     if (!targetId) return;
     navigateTab('debate');
@@ -1882,7 +1900,7 @@ export function DebateWorkbenchPanel({
             type="button"
             className="dad-tab"
             data-active={String(subTab === 'debate')}
-            onClick={() => navigateTab('debate')}
+            onClick={openCollabList}
           >
             {collabLive && <span className="dad-sdot" data-tone="pass" />}
             <span>{t('subTabDebate')}</span>
@@ -1892,7 +1910,7 @@ export function DebateWorkbenchPanel({
             type="button"
             className="dad-tab"
             data-active={String(subTab === 'automation')}
-            onClick={() => navigateTab('automation')}
+            onClick={openAutoList}
           >
             {autoLive && <span className="dad-sdot" data-tone="pass" />}
             <span>{t('subTabAuto')}</span>
@@ -1990,10 +2008,12 @@ export function DebateWorkbenchPanel({
           t={t}
           busy={busy}
           currentSessionId={sessionId}
+          activeCollabId={activeCollabId}
           activeGroup={activeGroup}
           groupItems={groupItems}
           setupOpen={collabSetupOpen}
           setSetupOpen={setCollabSetupOpen}
+          onBackToList={openCollabList}
           setupMode={collabSetupMode}
           onSwitchSetupMode={setCollabSetupMode}
           taskRows={taskRows}
@@ -2047,13 +2067,7 @@ export function DebateWorkbenchPanel({
           activityEntries={collabActivities}
           foldedMsgIds={foldedMsgIds}
           onToggleMsgFold={toggleMsgFold}
-          onSetAllFolded={(msgs, fold) => {
-            const next = { ...foldedMsgIds };
-            for (const m of msgs) {
-              if (m.roleId !== 'system' && m.roleId !== 'user') next[m.id] = fold;
-            }
-            setFoldedMsgIds(next);
-          }}
+          onSetAllFolded={handleSetAllFolded}
           openWorkspaceFile={openWorkspaceFile}
           hasFileOpener={Boolean(betterSidebar?.openFile)}
         />
@@ -2063,11 +2077,13 @@ export function DebateWorkbenchPanel({
         <AutomationConsoleView
           t={t}
           busy={busy}
+          activeAutoId={activeAutoId}
           activeAuto={activeAuto}
           autoItems={autoItems}
           availableGroupChats={groupItems}
           setupOpen={autoSetupOpen}
           setSetupOpen={setAutoSetupOpen}
+          onBackToList={openAutoList}
           autoSetupMode={autoSetupMode}
           onSwitchAutoSetupMode={handleSwitchAutoSetupMode}
           autoGoalRow={autoGoalRow}
@@ -2100,6 +2116,7 @@ export function DebateWorkbenchPanel({
           activityEntries={autoActivities}
           foldedMsgIds={foldedMsgIds}
           onToggleMsgFold={toggleMsgFold}
+          onSetAllFolded={handleSetAllFolded}
           openWorkspaceFile={openWorkspaceFile}
           onOpenCollab={openCollabSession}
           onLocateMainCheckpoint={handleLocateMainCheckpoint}

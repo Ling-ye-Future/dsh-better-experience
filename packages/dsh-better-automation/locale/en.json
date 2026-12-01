@@ -341,6 +341,13 @@
     "orchMetroZoneConverge": "Converge",
     "orchMetroZoneLocalGroups": "Session Groups",
     "orchUnitConverged": "Converged",
-    "orchGroupsCount": "Groups ×{count}"
+    "orchGroupsCount": "Groups ×{count}",
+    "backToListBtn": "Back to list",
+    "autoListTitle": "Auto & Patrol ({count})",
+    "newAutoBtn": "+ New Auto",
+    "roundBadge": "Round {round}",
+    "latestRoundDivider": "Latest · Round {round}",
+    "membersCountTag": "{count} seats",
+    "loadingDetailHint": "Loading session details…"
   }
 }

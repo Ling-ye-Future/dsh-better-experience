@@ -359,11 +359,63 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       delete sandbox.window.localStorage;
     }
 
-    // Verify "协作" tab hosts pure multi-agent setup ("自由分工 | 预设阵容") without single-agent Patrol clutter
+    // Verify "协作" tab defaults to Master-Detail index list (empty guide when 0 items, populated cards when items exist)
+    // and hosts pure multi-agent setup ("自由分工 | 预设阵容") when opening setup
+    const collabEmptyListHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'debate',
+      }),
+    );
+    assert.match(collabEmptyListHtml, /协作会话（0）/);
+    assert.match(collabEmptyListHtml, /暂无多智能体协作会话/);
+    assert.match(collabEmptyListHtml, /\+ 新建协作/);
+
+    const collabPopulatedListHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'debate',
+        initialRecentDebates: [
+          {
+            id: 'grp_list_1',
+            sessionId: 'sess-e2e',
+            topic: '接口幂等性架构评审',
+            phase: 'free_debate',
+            running: true,
+            turnCount: 3,
+            maxTurns: 6,
+            membersCount: 3,
+            linkedSessionIds: ['sess-e2e', 'sess-peer-be'],
+            updatedAt: '2026-12-01T10:20:00Z',
+          },
+          {
+            id: 'grp_list_2',
+            sessionId: 'sess-e2e',
+            topic: '日志归档策略讨论',
+            phase: 'completed',
+            running: false,
+            turnCount: 4,
+            maxTurns: 4,
+            membersCount: 2,
+            linkedSessionIds: [],
+            updatedAt: '2026-12-01T09:15:00Z',
+          },
+        ],
+      }),
+    );
+    assert.match(collabPopulatedListHtml, /dad-index-list/);
+    assert.match(collabPopulatedListHtml, /协作会话（2）/);
+    assert.match(collabPopulatedListHtml, /汇聚 ×2/);
+    assert.match(collabPopulatedListHtml, /接口幂等性架构评审/);
+    assert.match(collabPopulatedListHtml, /日志归档策略讨论/);
+    assert.match(collabPopulatedListHtml, /3 席位/);
+    assert.doesNotMatch(collabPopulatedListHtml, /dad-thread-feed/);
+
     const collabHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
         defaultSubTab: 'debate',
+        defaultSetupMode: 'tasks',
       }),
     );
     assert.match(collabHtml, />自由分工</);
@@ -371,6 +423,47 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(collabHtml, /交锋步数上限/);
     assert.doesNotMatch(collabHtml, />定时巡检</);
     assert.doesNotMatch(collabHtml, /科研群聊与督导/);
+
+    // Verify "自动" tab defaults to index list with Bot/Patrol badges and inline Pause/Resume controls
+    const autoListHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'automation',
+        initialRecentDebates: [
+          {
+            id: 'bot_list_1',
+            sessionId: 'sess-e2e',
+            topic: '推进接口单测补齐',
+            isPatrol: true,
+            isBot: true,
+            patrolEnabled: true,
+            running: false,
+            patrolRunCount: 2,
+            patrolMaxRuns: 8,
+            targetChannel: 'main',
+          },
+          {
+            id: 'patrol_list_1',
+            sessionId: 'sess-e2e',
+            topic: '每小时检查构建日志',
+            isPatrol: true,
+            isBot: false,
+            patrolEnabled: false,
+            running: false,
+            patrolRunCount: 1,
+            patrolMaxRuns: 15,
+            intervalMinutes: 60,
+          },
+        ],
+      }),
+    );
+    assert.match(autoListHtml, /dad-index-list/);
+    assert.match(autoListHtml, /自动推进与巡检（2）/);
+    assert.match(autoListHtml, /推进接口单测补齐/);
+    assert.match(autoListHtml, /每小时检查构建日志/);
+    assert.match(autoListHtml, />暂停</);
+    assert.match(autoListHtml, />恢复定时 \(60分\)</);
+    assert.doesNotMatch(autoListHtml, /dad-thread-feed/);
 
     // Verify dedicated "自动" tab hosts Auto Bot & Scheduled Patrol setup cleanly
     const patrolSetupHtml = renderToStaticMarkup(
@@ -437,6 +530,13 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       }),
     );
     assert.match(autoLiveHtml, /dad-thread-feed/);
+    assert.match(autoLiveHtml, /dad-back-list-btn/);
+    assert.match(autoLiveHtml, /aria-label="返回列表"/);
+    assert.match(autoLiveHtml, /dad-msg-card/);
+    assert.match(autoLiveHtml, />第 1 轮</);
+    assert.match(autoLiveHtml, />第 3 轮</);
+    assert.match(autoLiveHtml, /已派发主对话/);
+    assert.match(autoLiveHtml, /dad-round-sep[^>]*><span>最新 · 第 3 轮<\/span>/);
     assert.match(autoLiveHtml, /dad-msg-folded">首轮核对日志与待办</);
     assert.match(autoLiveHtml, /dad-msg-folded">次轮继续跟进冒烟状态</);
     assert.match(autoLiveHtml, /dad-msg-text">末轮展开显示完整结论与建议</);
@@ -689,13 +789,29 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
               id: 'msg_md_1',
               roleId: 'architect',
               roleName: '架构师',
+              isBlindOpening: true,
               text: '### 核心方案\n建议采用 **原子写入队列** 保护 `writeAtomicText` [Hypothesis] [Stance-Shift: 采纳边界回退]\n```js\nawait writeAtomicText(filePath, content);\n```',
               createdAt: '2026-11-29T12:00:00Z',
+            },
+            {
+              id: 'msg_md_2',
+              roleId: 'skeptic',
+              roleName: '红队审视',
+              isBlindOpening: false,
+              text: '需补充并发锁释放超时边界。',
+              createdAt: '2026-11-29T12:01:00Z',
             },
           ],
         },
       }),
     );
+    assert.match(mdCollabHtml, /dad-back-list-btn/);
+    assert.match(mdCollabHtml, /dad-msg-card"[^>]*data-accent="neutral"/);
+    assert.match(mdCollabHtml, /dad-msg-card"[^>]*data-accent="warn"[^>]*data-alt="true"/);
+    assert.match(mdCollabHtml, /dad-round-sep[^>]*><span>首轮独立盲审<\/span>/);
+    assert.match(mdCollabHtml, /dad-round-sep[^>]*><span>自由交锋中<\/span>/);
+    assert.match(mdCollabHtml, /data-kind="seq">#1<\/span>/);
+    assert.match(mdCollabHtml, /data-kind="seq">#2<\/span>/);
     assert.match(mdCollabHtml, /dad-md-h/);
     assert.match(mdCollabHtml, /<strong>原子写入队列<\/strong>/);
     assert.match(mdCollabHtml, /dad-md-inline-code">writeAtomicText<\/code>/);

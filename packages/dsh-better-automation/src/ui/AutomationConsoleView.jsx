@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import {
   AlarmClockMiniIcon,
   CountdownBadge,
   MessageThreadFeed,
   ModelRouteSelect,
+  SessionIndexList,
   SessionSubbarHeader,
   ThreadComposer,
   isDebatePhaseRunning,
@@ -12,11 +14,13 @@ import {
 export function AutomationConsoleView({
   t,
   busy,
+  activeAutoId = '',
   activeAuto,
   autoItems,
   availableGroupChats,
   setupOpen,
   setSetupOpen,
+  onBackToList,
   autoSetupMode,
   onSwitchAutoSetupMode,
   autoGoalRow,
@@ -49,12 +53,15 @@ export function AutomationConsoleView({
   activityEntries,
   foldedMsgIds,
   onToggleMsgFold,
+  onSetAllFolded,
   openWorkspaceFile,
   onOpenCollab,
   onLocateMainCheckpoint,
   hasFileOpener,
 }) {
-  const showSetup = !activeAuto || setupOpen;
+  const [allExpanded, setAllExpanded] = useState(false);
+  const showSetup = Boolean(setupOpen);
+  const showList = !showSetup && !activeAutoId && !activeAuto;
   const mode = autoSetupMode === 'patrol' ? 'patrol' : 'bot';
   const patrolIntervalMin = parsePositiveInt(patrolIntervalInput, 60, 1);
   const patrolMaxRuns = parsePositiveInt(patrolMaxRunsInput, 15, 1);
@@ -83,15 +90,13 @@ export function AutomationConsoleView({
             </button>
           </div>
 
-          {activeAuto && (
-            <button
-              type="button"
-              className="dad-btn-ghost dad-btn-xs"
-              onClick={() => setSetupOpen(false)}
-            >
-              {t('backBtn')}
-            </button>
-          )}
+          <button
+            type="button"
+            className="dad-btn-ghost dad-btn-xs"
+            onClick={() => setSetupOpen(false)}
+          >
+            {t('backBtn')}
+          </button>
         </div>
 
         <div className="dad-body">
@@ -264,6 +269,133 @@ export function AutomationConsoleView({
     );
   }
 
+  if (showList) {
+    return (
+      <SessionIndexList
+        title={t('autoListTitle').replace('{count}', String(autoItems.length))}
+        newLabel={t('newBtn')}
+        emptyText={t('autoEmpty')}
+        emptyNewLabel={t('newAutoBtn')}
+        items={autoItems}
+        onNew={() => setSetupOpen(true)}
+        onSelectItem={onSelectAuto}
+        renderItem={(item) => {
+          const itemIsBot = Boolean(item.isBot);
+          const itemRunning = Boolean(item.running);
+          const itemEnabled = Boolean(item.patrolEnabled);
+          const itemDone = !itemRunning && !itemEnabled && item.lastVerdict === 'DONE';
+          const itemRuns = item.patrolRunCount ?? 0;
+          const itemMax = item.patrolMaxRuns || (itemIsBot ? 10 : 15);
+          const itemPct = Math.min(100, Math.round((itemRuns / Math.max(1, itemMax)) * 100));
+          const dotTone = (itemRunning || itemEnabled) ? 'pass' : 'idle';
+          const routeTag = itemIsBot
+            ? (item.targetChannel === 'group'
+              ? t('orchRouteToGroup')
+              : item.targetChannel === 'auto'
+                ? t('orchRouteToAuto')
+                : t('orchRouteToMain'))
+            : '';
+
+          return (
+            <>
+              <div className="dad-space-between">
+                <div className="dad-row-nowrap" style={{ flex: '1 1 auto', minInlineSize: 0 }}>
+                  <span className="dad-sdot" data-tone={dotTone} />
+                  <span className="dad-index-tag" data-accent={itemIsBot ? 'primary' : 'neutral'}>
+                    {t(itemIsBot ? 'orchUnitBot' : 'orchUnitPatrol')}
+                  </span>
+                  <span className="dad-label dad-truncate" title={item.topic}>{item.topic}</span>
+                </div>
+
+                <div className="dad-row-nowrap" style={{ flex: 'none' }} onClick={e => e.stopPropagation()}>
+                  {itemEnabled ? (
+                    <button
+                      type="button"
+                      className="dad-btn-ghost dad-btn-xs"
+                      disabled={busy}
+                      onClick={() => void onPatchPatrol?.({ enabled: false }, item.id)}
+                    >
+                      {t(itemIsBot ? 'botPauseBtn' : 'patrolPauseBtn')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="dad-btn-ghost dad-btn-xs"
+                      disabled={busy}
+                      onClick={() => void onPatchPatrol?.({
+                        enabled: true,
+                        trigger: itemIsBot ? 'turn_end' : 'timer',
+                        intervalMinutes: item.intervalMinutes || patrolIntervalMin,
+                        maxRuns: itemMax,
+                      }, item.id)}
+                    >
+                      {itemIsBot
+                        ? t('botEnableBtn')
+                        : t('patrolEnableBtn').replace('{min}', String(item.intervalMinutes || patrolIntervalMin))}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="dad-thin-track">
+                <div className="dad-thin-fill" style={{ inlineSize: `${itemPct}%` }} />
+              </div>
+
+              <div className="dad-space-between dad-index-meta">
+                <span className="dad-subtle dad-truncate">
+                  {itemRunning
+                    ? t(itemIsBot ? 'phaseBotRunning' : 'phasePatrolRunning')
+                    : itemDone
+                      ? t('orchDoneTag')
+                      : !itemEnabled
+                        ? t(itemIsBot ? 'phaseBotIdle' : 'phasePatrolIdle')
+                        : itemIsBot
+                          ? routeTag
+                          : (
+                            <CountdownBadge
+                              targetAt={item.nextRunAt}
+                              format={nextStr => (
+                                t('patrolActiveBadge')
+                                  .replace('{next}', nextStr)
+                                  .replace('{count}', String(itemRuns))
+                                  .replace('{max}', String(itemMax))
+                              )}
+                            />
+                          )}
+                </span>
+                <span className="dad-subtle dad-code" style={{ flex: 'none' }}>
+                  {(itemIsBot ? t('botProgress') : t('patrolProgress'))
+                    .replace('{current}', String(itemRuns))
+                    .replace('{max}', String(itemMax))}
+                </span>
+              </div>
+            </>
+          );
+        }}
+      />
+    );
+  }
+
+  if (!activeAuto) {
+    return (
+      <div className="dad-chat-shell">
+        <div className="dad-subbar">
+          <button
+            type="button"
+            className="dad-btn-ghost dad-btn-xs"
+            onClick={() => onBackToList?.()}
+          >
+            {t('backBtn')}
+          </button>
+          <span className="dad-subtle">{t('loadingDetailHint')}</span>
+        </div>
+        <div className="dad-index-empty">
+          <div className="dad-subtle">{t('loadingDetailHint')}</div>
+        </div>
+      </div>
+    );
+  }
+
   const isBot = activeAuto.patrol?.trigger === 'turn_end';
   const isRunning = isDebatePhaseRunning(activeAuto.phase);
   const enabled = Boolean(activeAuto.patrol?.enabled);
@@ -304,6 +436,7 @@ export function AutomationConsoleView({
         items={autoItems}
         activeId={activeAuto.id}
         emptyText={t('autoEmpty')}
+        onBack={onBackToList}
         onSelectItem={onSelectAuto}
         renderItemDotTone={item => ((item.running || item.patrolEnabled) ? 'pass' : 'idle')}
         renderItemRight={item => (
@@ -315,6 +448,20 @@ export function AutomationConsoleView({
         hasFileOpener={hasFileOpener}
         openMinutesPath={`.agents/debate/debates/${activeAuto.id}.md`}
         openWorkspaceFile={openWorkspaceFile}
+        renderMoreExtra={typeof onSetAllFolded === 'function' ? ({ closeMoreMenu }) => (
+          <button
+            type="button"
+            className="dad-popover-item"
+            onClick={() => {
+              const nextExpanded = !allExpanded;
+              setAllExpanded(nextExpanded);
+              onSetAllFolded(activeAuto.messages || [], !nextExpanded);
+              closeMoreMenu();
+            }}
+          >
+            <span>{t(allExpanded ? 'collapseChatBtn' : 'expandChatBtn')}</span>
+          </button>
+        ) : undefined}
         onDelete={onDeleteDebate}
       />
 

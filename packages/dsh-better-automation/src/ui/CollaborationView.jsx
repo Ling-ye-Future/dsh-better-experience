@@ -3,8 +3,10 @@ import {
   MessageThreadFeed,
   ModelRouteSelect,
   RefreshMiniIcon,
+  SessionIndexList,
   SessionSubbarHeader,
   ThreadComposer,
+  formatShortTime,
   getDebatePhaseLabel,
   isDebatePhaseControllable,
   isDebatePhaseRunning,
@@ -15,10 +17,12 @@ export function CollaborationView({
   t,
   busy,
   currentSessionId = '',
+  activeCollabId = '',
   activeGroup,
   groupItems,
   setupOpen,
   setSetupOpen,
+  onBackToList,
   setupMode,
   onSwitchSetupMode,
   taskRows,
@@ -121,7 +125,8 @@ export function CollaborationView({
     [candidateMainSessions],
   );
 
-  const showSetup = !activeGroup || setupOpen;
+  const showSetup = Boolean(setupOpen);
+  const showList = !showSetup && !activeCollabId && !activeGroup;
   const effectiveSetupMode = setupMode === 'template' ? 'template' : 'tasks';
 
   const isControllable = Boolean(activeGroup && isDebatePhaseControllable(activeGroup.phase));
@@ -150,15 +155,13 @@ export function CollaborationView({
             </button>
           </div>
 
-          {activeGroup && (
-            <button
-              type="button"
-              className="dad-btn-ghost dad-btn-xs"
-              onClick={() => setSetupOpen(false)}
-            >
-              {t('backBtn')}
-            </button>
-          )}
+          <button
+            type="button"
+            className="dad-btn-ghost dad-btn-xs"
+            onClick={() => setSetupOpen(false)}
+          >
+            {t('backBtn')}
+          </button>
         </div>
 
         <div className="dad-body">
@@ -464,6 +467,80 @@ export function CollaborationView({
     );
   }
 
+  if (showList) {
+    return (
+      <SessionIndexList
+        title={t('groupDrawerTitle').replace('{count}', String(groupItems.length))}
+        newLabel={t('newBtn')}
+        emptyText={t('groupEmpty')}
+        emptyNewLabel={t('newGroupBtn')}
+        items={groupItems}
+        onNew={() => setSetupOpen(true)}
+        onSelectItem={onSelectGroup}
+        renderItem={(item) => {
+          const live = Boolean(item.running || isDebatePhaseRunning(item.phase));
+          const dotTone = live ? 'pass' : (item.phase === 'paused' ? 'warn' : 'idle');
+          const linkedCount = Array.isArray(item.linkedSessionIds) ? item.linkedSessionIds.length : 0;
+          const isConverged = linkedCount >= 2;
+          const itemPhase = getDebatePhaseLabel(item.phase, t);
+          const seatCount = item.membersCount || (Array.isArray(item.participantsBrief) ? item.participantsBrief.length + 1 : 0);
+          return (
+            <>
+              <div className="dad-space-between">
+                <div className="dad-row-nowrap" style={{ flex: '1 1 auto', minInlineSize: 0 }}>
+                  <span className="dad-sdot" data-tone={dotTone} />
+                  <span className="dad-index-tag" data-accent={isConverged ? 'primary' : 'neutral'}>
+                    {isConverged
+                      ? t('orchConvergedHubBadge').replace('{count}', String(linkedCount))
+                      : t('orchUnitGroup')}
+                  </span>
+                  <span className="dad-label dad-truncate" title={item.topic}>{item.topic}</span>
+                </div>
+                <span className="dad-subtle dad-code" style={{ flex: 'none' }}>
+                  {`${item.turnCount ?? 0}/${item.maxTurns ?? 6}`}
+                </span>
+              </div>
+
+              <div className="dad-space-between dad-index-meta">
+                <div className="dad-row-nowrap" style={{ flex: '1 1 auto', minInlineSize: 0 }}>
+                  <span className="dad-subtle dad-truncate">
+                    {itemPhase}
+                    {seatCount > 0 ? ` · ${t('membersCountTag').replace('{count}', String(seatCount))}` : ''}
+                  </span>
+                </div>
+                {item.updatedAt && (
+                  <span className="dad-subtle dad-code" style={{ flex: 'none' }}>
+                    {formatShortTime(item.updatedAt)}
+                  </span>
+                )}
+              </div>
+            </>
+          );
+        }}
+      />
+    );
+  }
+
+  if (!activeGroup) {
+    return (
+      <div className="dad-chat-shell">
+        <div className="dad-subbar">
+          <button
+            type="button"
+            className="dad-btn-ghost dad-btn-xs"
+            onClick={() => onBackToList?.()}
+          >
+            {t('backBtn')}
+          </button>
+          <span className="dad-subtle">{t('loadingDetailHint')}</span>
+        </div>
+        <div className="dad-index-empty">
+          <div className="dad-subtle">{t('loadingDetailHint')}</div>
+        </div>
+      </div>
+    );
+  }
+
   const summaryMainText = activeGroup.synthesis?.recommendedDirection
     || activeGroup.synthesis?.consensus
     || '';
@@ -480,6 +557,7 @@ export function CollaborationView({
         items={groupItems}
         activeId={activeGroup.id}
         emptyText={t('groupEmpty')}
+        onBack={onBackToList}
         onSelectItem={onSelectGroup}
         renderItemDotTone={(item) => {
           const live = Boolean(item.running || isDebatePhaseRunning(item.phase));

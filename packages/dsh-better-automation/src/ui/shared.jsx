@@ -204,7 +204,76 @@ export function ModelRouteSelect({
 }
 
 /**
- * Shared secondary subbar header with session switcher popover, right actions, and overflow menu.
+ * Shared top-level Master-Detail index list reused by BOTH CollaborationView and AutomationConsoleView.
+ */
+export function SessionIndexList({
+  title = '',
+  newLabel = '',
+  emptyText = '',
+  emptyNewLabel = '',
+  items = [],
+  onNew,
+  onSelectItem,
+  renderItem,
+}) {
+  return (
+    <div className="dad-chat-shell">
+      <div className="dad-subbar">
+        <span className="dad-label dad-truncate">{title}</span>
+        {typeof onNew === 'function' && (
+          <button
+            type="button"
+            className="dad-btn-ghost dad-btn-xs"
+            onClick={onNew}
+          >
+            {newLabel}
+          </button>
+        )}
+      </div>
+
+      {items.length === 0 ? (
+        <div className="dad-index-empty">
+          <div className="dad-meta">{emptyText}</div>
+          {typeof onNew === 'function' && (
+            <button
+              type="button"
+              className="dad-btn dad-btn-primary"
+              onClick={onNew}
+            >
+              {emptyNewLabel || newLabel}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="dad-index-list" role="list">
+          {items.map((item) => {
+            const onActivate = () => onSelectItem?.(item.id);
+            return (
+              <div
+                key={item.id}
+                role="listitem"
+                tabIndex={0}
+                className="dad-index-item"
+                onClick={onActivate}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onActivate();
+                  }
+                }}
+              >
+                {renderItem(item)}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Shared secondary subbar header with optional back-to-list button, session switcher popover, right actions, and overflow menu.
  */
 export function SessionSubbarHeader({
   t,
@@ -217,6 +286,7 @@ export function SessionSubbarHeader({
   items = null,
   activeId = '',
   emptyText = '',
+  onBack,
   onSelectItem,
   renderItemDotTone,
   renderItemRight,
@@ -251,21 +321,38 @@ export function SessionSubbarHeader({
   return (
     <div ref={subbarRef} className="dad-subbar">
       {leftSlot || (
-        <button
-          type="button"
-          className="dad-btn-ghost dad-session-trigger"
-          onClick={() => {
-            setMoreMenuOpen(false);
-            setSessionMenuOpen(v => !v);
-          }}
-        >
-          {showDot && <span className="dad-sdot" data-tone={dotTone || 'idle'} />}
-          <span className="dad-label dad-truncate" title={titleAttr || title}>{title}</span>
-          {metaBadge !== null && metaBadge !== '' && (
-            <span className="dad-subtle dad-code">{metaBadge}</span>
+        <div className="dad-row-nowrap" style={{ flex: '1 1 auto', minInlineSize: 0, gap: 4 }}>
+          {typeof onBack === 'function' && (
+            <button
+              type="button"
+              className="dad-icon-btn dad-back-list-btn"
+              title={t('backToListBtn')}
+              aria-label={t('backToListBtn')}
+              onClick={() => {
+                setSessionMenuOpen(false);
+                setMoreMenuOpen(false);
+                onBack();
+              }}
+            >
+              ←
+            </button>
           )}
-          <span className="dad-subtle">▾</span>
-        </button>
+          <button
+            type="button"
+            className="dad-btn-ghost dad-session-trigger"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setSessionMenuOpen(v => !v);
+            }}
+          >
+            {showDot && <span className="dad-sdot" data-tone={dotTone || 'idle'} />}
+            <span className="dad-label dad-truncate" title={titleAttr || title}>{title}</span>
+            {metaBadge !== null && metaBadge !== '' && (
+              <span className="dad-subtle dad-code">{metaBadge}</span>
+            )}
+            <span className="dad-subtle">▾</span>
+          </button>
+        </div>
       )}
 
       <div className="dad-row-nowrap" style={{ flex: 'none' }}>
@@ -622,8 +709,30 @@ export function renderStructuredMessageText(rawText) {
   return blocks.length > 0 ? blocks : text;
 }
 
+function deriveAutoRoundStatus(roundMessages, t) {
+  for (const m of roundMessages) {
+    if (!m || m.roleId !== 'system') continue;
+    const txt = String(m.text ?? '');
+    if (/异常|停滞|执行失败|返回为空/.test(txt)) {
+      return { label: t('autoAnomalyTag'), dotTone: 'warn', accent: 'warn' };
+    }
+    if (/自动避让/.test(txt)) {
+      return { label: t('autoYieldedTag'), dotTone: 'warn', accent: 'warn' };
+    }
+    if (m.linkedDebateId || /向群聊.*派发|派发协作任务/.test(txt)) {
+      return { label: t('autoDispatchedGroup'), dotTone: 'accent', accent: 'neutral' };
+    }
+    if (isDispatchMainMessage(m)) {
+      return { label: t('autoDispatchedMain'), dotTone: 'pass', accent: 'neutral' };
+    }
+  }
+  return null;
+}
+
 /**
  * Shared minimalist editorial message thread used by BOTH CollaborationView and AutomationConsoleView.
+ * Uses restrained neutral structured cards, alternating soft tint, explicit sequence/round pills,
+ * and minimal semantic accents (red-team/warn, linked-session/self/latest-round).
  */
 export function MessageThreadFeed({
   t,
@@ -662,6 +771,22 @@ export function MessageThreadFeed({
     return maxR;
   }, [isAutoThread, messages]);
 
+  const autoRoundStatusByRound = useMemo(() => {
+    if (!isAutoThread) return new Map();
+    const grouped = new Map();
+    for (const m of messages) {
+      if (!m?.patrolRound) continue;
+      if (!grouped.has(m.patrolRound)) grouped.set(m.patrolRound, []);
+      grouped.get(m.patrolRound).push(m);
+    }
+    const out = new Map();
+    for (const [roundNum, list] of grouped.entries()) {
+      const status = deriveAutoRoundStatus(list, t);
+      if (status) out.set(roundNum, status);
+    }
+    return out;
+  }, [isAutoThread, messages, t]);
+
   const isMsgFolded = (msg) => {
     if (!msg?.id) return false;
     if (foldedMsgIds[msg.id] !== undefined) return Boolean(foldedMsgIds[msg.id]);
@@ -692,6 +817,11 @@ export function MessageThreadFeed({
     });
   }, [isAutoThread, messages, latestAutoRound, foldedMsgIds]);
 
+  const hasBlindMessages = useMemo(
+    () => !isAutoThread && visibleMessages.some(m => m && m.roleId !== 'system' && m.roleId !== 'user' && m.isBlindOpening),
+    [isAutoThread, visibleMessages],
+  );
+
   const messageCount = visibleMessages.length;
   const streamingCount = streamingEntries.length;
   useEffect(() => {
@@ -700,6 +830,13 @@ export function MessageThreadFeed({
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (dist < 140) el.scrollTop = el.scrollHeight;
   }, [messageCount, streamingCount]);
+
+  let agentSeq = 0;
+  let lastAgentRoleId = '';
+  let altToggle = false;
+  let shownBlindDivider = false;
+  let shownFreeDivider = false;
+  let shownLatestAutoDivider = false;
 
   return (
     <div ref={feedRef} className="dad-thread-feed">
@@ -742,89 +879,160 @@ export function MessageThreadFeed({
 
         if (msg.roleId === 'user') {
           return (
-            <div key={msg.id} className="dad-thread-self">
-              <div className="dad-space-between dad-subtle">
-                <strong className="dad-label">{msg.roleName || t('selfRoleLabel')}</strong>
-                {msg.createdAt && <span className="dad-code">{formatShortTime(msg.createdAt)}</span>}
+            <div key={msg.id} className="dad-msg-card dad-thread-self" data-accent="primary">
+              <div className="dad-msg-card-head">
+                <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
+                  <span className="dad-msg-tag" data-kind="role">{msg.roleName || t('selfRoleLabel')}</span>
+                </div>
+                {msg.createdAt && <span className="dad-subtle dad-code">{formatShortTime(msg.createdAt)}</span>}
               </div>
               <div className="dad-msg-text">{renderStructuredMessageText(msg.text)}</div>
             </div>
           );
         }
 
+        agentSeq += 1;
         const participant = participantById.get(msg.roleId);
         const avatarText = normalizeMiniAvatarText(
           msg.roleAvatar || participant?.avatar,
           msg.roleName || msg.roleId,
         );
         const isSkeptic = !isAutoThread && Boolean(participant?.isSkeptic || msg.roleId === 'skeptic');
-        const roleNote = isAutoThread
-          ? (msg.patrolRound ? `#${msg.patrolRound}` : '')
-          : msg.isBlindOpening
-            ? t('blindBadge')
-            : msg.mentionHop > 0
-              ? `${t('hopBadge')} ${msg.mentionHop}/2`
-              : isSkeptic
-                ? t('skepticTag')
-                : '';
+        const isLinkedSeat = !isAutoThread && Boolean(participant?.linkedSessionId);
         const folded = isMsgFolded(msg);
 
+        let phaseDivider = null;
+        if (!isAutoThread && hasBlindMessages) {
+          if (msg.isBlindOpening && !shownBlindDivider) {
+            shownBlindDivider = true;
+            phaseDivider = t('phaseBlind');
+          } else if (!msg.isBlindOpening && shownBlindDivider && !shownFreeDivider) {
+            shownFreeDivider = true;
+            phaseDivider = t('phaseFree');
+          }
+        } else if (
+          isAutoThread
+          && latestAutoRound > 1
+          && msg.patrolRound === latestAutoRound
+          && !shownLatestAutoDivider
+        ) {
+          shownLatestAutoDivider = true;
+          phaseDivider = t('latestRoundDivider').replace('{round}', String(latestAutoRound));
+        }
+
+        if (isAutoThread) {
+          altToggle = Boolean(msg.patrolRound ? msg.patrolRound % 2 === 0 : agentSeq % 2 === 0);
+        } else {
+          if (lastAgentRoleId && lastAgentRoleId !== msg.roleId) {
+            altToggle = !altToggle;
+          }
+          lastAgentRoleId = msg.roleId;
+        }
+
+        const autoRoundStatus = isAutoThread && msg.patrolRound
+          ? autoRoundStatusByRound.get(msg.patrolRound) || null
+          : null;
+        const cardAccent = isAutoThread
+          ? (autoRoundStatus?.accent === 'warn'
+            ? 'warn'
+            : (msg.patrolRound && msg.patrolRound === latestAutoRound ? 'primary' : 'neutral'))
+          : (isSkeptic ? 'warn' : isLinkedSeat ? 'primary' : 'neutral');
+
+        const roundLabel = isAutoThread && msg.patrolRound
+          ? t('roundBadge').replace('{round}', String(msg.patrolRound))
+          : `#${agentSeq}`;
+
         return (
-          <div key={msg.id} className="dad-thread-item">
-            <div className="dad-thread-head">
-              <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-                <span className="dad-mini-avatar" data-skeptic={String(isSkeptic)}>
-                  {isTimerPatrol ? <AlarmClockMiniIcon size={12} /> : avatarText}
-                </span>
-                <strong className="dad-label dad-truncate">{msg.roleName || msg.roleId}</strong>
-                {roleNote && <span style={{ flex: 'none' }}>· {roleNote}</span>}
+          <div key={msg.id} className="dad-thread-group">
+            {phaseDivider && (
+              <div className="dad-round-sep">
+                <span>{phaseDivider}</span>
+              </div>
+            )}
+
+            <div
+              className="dad-thread-item dad-msg-card"
+              data-accent={cardAccent}
+              data-alt={String(altToggle)}
+              data-folded={String(folded)}
+            >
+              <div className="dad-thread-head dad-msg-card-head">
+                <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
+                  {(!isAutoThread || !folded) && (
+                    <span className="dad-mini-avatar" data-skeptic={String(isSkeptic)}>
+                      {isTimerPatrol ? <AlarmClockMiniIcon size={12} /> : avatarText}
+                    </span>
+                  )}
+                  {(!isAutoThread || !folded) && (
+                    <strong className="dad-label dad-truncate">{msg.roleName || msg.roleId}</strong>
+                  )}
+                  <span className="dad-msg-tag" data-kind="seq">{roundLabel}</span>
+                  {!isAutoThread && msg.isBlindOpening && (
+                    <span className="dad-msg-tag">{t('blindBadge')}</span>
+                  )}
+                  {!isAutoThread && msg.mentionHop > 0 && (
+                    <span className="dad-msg-tag">{`${t('hopBadge')} ${msg.mentionHop}/2`}</span>
+                  )}
+                  {!isAutoThread && isSkeptic && (
+                    <span className="dad-msg-tag" data-kind="role">{t('skepticTag')}</span>
+                  )}
+                  {!isAutoThread && isLinkedSeat && (
+                    <span className="dad-msg-tag" data-kind="role">{t('linkedSessionSeatTag')}</span>
+                  )}
+                  {isAutoThread && autoRoundStatus && (
+                    <span className="dad-msg-tag" data-kind={autoRoundStatus.accent === 'warn' ? 'role' : 'status'}>
+                      <span className="dad-sdot" data-tone={autoRoundStatus.dotTone} />
+                      <span>{autoRoundStatus.label}</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="dad-row-nowrap" style={{ flex: 'none' }}>
+                  {msg.createdAt && <span className="dad-code">{formatShortTime(msg.createdAt)}</span>}
+                  {typeof onToggleMsgFold === 'function' && (
+                    <button
+                      type="button"
+                      className="dad-btn-ghost dad-btn-xs"
+                      onClick={() => onToggleMsgFold(msg.id, !folded)}
+                    >
+                      {folded ? t('unfoldMsgBtn') : t('foldMsgBtn')}
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="dad-row-nowrap" style={{ flex: 'none' }}>
-                {msg.createdAt && <span className="dad-code">{formatShortTime(msg.createdAt)}</span>}
-                {typeof onToggleMsgFold === 'function' && (
-                  <button
-                    type="button"
-                    className="dad-btn-ghost dad-btn-xs"
-                    onClick={() => onToggleMsgFold(msg.id, !folded)}
-                  >
-                    {folded ? t('unfoldMsgBtn') : t('foldMsgBtn')}
-                  </button>
+              <div className="dad-thread-body dad-msg-card-body">
+                {msg.moderatorNote && !folded && (
+                  <div className="dad-subtle">{t('moderatorPrefix')}{msg.moderatorNote}</div>
+                )}
+
+                {folded ? (
+                  <div className="dad-msg-folded">{msg.text}</div>
+                ) : (
+                  <div className="dad-msg-text">{renderStructuredMessageText(msg.text)}</div>
+                )}
+
+                {!folded && ((msg.verifiedCitations?.length > 0) || (msg.unverifiedClaims?.length > 0)) && (
+                  <div className="dad-row">
+                    {(msg.verifiedCitations || []).map((vc, i) => (
+                      <button
+                        key={`${vc.ref}-${i}`}
+                        type="button"
+                        className="dad-cite-link"
+                        onClick={() => openWorkspaceFile?.(vc.path)}
+                        title={t('verifiedBadge')}
+                      >
+                        ↳ {vc.ref}
+                      </button>
+                    ))}
+                    {(msg.unverifiedClaims || []).map((uc, i) => (
+                      <span key={`${uc.ref}-${i}`} className="dad-subtle">
+                        [{t('unverifiedBadge')}: {uc.ref}]
+                      </span>
+                    ))}
+                  </div>
                 )}
               </div>
-            </div>
-
-            <div className="dad-thread-body">
-              {msg.moderatorNote && !folded && (
-                <div className="dad-subtle">{t('moderatorPrefix')}{msg.moderatorNote}</div>
-              )}
-
-              {folded ? (
-                <div className="dad-msg-folded">{msg.text}</div>
-              ) : (
-                <div className="dad-msg-text">{renderStructuredMessageText(msg.text)}</div>
-              )}
-
-              {!folded && ((msg.verifiedCitations?.length > 0) || (msg.unverifiedClaims?.length > 0)) && (
-                <div className="dad-row">
-                  {(msg.verifiedCitations || []).map((vc, i) => (
-                    <button
-                      key={`${vc.ref}-${i}`}
-                      type="button"
-                      className="dad-cite-link"
-                      onClick={() => openWorkspaceFile?.(vc.path)}
-                      title={t('verifiedBadge')}
-                    >
-                      ↳ {vc.ref}
-                    </button>
-                  ))}
-                  {(msg.unverifiedClaims || []).map((uc, i) => (
-                    <span key={`${uc.ref}-${i}`} className="dad-subtle">
-                      [{t('unverifiedBadge')}: {uc.ref}]
-                    </span>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
         );
@@ -836,18 +1044,21 @@ export function MessageThreadFeed({
           stream.roleAvatar || participant?.avatar,
           stream.roleName || stream.roleId,
         );
+        const isSkeptic = !isAutoThread && Boolean(participant?.isSkeptic || stream.roleId === 'skeptic');
+        const isLinkedSeat = !isAutoThread && Boolean(participant?.linkedSessionId);
+        const streamAccent = isAutoThread ? 'primary' : (isSkeptic ? 'warn' : isLinkedSeat ? 'primary' : 'neutral');
         return (
-          <div key={stream.tempMessageId || stream.roleId} className="dad-thread-item">
-            <div className="dad-thread-head">
+          <div key={stream.tempMessageId || stream.roleId} className="dad-thread-item dad-msg-card" data-accent={streamAccent}>
+            <div className="dad-thread-head dad-msg-card-head">
               <div className="dad-row-nowrap">
-                <span className="dad-mini-avatar">
+                <span className="dad-mini-avatar" data-skeptic={String(isSkeptic)}>
                   {isTimerPatrol ? <AlarmClockMiniIcon size={12} /> : avatarText}
                 </span>
                 <strong className="dad-label">{stream.roleName}</strong>
-                <span>· {t('speakingSuffix')}</span>
+                <span className="dad-msg-tag">{t('speakingSuffix')}</span>
               </div>
             </div>
-            <div className="dad-thread-body">
+            <div className="dad-thread-body dad-msg-card-body">
               <div className="dad-msg-text">{renderStructuredMessageText(stream.text)}</div>
             </div>
           </div>
