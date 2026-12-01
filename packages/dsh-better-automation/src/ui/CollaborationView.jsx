@@ -1,17 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   MessageThreadFeed,
   ModelRouteSelect,
+  RefreshMiniIcon,
   SessionSubbarHeader,
   ThreadComposer,
   getDebatePhaseLabel,
   isDebatePhaseControllable,
   isDebatePhaseRunning,
+  useDismissiblePopover,
 } from './shared.jsx';
 
 export function CollaborationView({
   t,
   busy,
+  currentSessionId = '',
   activeGroup,
   groupItems,
   setupOpen,
@@ -21,7 +24,13 @@ export function CollaborationView({
   taskRows,
   onUpdateTaskRow,
   onAddTaskRow,
+  onAddSkepticTaskRow,
   onRemoveTaskRow,
+  candidateMainSessions = [],
+  onToggleLinkedSession,
+  onRefreshCandidateSessions,
+  defaultOpenSessionPicker = false,
+  onConsumeAutoPicker,
   sharedGoalInput,
   setSharedGoalInput,
   setupMaxTurns,
@@ -48,6 +57,9 @@ export function CollaborationView({
   setContinueSteps,
   onContinueDebate,
   onHandoff,
+  pendingHandoffs = [],
+  onCancelPendingHandoff,
+  onCopyActionText,
   onReopenEmpirical,
   interjectInput,
   setInterjectInput,
@@ -62,6 +74,52 @@ export function CollaborationView({
 }) {
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [allFolded, setAllFolded] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(() => Boolean(defaultOpenSessionPicker));
+  const [selectedDispatchIds, setSelectedDispatchIds] = useState(() => (
+    Array.isArray(activeGroup?.synthesis?.sessionActions)
+      ? activeGroup.synthesis.sessionActions.map(a => a.sessionId).filter(Boolean)
+      : []
+  ));
+  const pickerRef = useRef(null);
+
+  useDismissiblePopover(pickerOpen, setPickerOpen, pickerRef);
+
+  useEffect(() => {
+    if (defaultOpenSessionPicker) {
+      setPickerOpen(true);
+      onConsumeAutoPicker?.();
+    }
+  }, [defaultOpenSessionPicker, onConsumeAutoPicker]);
+
+  const sessionActions = useMemo(
+    () => (Array.isArray(activeGroup?.synthesis?.sessionActions) ? activeGroup.synthesis.sessionActions : []),
+    [activeGroup?.synthesis?.sessionActions],
+  );
+  const actionSignature = useMemo(
+    () => `${activeGroup?.id || ''}::${sessionActions.map(a => a.sessionId).join(',')}`,
+    [activeGroup?.id, sessionActions],
+  );
+
+  useEffect(() => {
+    if (sessionActions.length > 0) {
+      setSelectedDispatchIds(sessionActions.map(a => a.sessionId).filter(Boolean));
+    } else {
+      setSelectedDispatchIds([]);
+    }
+  }, [actionSignature]);
+
+  const linkedIdsInSetup = useMemo(
+    () => new Set(taskRows.map(r => r.linkedSessionId).filter(Boolean)),
+    [taskRows],
+  );
+  const sameWsCandidates = useMemo(
+    () => candidateMainSessions.filter(c => c.isSameWorkspace),
+    [candidateMainSessions],
+  );
+  const otherWsCandidates = useMemo(
+    () => candidateMainSessions.filter(c => !c.isSameWorkspace),
+    [candidateMainSessions],
+  );
 
   const showSetup = !activeGroup || setupOpen;
   const effectiveSetupMode = setupMode === 'template' ? 'template' : 'tasks';
@@ -108,59 +166,199 @@ export function CollaborationView({
             <>
               <div className="dad-subtle">{t('modeTasksHint')}</div>
 
-              {taskRows.map((row, idx) => (
-                <div key={row.id} className="dad-task-block">
-                  <div className="dad-space-between">
-                    <span className="dad-meta">{t('agentLabel').replace('{num}', String(idx + 1))}</span>
-                    <div className="dad-row-nowrap">
-                      <button
-                        type="button"
-                        className="dad-btn-ghost dad-btn-xs"
-                        data-active={String(Boolean(row.route || row.showModel))}
-                        onClick={() => onUpdateTaskRow(idx, { showModel: !row.showModel })}
-                      >
-                        {t('agentModelBtn')}
-                      </button>
-                      {taskRows.length > 1 && (
+              <div ref={pickerRef} className="dad-session-picker-bar">
+                <button
+                  type="button"
+                  className="dad-btn-ghost dad-btn-xs dad-session-picker-btn"
+                  data-active={String(pickerOpen || linkedIdsInSetup.size > 0)}
+                  onClick={() => {
+                    const next = !pickerOpen;
+                    setPickerOpen(next);
+                    if (next) onRefreshCandidateSessions?.();
+                  }}
+                >
+                  <span className="dad-sdot" data-tone="accent" />
+                  <span>
+                    {linkedIdsInSetup.size > 0
+                      ? t('addLinkedSessionsCountBtn').replace('{count}', String(linkedIdsInSetup.size))
+                      : t('addLinkedSessionsBtn')}
+                  </span>
+                </button>
+
+                {taskRows.length < 7 && typeof onAddSkepticTaskRow === 'function' && (
+                  <button
+                    type="button"
+                    className="dad-btn-ghost dad-btn-xs"
+                    onClick={onAddSkepticTaskRow}
+                  >
+                    {t('addSkepticSeatBtn')}
+                  </button>
+                )}
+
+                {pickerOpen && (
+                  <div className="dad-popover dad-popover-left dad-session-picker-pop" role="dialog" aria-label={t('sessionPickerTitle')}>
+                    <div className="dad-space-between dad-session-picker-head">
+                      <span className="dad-label">{t('sessionPickerTitle')}</span>
+                      {typeof onRefreshCandidateSessions === 'function' && (
                         <button
                           type="button"
-                          className="dad-btn-ghost dad-btn-xs"
-                          onClick={() => onRemoveTaskRow(idx)}
-                          aria-label="remove member"
+                          className="dad-icon-btn"
+                          title={t('refresh')}
+                          aria-label={t('refresh')}
+                          onClick={() => onRefreshCandidateSessions()}
                         >
-                          ×
+                          <RefreshMiniIcon size={12} />
                         </button>
                       )}
                     </div>
+
+                    {candidateMainSessions.length === 0 ? (
+                      <div className="dad-subtle" style={{ padding: '6px 8px' }}>{t('sessionPickerEmpty')}</div>
+                    ) : (
+                      <div className="dad-session-picker-scroll">
+                        {sameWsCandidates.length > 0 && (
+                          <div className="dad-session-picker-group">
+                            <div className="dad-session-picker-group-title">{t('sessionPickerSameWs')}</div>
+                            {sameWsCandidates.map((cand) => {
+                              const checked = linkedIdsInSetup.has(cand.id);
+                              const dotTone = cand.isTurnActive ? 'pass' : (cand.isLive ? 'accent' : 'idle');
+                              return (
+                                <button
+                                  key={cand.id}
+                                  type="button"
+                                  className="dad-session-picker-item"
+                                  data-checked={String(checked)}
+                                  onClick={() => onToggleLinkedSession?.(cand)}
+                                >
+                                  <span className="dad-session-check" aria-hidden="true">{checked ? '✓' : ''}</span>
+                                  <span className="dad-sdot" data-tone={dotTone} />
+                                  <span className="dad-session-ws-chip">{cand.workspaceLabel || 'ws'}</span>
+                                  <span className="dad-truncate" style={{ flex: '1 1 auto', textAlign: 'left' }}>
+                                    {cand.title || cand.id.slice(0, 8)}
+                                  </span>
+                                  <span className="dad-subtle dad-code">
+                                    {cand.isCurrent
+                                      ? t('sessionPickerCurrentTag')
+                                      : (cand.isLive ? t('sessionPickerLiveTag') : t('sessionPickerColdTag'))}
+                                    {cand.turnCount > 0 ? ` #${cand.turnCount}` : ''}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {otherWsCandidates.length > 0 && (
+                          <div className="dad-session-picker-group">
+                            <div className="dad-session-picker-group-title">{t('sessionPickerOtherWs')}</div>
+                            {otherWsCandidates.map((cand) => {
+                              const checked = linkedIdsInSetup.has(cand.id);
+                              const dotTone = cand.isTurnActive ? 'pass' : (cand.isLive ? 'accent' : 'idle');
+                              return (
+                                <button
+                                  key={cand.id}
+                                  type="button"
+                                  className="dad-session-picker-item"
+                                  data-checked={String(checked)}
+                                  onClick={() => onToggleLinkedSession?.(cand)}
+                                >
+                                  <span className="dad-session-check" aria-hidden="true">{checked ? '✓' : ''}</span>
+                                  <span className="dad-sdot" data-tone={dotTone} />
+                                  <span className="dad-session-ws-chip">{cand.workspaceLabel || 'ws'}</span>
+                                  <span className="dad-truncate" style={{ flex: '1 1 auto', textAlign: 'left' }}>
+                                    {cand.title || cand.id.slice(0, 8)}
+                                  </span>
+                                  <span className="dad-subtle dad-code">
+                                    {cand.isLive ? t('sessionPickerLiveTag') : t('sessionPickerColdTag')}
+                                    {cand.turnCount > 0 ? ` #${cand.turnCount}` : ''}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
+                )}
+              </div>
 
-                  <textarea
-                    rows={2}
-                    className="dad-textarea"
-                    placeholder={t('agentTaskPlaceholder').replace('{num}', String(idx + 1))}
-                    value={row.task}
-                    onChange={e => onUpdateTaskRow(idx, { task: e.target.value })}
-                    onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canStartCollabSetup && !busy) {
-                        e.preventDefault();
-                        void onStartCollab('tasks');
+              {taskRows.map((row, idx) => {
+                const isLinkedSeat = Boolean(row.linkedSessionId);
+                const seatLabel = isLinkedSeat
+                  ? (row.sessionTitle || row.linkedSessionId.slice(0, 8))
+                  : `${t('agentLabel').replace('{num}', String(idx + 1))}${row.isSkeptic ? ` · ${t('skepticTag')}` : ''}`;
+                return (
+                  <div key={row.id} className="dad-task-block" data-linked-session={String(isLinkedSeat)}>
+                    <div className="dad-space-between">
+                      <div className="dad-row-nowrap" style={{ minInlineSize: 0, flex: '1 1 auto' }}>
+                        {isLinkedSeat ? (
+                          <>
+                            <span className="dad-sdot" data-tone="accent" />
+                            <span className="dad-session-seat-chip">
+                              {t('linkedSessionSeatTag')}
+                              {row.workspaceLabel ? ` · ${row.workspaceLabel}` : ''}
+                            </span>
+                            <span className="dad-label dad-truncate" title={seatLabel}>{seatLabel}</span>
+                          </>
+                        ) : (
+                          <span className="dad-meta">{seatLabel}</span>
+                        )}
+                      </div>
+                      <div className="dad-row-nowrap">
+                        <button
+                          type="button"
+                          className="dad-btn-ghost dad-btn-xs"
+                          data-active={String(Boolean(row.route || row.showModel))}
+                          onClick={() => onUpdateTaskRow(idx, { showModel: !row.showModel })}
+                        >
+                          {t('agentModelBtn')}
+                        </button>
+                        {(taskRows.length > 1 || isLinkedSeat) && (
+                          <button
+                            type="button"
+                            className="dad-btn-ghost dad-btn-xs"
+                            onClick={() => onRemoveTaskRow(idx)}
+                            aria-label="remove member"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <textarea
+                      rows={2}
+                      className="dad-textarea"
+                      placeholder={
+                        isLinkedSeat
+                          ? t('linkedSessionTaskPlaceholder')
+                          : t('agentTaskPlaceholder').replace('{num}', String(idx + 1))
                       }
-                    }}
-                  />
-
-                  {row.showModel && (
-                    <ModelRouteSelect
-                      value={row.route}
-                      onChange={val => onUpdateTaskRow(idx, { route: val })}
-                      allModelOptions={allModelOptions}
-                      followLabel={t('followMainModel')}
-                      ariaLabel={t('agentLabel').replace('{num}', String(idx + 1))}
+                      value={row.task}
+                      onChange={e => onUpdateTaskRow(idx, { task: e.target.value })}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canStartCollabSetup && !busy) {
+                          e.preventDefault();
+                          void onStartCollab('tasks');
+                        }
+                      }}
                     />
-                  )}
-                </div>
-              ))}
 
-              {taskRows.length < 6 && (
+                    {row.showModel && (
+                      <ModelRouteSelect
+                        value={row.route}
+                        onChange={val => onUpdateTaskRow(idx, { route: val })}
+                        allModelOptions={allModelOptions}
+                        followLabel={isLinkedSeat ? t('linkedSessionFollowModel') : t('followMainModel')}
+                        ariaLabel={seatLabel}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+
+              {taskRows.length < 7 && (
                 <div>
                   <button type="button" className="dad-btn-link" onClick={onAddTaskRow}>
                     {t('addAgentBtn')}
@@ -389,15 +587,120 @@ export function CollaborationView({
               <span className="dad-subtle">{summaryExpanded ? '▴' : '▾'}</span>
             </button>
 
-            <button
-              type="button"
-              className="dad-btn-link"
-              disabled={busy}
-              onClick={() => void onHandoff(activeGroup.id)}
-            >
-              {t('handoffBtn')}
-            </button>
+            {sessionActions.length > 0 ? (
+              <div className="dad-row-nowrap" style={{ flex: 'none' }}>
+                <button
+                  type="button"
+                  className="dad-btn dad-btn-xs dad-btn-primary"
+                  disabled={busy || selectedDispatchIds.length === 0}
+                  onClick={() => void onHandoff(activeGroup.id, selectedDispatchIds)}
+                >
+                  {t('dispatchSelectedBtn').replace('{count}', String(selectedDispatchIds.length))}
+                </button>
+                {currentSessionId && (
+                  <button
+                    type="button"
+                    className="dad-btn-ghost dad-btn-xs"
+                    disabled={busy}
+                    onClick={() => void onHandoff(activeGroup.id, [currentSessionId])}
+                  >
+                    {t('handoffCurrentOnlyBtn')}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="dad-btn-link"
+                disabled={busy}
+                onClick={() => void onHandoff(activeGroup.id)}
+              >
+                {t('handoffBtn')}
+              </button>
+            )}
           </div>
+
+          {sessionActions.length > 0 && (
+            <div className="dad-session-actions-list">
+              <div className="dad-subtle">{t('sessionActionsTitle')}</div>
+              {sessionActions.map((act) => {
+                const checked = selectedDispatchIds.includes(act.sessionId);
+                const pendingItem = pendingHandoffs.find(
+                  p => p.targetSessionId === act.sessionId && p.debateId === activeGroup.id,
+                );
+                const receipt = pendingItem
+                  ? { status: 'queued', pendingId: pendingItem.id }
+                  : activeGroup.handoffReceipts?.[act.sessionId];
+                const isDelivered = receipt?.status === 'delivered';
+                const isQueued = receipt?.status === 'queued';
+
+                return (
+                  <div key={act.sessionId || act.roleId} className="dad-session-action-row" data-status={receipt?.status || 'none'}>
+                    <label className="dad-session-action-main">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setSelectedDispatchIds(prev => (
+                            prev.includes(act.sessionId)
+                              ? prev.filter(x => x !== act.sessionId)
+                              : [...prev, act.sessionId]
+                          ));
+                        }}
+                      />
+                      <span className="dad-session-action-body">
+                        <span className="dad-row-nowrap">
+                          {act.workspaceLabel && (
+                            <span className="dad-session-ws-chip">{act.workspaceLabel}</span>
+                          )}
+                          <span className="dad-label dad-truncate">
+                            {act.sessionTitle || act.roleId || act.sessionId}
+                          </span>
+                          {isDelivered && (
+                            <span className="dad-receipt-tag" data-tone="pass">
+                              ✓ {t('receiptDeliveredTag')}
+                            </span>
+                          )}
+                          {isQueued && (
+                            <span className="dad-receipt-tag" data-tone="warn">
+                              ⏳ {t('receiptQueuedTag')}
+                            </span>
+                          )}
+                        </span>
+                        <span className="dad-meta">{act.summary}</span>
+                      </span>
+                    </label>
+
+                    <div className="dad-row-nowrap" style={{ flex: 'none' }}>
+                      {typeof onCopyActionText === 'function' && (
+                        <button
+                          type="button"
+                          className="dad-btn-ghost dad-btn-xs"
+                          onClick={() => onCopyActionText(act.summary)}
+                        >
+                          {t('copyActionBtn')}
+                        </button>
+                      )}
+                      {isQueued && typeof onCancelPendingHandoff === 'function' && (
+                        <button
+                          type="button"
+                          className="dad-btn-ghost dad-btn-xs"
+                          disabled={busy}
+                          onClick={() => void onCancelPendingHandoff({
+                            pendingId: receipt?.pendingId || '',
+                            targetSessionId: act.sessionId,
+                            debateId: activeGroup.id,
+                          })}
+                        >
+                          {t('cancelPendingBtn')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {summaryExpanded && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>

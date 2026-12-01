@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CANVAS_MAX_SCALE,
+  CANVAS_MIN_SCALE,
+  CanvasViewportToolbar,
   NovelOrchestrationSurface,
   OrchNodeActions,
   buildOrchestrationModel,
   cleanDisplayTitle,
   isNodeActionable,
   openOrchestrationNode,
+  resolveCanonicalSessionUnits,
   summarizeToolTrail,
 } from './orch-views.jsx';
 import {
@@ -18,7 +22,7 @@ import {
 
 const ORCH_MODE_STORAGE_KEY = 'dsh-automation:v1:orch-view-mode';
 const ORCH_COLOR_STORAGE_KEY = 'dsh-automation:v1:orch-color-mode';
-const VALID_ORCH_MODES = new Set(['metro', 'sequencer', 'synapse', 'graph', 'list']);
+const VALID_ORCH_MODES = new Set(['metro', 'synapse', 'graph']);
 
 function readInitialOrchMode(explicitMode) {
   if (explicitMode && VALID_ORCH_MODES.has(explicitMode)) return explicitMode;
@@ -69,6 +73,7 @@ function persistColorful(colorful) {
 
 function buildWorkflowGraph({
   t,
+  sessionId = '',
   vertical,
   activeOnly = false,
   containerWidth,
@@ -81,12 +86,15 @@ function buildWorkflowGraph({
   mainStatusLabel,
   sidechats = [],
   subagents = [],
+  peerMains = [],
+  canonicalMainSessions = [],
   canOpenSidechat = false,
   canOpenSubagent = false,
   superviseState,
   activeVerdict,
   contractObjective,
   contractSourceId,
+  recentAudits = [],
 }) {
   const triggerNodes = [];
   const filteredTriggers = activeOnly
@@ -273,7 +281,7 @@ function buildWorkflowGraph({
       : activeVerdict === 'WARN'
         ? 'warn'
         : 'pass';
-  collabSuperviseNodes.push({
+  const superviseNode = {
     id: 'supervise:hub',
     kind: 'supervise',
     role: 'supervise',
@@ -285,7 +293,301 @@ function buildWorkflowGraph({
       ? `${activeVerdict} · ${contractObjective || t('guardEval')}`
       : t('supStatusOff'),
     detail: contractObjective || t('defaultRuleSummary'),
+  };
+  collabSuperviseNodes.push(superviseNode);
+
+  // Check if Sun-Earth-Moon Orbital Cluster layout applies (canonical fixed order across all participating sessions)
+  const canonical = resolveCanonicalSessionUnits({
+    sessionId,
+    mainInfo,
+    triggerItems,
+    sidechats,
+    subagents,
+    superviseState,
+    activeVerdict,
+    contractObjective,
+    contractSourceId,
+    recentAudits,
+    peerMains,
+    canonicalMainSessions,
+    groupItems,
   });
+
+  const convergedGrpNode = canonical.hasConvergence
+    ? (collabSuperviseNodes.find(n => n.kind === 'group' && n.group?.id === canonical.convergedGroup?.id)
+      || collabSuperviseNodes.find(n => n.kind === 'group'))
+    : null;
+
+  if (canonical.hasConvergence && convergedGrpNode && canonical.units.length >= 2) {
+    const cx = 480;
+    const cy = 330;
+    const sunW = 228;
+    const sunH = 62;
+    const planetW = 212;
+    const planetH = 56;
+    const moonW = 178;
+    const moonH = 48;
+    const gap = 10;
+
+    const totalMainCount = Math.max(
+      Array.isArray(convergedGrpNode.group?.linkedSessionIds) ? convergedGrpNode.group.linkedSessionIds.length : 0,
+      canonical.units.length,
+    );
+    const sunNode = {
+      ...convergedGrpNode,
+      orbitalTier: 'sun',
+      sub: `${convergedGrpNode.sub} · ${t('orchConvergedHubBadge').replace('{count}', String(totalMainCount))}`,
+      x: Math.round(cx - sunW / 2),
+      y: Math.round(cy - sunH / 2),
+      w: sunW,
+      h: sunH,
+    };
+
+    const allSubsystems = canonical.units.map((unit) => {
+      const cleanUnitTitle = cleanDisplayTitle(unit.title) || unit.id.slice(0, 8);
+      const wsTag = unit.workspaceLabel ? `[${unit.workspaceLabel}] ` : '';
+      const receiptStatus = unit.handoffReceipt?.status || '';
+      const isQueued = receiptStatus === 'queued';
+      const isDelivered = receiptStatus === 'delivered';
+      const isGateWarn = Boolean(unit.askedUser || unit.planActive || unit.exitedPlan);
+      const stateLabel = unit.isTurnActive
+        ? t('orchSubRunning')
+        : isGateWarn
+          ? t('orchMainYieldAsk')
+          : (unit.isLive !== false ? t('sessionPickerLiveTag') : t('sessionPickerColdTag'));
+      const receiptSuffix = isDelivered
+        ? ` · ✓ ${t('receiptDeliveredTag')}`
+        : isQueued
+          ? ` · ⏳ ${t('receiptQueuedTag')}`
+          : '';
+      const linkedDebateId = unit.linkedDebateIds?.[0] || convergedGrpNode.group?.id || '';
+      const curSuffix = unit.isCurrent ? ` · ${t('sessionPickerCurrentTag')}` : '';
+
+      const pNode = {
+        id: unit.isCurrent ? 'main:hub' : `peer:${unit.id}`,
+        sessionId: unit.id,
+        isCurrentSession: Boolean(unit.isCurrent),
+        kind: unit.isCurrent ? 'main' : 'peer-main',
+        role: 'main',
+        orbitalTier: 'planet',
+        visualState: unit.isTurnActive
+          ? 'live'
+          : (isQueued || isGateWarn)
+            ? 'warn'
+            : (unit.isLive !== false ? 'main-idle' : 'muted'),
+        tone: unit.isTurnActive ? 'live' : (isQueued || isGateWarn) ? 'warn' : 'idle',
+        dotTone: unit.isTurnActive
+          ? 'pass'
+          : (isQueued || isGateWarn)
+            ? 'warn'
+            : (unit.isLive !== false ? 'accent' : 'idle'),
+        title: `${wsTag}${cleanUnitTitle}${curSuffix}`,
+        sub: `${stateLabel}${unit.turnCount > 0 ? ` · #${unit.turnCount}` : ''}${receiptSuffix}`,
+        detail: `${unit.isCurrent ? t('orchMainLabel') : t('orchPeerMainLabel')} · ${wsTag}${cleanUnitTitle} · ${stateLabel}${receiptSuffix}`,
+        peer: unit,
+        mainInfo: unit.isCurrent ? mainInfo : null,
+        linkedDebateId,
+        actionable: !unit.isCurrent && Boolean(linkedDebateId),
+      };
+
+      const pMoons = [];
+      for (const tr of (unit.triggers || []).slice(0, 3)) {
+        const isLive = Boolean(tr.running || tr.patrolEnabled);
+        const isDone = !isLive && (tr.lastVerdict === 'DONE' || (tr.patrolMaxRuns > 0 && (tr.patrolRunCount ?? 0) >= tr.patrolMaxRuns));
+        if (activeOnly && isDone) continue;
+        const isBot = Boolean(tr.isBot);
+        pMoons.push({
+          id: unit.isCurrent ? `trigger:${tr.id}` : `peer-trig:${unit.id}:${tr.id}`,
+          kind: unit.isCurrent ? (isBot ? 'bot' : 'patrol') : (isBot ? 'peer-bot' : 'peer-patrol'),
+          role: 'driver',
+          visualState: isLive ? 'live' : 'muted',
+          tone: isLive ? 'live' : 'idle',
+          dotTone: isLive ? 'pass' : 'idle',
+          current: unit.isCurrent && tr.id === activeAutoId,
+          title: cleanDisplayTitle(tr.topic) || t(isBot ? 'botAgentName' : 'patrolAgentName'),
+          sub: `${t(isBot ? 'orchUnitBot' : 'orchUnitPatrol')} · ${tr.patrolRunCount ?? 0}/${tr.patrolMaxRuns || 10}`,
+          detail: `${wsTag}${t(isBot ? 'modeBot' : 'modePatrol')} · ${tr.patrolRunCount ?? 0}/${tr.patrolMaxRuns || 10}`,
+          item: tr,
+          linkedDebateId,
+          actionable: unit.isCurrent ? true : Boolean(linkedDebateId),
+        });
+      }
+      for (const sc of (unit.sidechats || []).slice(0, 3)) {
+        const isErr = !sc.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sc.lastEndReason);
+        if (activeOnly && !sc.isTurnActive && !isErr) continue;
+        const scTitle = cleanDisplayTitle(sc.title) || t('orchSidechatUntitled');
+        pMoons.push({
+          id: unit.isCurrent ? `side:${sc.id}` : `peer-side:${sc.id}`,
+          kind: 'sidechat',
+          role: 'sidechat',
+          visualState: sc.isTurnActive ? 'live' : isErr ? 'critical' : 'muted',
+          tone: sc.isTurnActive ? 'live' : isErr ? 'critical' : 'idle',
+          dotTone: sc.isTurnActive ? 'pass' : isErr ? 'critical' : 'idle',
+          title: `${t('orchUnitSidechat')} · ${scTitle}`,
+          sub: sc.isTurnActive ? t('orchSubRunning') : t('orchSubDone'),
+          detail: `${wsTag}${t('orchUnitSidechat')} · ${scTitle}`,
+          sidechat: sc,
+          actionable: Boolean(canOpenSidechat),
+        });
+      }
+      for (const sub of (unit.subagents || []).slice(0, 3)) {
+        const isErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
+        if (activeOnly && !sub.isTurnActive && !isErr) continue;
+        const subTitle = cleanDisplayTitle(sub.title) || sub.agentPreset || sub.id.slice(0, 8);
+        pMoons.push({
+          id: unit.isCurrent ? `sub:${sub.id}` : `peer-sub:${sub.id}`,
+          kind: 'subagent',
+          role: 'subagent',
+          visualState: sub.isTurnActive ? 'live' : isErr ? 'critical' : 'muted',
+          tone: sub.isTurnActive ? 'live' : isErr ? 'critical' : 'idle',
+          dotTone: sub.isTurnActive ? 'pass' : isErr ? 'critical' : 'idle',
+          title: subTitle,
+          sub: sub.isTurnActive ? t('orchSubRunning') : t('orchSubDone'),
+          detail: `${wsTag}${t('orchUnitSub')} · ${subTitle}`,
+          subagent: sub,
+          actionable: Boolean(canOpenSubagent),
+        });
+      }
+      if (unit.supervise?.active) {
+        const rawSv = unit.supervise.lastVerdict || 'PASS';
+        const sv = rawSv === 'IDLE' ? 'PASS' : rawSv;
+        pMoons.push({
+          id: unit.isCurrent ? 'supervise:hub' : `peer-sup:${unit.id}`,
+          kind: unit.isCurrent ? 'supervise' : 'peer-supervise',
+          role: 'supervise',
+          visualState: sv === 'CRITICAL' ? 'critical' : sv === 'WARN' ? 'warn' : 'pass',
+          tone: sv === 'CRITICAL' ? 'critical' : sv === 'WARN' ? 'warn' : 'live',
+          dotTone: sv === 'CRITICAL' ? 'critical' : sv === 'WARN' ? 'warn' : 'pass',
+          title: t('orchSuperviseTitle'),
+          sub: sv,
+          detail: `${wsTag}${t('orchSuperviseTitle')} · ${sv}`,
+          linkedDebateId,
+          actionable: unit.isCurrent ? true : Boolean(linkedDebateId),
+        });
+      }
+      if (unit.isCurrent) {
+        for (const extraGrp of collabSuperviseNodes) {
+          if (extraGrp.kind === 'group' && extraGrp.id !== sunNode.id) {
+            pMoons.push(extraGrp);
+          }
+        }
+      }
+
+      return {
+        planet: pNode,
+        moons: pMoons,
+        label: `${unit.workspaceLabel || (unit.isCurrent ? t('orchUnitMain') : t('orchPeerMainLabel'))} · ${cleanUnitTitle}${curSuffix}`,
+        isCurrent: Boolean(unit.isCurrent),
+      };
+    });
+
+    const K = allSubsystems.length;
+    const Rx = Math.min(390, 260 + K * 28);
+    const Ry = Math.min(255, 168 + K * 22);
+    const orbitalNodes = [sunNode];
+    const orbitalEdges = [];
+    const clusterPods = [];
+
+    allSubsystems.forEach((sys, idx) => {
+      const theta = Math.PI / 2 + (idx * Math.PI * 2) / K;
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+      const px = Math.round(cx + Rx * cosT - planetW / 2);
+      const py = Math.round(cy + Ry * sinT - planetH / 2);
+
+      const placedPlanet = { ...sys.planet, x: px, y: py, w: planetW, h: planetH };
+      orbitalNodes.push(placedPlanet);
+
+      orbitalEdges.push({
+        id: `e_orb_sun_${placedPlanet.id}`,
+        from: placedPlanet.id,
+        to: sunNode.id,
+        role: 'collab',
+        visualState: sunNode.visualState,
+        tone: sunNode.gLive ? 'live' : 'accent',
+        animated: Boolean(sunNode.gLive || sys.planet.visualState === 'live'),
+        radialEdge: true,
+        trunk: true,
+      });
+
+      const memberIds = [placedPlanet.id];
+      const moons = sys.moons.slice(0, 6);
+      if (moons.length > 0) {
+        const cols = moons.length >= 2 ? 2 : 1;
+        const gridW = cols * moonW + (cols - 1) * gap;
+        const rows = Math.ceil(moons.length / cols);
+        const gridH = rows * moonH + (rows - 1) * gap;
+
+        let startX;
+        let startY;
+        if (Math.abs(sinT) >= 0.45) {
+          startX = Math.round(px + planetW / 2 - gridW / 2);
+          startY = sinT >= 0 ? (py + planetH + 20) : (py - 20 - gridH);
+        } else {
+          startX = cosT >= 0 ? (px + planetW + 22) : (px - 22 - gridW);
+          startY = Math.round(py + planetH / 2 - gridH / 2);
+        }
+
+        moons.forEach((m, mIdx) => {
+          const col = mIdx % cols;
+          const row = Math.floor(mIdx / cols);
+          const mx = startX + col * (moonW + gap);
+          const my = startY + row * (moonH + gap);
+          orbitalNodes.push({ ...m, orbitalTier: 'moon', x: mx, y: my, w: moonW, h: moonH });
+          memberIds.push(m.id);
+          orbitalEdges.push({
+            id: `e_orb_moon_${m.id}`,
+            from: placedPlanet.id,
+            to: m.id,
+            role: m.role || 'subagent',
+            visualState: m.visualState || 'muted',
+            tone: m.tone || 'idle',
+            dashed: m.visualState !== 'live' && m.visualState !== 'pass',
+            animated: m.visualState === 'live',
+            radialEdge: true,
+          });
+        });
+      }
+
+      clusterPods.push({
+        id: `pod_${placedPlanet.id}`,
+        ownerId: placedPlanet.id,
+        label: sys.label,
+        isCurrent: sys.isCurrent,
+        memberIds,
+      });
+    });
+
+    const nodeRectLookup = new Map(orbitalNodes.map(n => [n.id, n]));
+    const podPorts = new Map(orbitalNodes.map(n => [n.id, { top: false, bottom: false, left: false, right: false }]));
+    for (const edge of orbitalEdges) {
+      const s = nodeRectLookup.get(edge.from);
+      const d = nodeRectLookup.get(edge.to);
+      const sp = podPorts.get(edge.from);
+      const dp = podPorts.get(edge.to);
+      if (!s || !d || !sp || !dp) continue;
+      const dx = (d.x + d.w / 2) - (s.x + s.w / 2);
+      const dy = (d.y + d.h / 2) - (s.y + s.h / 2);
+      if (Math.abs(dy) >= Math.abs(dx) * 0.72) {
+        if (dy >= 0) { sp.bottom = true; dp.top = true; }
+        else { sp.top = true; dp.bottom = true; }
+      } else if (dx >= 0) {
+        sp.right = true; dp.left = true;
+      } else {
+        sp.left = true; dp.right = true;
+      }
+    }
+    for (const n of orbitalNodes) {
+      n.ports = podPorts.get(n.id) || { top: false, bottom: false, left: false, right: false };
+    }
+
+    return {
+      nodes: orbitalNodes,
+      edges: orbitalEdges,
+      clusterPods,
+      orbitGuide: { cx, cy, rx: Rx, ry: Ry },
+    };
+  }
 
   const nodes = [];
   if (vertical) {
@@ -531,7 +833,7 @@ function buildWorkflowGraph({
     n.ports = portsByNode.get(n.id) || { top: false, bottom: false, left: false, right: false };
   }
 
-  return { nodes, edges };
+  return { nodes, edges, clusterPods: [], orbitGuide: null };
 }
 
 function roundedOrthogonalPath(points, radius = 6) {
@@ -593,6 +895,31 @@ function computeEdgePath(edge, resolvedRects, vertical) {
   const src = rectMap.get(edge.from);
   const dst = rectMap.get(edge.to);
   if (!src || !dst) return '';
+
+  if (edge.radialEdge) {
+    const scx = src.x + src.w / 2;
+    const scy = src.y + src.h / 2;
+    const dcx = dst.x + dst.w / 2;
+    const dcy = dst.y + dst.h / 2;
+    const dx = dcx - scx;
+    const dy = dcy - scy;
+    if (Math.abs(dy) >= Math.abs(dx) * 0.72) {
+      const sy = dy >= 0 ? src.y + src.h : src.y;
+      const ty = dy >= 0 ? dst.y : dst.y + dst.h;
+      const sx = Math.round(scx);
+      const tx = Math.round(dcx);
+      const ctrl = Math.max(24, Math.abs(ty - sy) * 0.45);
+      const dir = dy >= 0 ? 1 : -1;
+      return `M ${sx} ${sy} C ${sx} ${Math.round(sy + dir * ctrl)}, ${tx} ${Math.round(ty - dir * ctrl)}, ${tx} ${ty}`;
+    }
+    const sx = dx >= 0 ? src.x + src.w : src.x;
+    const tx = dx >= 0 ? dst.x : dst.x + dst.w;
+    const sy = Math.round(scy);
+    const ty = Math.round(dcy);
+    const ctrl = Math.max(28, Math.abs(tx - sx) * 0.45);
+    const dir = dx >= 0 ? 1 : -1;
+    return `M ${sx} ${sy} C ${Math.round(sx + dir * ctrl)} ${sy}, ${Math.round(tx - dir * ctrl)} ${ty}, ${tx} ${ty}`;
+  }
 
   const sameColumnVertical = Boolean(
     edge.verticalFlow
@@ -661,6 +988,7 @@ function computeEdgePath(edge, resolvedRects, vertical) {
 
 function WorkflowCanvas({
   t,
+  sessionId = '',
   busy,
   activeOnly = false,
   customNodePos = {},
@@ -674,10 +1002,13 @@ function WorkflowCanvas({
   mainStatusLabel,
   sidechats,
   subagents,
+  peerMains = [],
+  canonicalMainSessions = [],
   superviseState,
   activeVerdict,
   contractObjective,
   contractSourceId,
+  recentAudits = [],
   onOpenCollab,
   onOpenAuto,
   onOpenSidechat,
@@ -688,6 +1019,8 @@ function WorkflowCanvas({
   onContinueDebate,
   onToggleSupervise,
   onAuditNow,
+  onCancelPendingHandoff,
+  onCopyActionText,
 }) {
   const [shellWidth, setShellWidth] = useState(368);
   const [viewport, setViewport] = useState({ x: 0, y: 0, scale: 1 });
@@ -718,6 +1051,7 @@ function WorkflowCanvas({
 
   const graph = useMemo(() => buildWorkflowGraph({
     t,
+    sessionId,
     vertical,
     activeOnly,
     containerWidth: shellWidth,
@@ -730,14 +1064,18 @@ function WorkflowCanvas({
     mainStatusLabel,
     sidechats,
     subagents,
+    peerMains,
+    canonicalMainSessions,
     canOpenSidechat,
     canOpenSubagent,
     superviseState,
     activeVerdict,
     contractObjective,
     contractSourceId,
+    recentAudits,
   }), [
     t,
+    sessionId,
     vertical,
     activeOnly,
     shellWidth,
@@ -750,12 +1088,15 @@ function WorkflowCanvas({
     mainStatusLabel,
     sidechats,
     subagents,
+    peerMains,
+    canonicalMainSessions,
     canOpenSidechat,
     canOpenSubagent,
     superviseState,
     activeVerdict,
     contractObjective,
     contractSourceId,
+    recentAudits,
   ]);
 
   const nodesRef = useRef(graph.nodes);
@@ -788,6 +1129,42 @@ function WorkflowCanvas({
       railRight = 354;
     }
 
+    if (graph.orbitGuide) {
+      const { cx, cy, rx, ry } = graph.orbitGuide;
+      if (cx - rx < minX) minX = cx - rx;
+      if (cy - ry < minY) minY = cy - ry;
+      if (cx + rx > maxX) maxX = cx + rx;
+      if (cy + ry > maxY) maxY = cy + ry;
+    }
+
+    const resolvedPods = (graph.clusterPods || []).map((pod) => {
+      let pMinX = Infinity;
+      let pMinY = Infinity;
+      let pMaxX = -Infinity;
+      let pMaxY = -Infinity;
+      for (const mid of pod.memberIds || []) {
+        const r = map.get(mid);
+        if (!r) continue;
+        if (r.x < pMinX) pMinX = r.x;
+        if (r.y < pMinY) pMinY = r.y;
+        if (r.x + r.w > pMaxX) pMaxX = r.x + r.w;
+        if (r.y + r.h > pMaxY) pMaxY = r.y + r.h;
+      }
+      if (!Number.isFinite(pMinX)) return null;
+      const podPadX = 12;
+      const podPadTop = 16;
+      const podPadBottom = 11;
+      const px = pMinX - podPadX;
+      const py = pMinY - podPadTop;
+      const pw = (pMaxX - pMinX) + podPadX * 2;
+      const ph = (pMaxY - pMinY) + podPadTop + podPadBottom;
+      if (px < minX) minX = px;
+      if (py < minY) minY = py;
+      if (px + pw > maxX) maxX = px + pw;
+      if (py + ph > maxY) maxY = py + ph;
+      return { ...pod, x: px, y: py, w: pw, h: ph };
+    }).filter(Boolean);
+
     const pad = 42;
     const svgMinX = Math.min(0, minX - pad);
     const svgMinY = Math.min(0, minY - pad);
@@ -798,6 +1175,7 @@ function WorkflowCanvas({
 
     return {
       map,
+      pods: resolvedPods,
       railLeft,
       railRight,
       centerX: (railLeft + railRight) / 2,
@@ -806,7 +1184,7 @@ function WorkflowCanvas({
       svgW,
       svgH,
     };
-  }, [graph.nodes, customNodePos, orientPrefix]);
+  }, [graph.nodes, graph.clusterPods, graph.orbitGuide, customNodePos, orientPrefix]);
 
   const fitView = useCallback((overridePos = null) => {
     const el = shellRef.current;
@@ -829,7 +1207,7 @@ function WorkflowCanvas({
     const gw = Math.max(240, maxX - minX);
     const gh = Math.max(160, maxY - minY);
     const pad = 16;
-    const scale = Math.min(1, Math.max(0.55, Math.min((cw - pad * 2) / gw, (ch - pad * 2) / gh)));
+    const scale = Math.min(1, Math.max(CANVAS_MIN_SCALE, Math.min((cw - pad * 2) / gw, (ch - pad * 2) / gh)));
     const x = Math.round((cw - gw * scale) / 2 - minX * scale);
     const y = Math.max(8, Math.round((ch - gh * scale) / 2 - minY * scale));
     setViewport({ x, y, scale: Number(scale.toFixed(3)) });
@@ -866,8 +1244,8 @@ function WorkflowCanvas({
       const cx = ev.clientX - rect.left;
       const cy = ev.clientY - rect.top;
       setViewport((prev) => {
-        const factor = ev.deltaY < 0 ? 1.1 : 0.91;
-        const nextScale = Math.min(1.5, Math.max(0.45, Number((prev.scale * factor).toFixed(3))));
+        const factor = ev.deltaY < 0 ? 1.11 : 0.9;
+        const nextScale = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, Number((prev.scale * factor).toFixed(3))));
         const ratio = nextScale / prev.scale;
         return {
           scale: nextScale,
@@ -986,7 +1364,7 @@ function WorkflowCanvas({
     const ch = (el?.clientHeight || 320) / 2;
     userAdjustedRef.current = true;
     setViewport((prev) => {
-      const nextScale = Math.min(1.5, Math.max(0.45, Number((prev.scale * factor).toFixed(3))));
+      const nextScale = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, Number((prev.scale * factor).toFixed(3))));
       const ratio = nextScale / prev.scale;
       return {
         scale: nextScale,
@@ -1014,27 +1392,23 @@ function WorkflowCanvas({
     <div
       ref={shellRef}
       className="dad-wf-shell"
+      data-orbital={String(Boolean(graph.orbitGuide))}
       data-panning={String(isPanning)}
       onPointerDown={startCanvasPan}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
     >
-      <div className="dad-wf-toolbar" onPointerDown={e => e.stopPropagation()}>
-        <button type="button" className="dad-btn-ghost dad-btn-xs" onClick={() => zoomBy(0.9)} aria-label="zoom out">−</button>
-        <span className="dad-wf-zoom-readout">{Math.round(viewport.scale * 100)}%</span>
-        <button type="button" className="dad-btn-ghost dad-btn-xs" onClick={() => zoomBy(1.12)} aria-label="zoom in">+</button>
-        <button
-          type="button"
-          className="dad-btn-ghost dad-btn-xs"
-          onClick={() => {
-            userAdjustedRef.current = false;
-            fitView();
-          }}
-        >
-          {t('orchFitView')}
-        </button>
-        {hasCustomInOrient && (
+      <CanvasViewportToolbar
+        t={t}
+        scale={viewport.scale}
+        onZoomOut={() => zoomBy(0.88)}
+        onZoomIn={() => zoomBy(1.14)}
+        onReset={() => {
+          userAdjustedRef.current = false;
+          fitView();
+        }}
+        extraButtons={hasCustomInOrient ? (
           <button
             type="button"
             className="dad-btn-ghost dad-btn-xs"
@@ -1042,12 +1416,12 @@ function WorkflowCanvas({
           >
             {t('orchResetLayout')}
           </button>
-        )}
-      </div>
+        ) : null}
+      />
 
       <div
         className="dad-wf-stage"
-        style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})` }}
+        style={{ transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px) scale(${viewport.scale})` }}
       >
         <svg
           className="dad-wf-edges"
@@ -1056,6 +1430,15 @@ function WorkflowCanvas({
           height={resolvedRects.svgH}
           viewBox={`${resolvedRects.svgMinX} ${resolvedRects.svgMinY} ${resolvedRects.svgW} ${resolvedRects.svgH}`}
         >
+          {graph.orbitGuide && (
+            <ellipse
+              cx={graph.orbitGuide.cx}
+              cy={graph.orbitGuide.cy}
+              rx={graph.orbitGuide.rx}
+              ry={graph.orbitGuide.ry}
+              className="dad-wf-orbit-guide"
+            />
+          )}
           {graph.edges.map((edge) => {
             const d = computeEdgePath(edge, resolvedRects, vertical);
             if (!d) return null;
@@ -1064,6 +1447,7 @@ function WorkflowCanvas({
                 key={edge.id}
                 d={d}
                 className="dad-wf-edge-path"
+                data-trunk={edge.trunk ? 'true' : undefined}
                 data-role={edge.role || 'main'}
                 data-state={edge.visualState || 'muted'}
                 data-tone={edge.tone || 'idle'}
@@ -1074,6 +1458,17 @@ function WorkflowCanvas({
           })}
         </svg>
 
+        {(resolvedRects.pods || []).map(pod => (
+          <div
+            key={pod.id}
+            className="dad-wf-cluster-pod"
+            data-current={String(Boolean(pod.isCurrent))}
+            style={{ left: pod.x, top: pod.y, width: pod.w, height: pod.h }}
+          >
+            <span className="dad-wf-cluster-label">{pod.label}</span>
+          </div>
+        ))}
+
         {graph.nodes.map((node) => {
           const rect = resolvedRects.map.get(node.id) || node;
           const actionable = isNodeActionable(node);
@@ -1083,6 +1478,7 @@ function WorkflowCanvas({
               key={node.id}
               className="dad-wf-node"
               data-kind={node.kind}
+              data-orbital-tier={node.orbitalTier || undefined}
               data-role={node.role || 'main'}
               data-state={node.visualState || 'muted'}
               data-tone={node.tone}
@@ -1155,6 +1551,8 @@ function WorkflowCanvas({
               onContinueDebate={onContinueDebate}
               onToggleSupervise={onToggleSupervise}
               onAuditNow={onAuditNow}
+              onCancelPendingHandoff={onCancelPendingHandoff}
+              onCopyActionText={onCopyActionText}
               onOpenNode={openNodeTarget}
               onClose={() => setSelectedNodeId('')}
             />
@@ -1177,9 +1575,11 @@ function WorkflowCanvas({
 
 export function OrchestrationView({
   t,
+  sessionId = '',
   busy,
   defaultOrchMode,
   defaultColorful,
+  initialFocusedDomainId = '',
   customNodePos = {},
   setCustomNodePos,
   activeCollabId,
@@ -1202,6 +1602,8 @@ export function OrchestrationView({
   onContinueDebate,
   onToggleSupervise,
   onAuditNow,
+  onCancelPendingHandoff,
+  onCopyActionText,
 }) {
   const [viewMode, setViewMode] = useState(() => readInitialOrchMode(defaultOrchMode));
   const [colorful, setColorful] = useState(() => readInitialColorful(defaultColorful));
@@ -1224,13 +1626,27 @@ export function OrchestrationView({
     });
   }, []);
 
-  const triggerItems = useMemo(() => recentDebates.filter(d => d.isPatrol), [recentDebates]);
-  const groupItems = useMemo(() => recentDebates.filter(d => !d.isPatrol), [recentDebates]);
+  const mainInfo = sessionOrch?.main || null;
+  const effectiveSessionId = sessionId || mainInfo?.id || '';
+  const triggerItems = useMemo(
+    () => recentDebates.filter(d => d.isPatrol && (!d.sessionId || !effectiveSessionId || d.sessionId === effectiveSessionId)),
+    [recentDebates, effectiveSessionId],
+  );
+  const groupItems = useMemo(
+    () => recentDebates.filter(d => !d.isPatrol && (
+      !d.sessionId
+      || !effectiveSessionId
+      || d.sessionId === effectiveSessionId
+      || (Array.isArray(d.linkedSessionIds) && d.linkedSessionIds.includes(effectiveSessionId))
+    )),
+    [recentDebates, effectiveSessionId],
+  );
   const contractSourceId = activeContractMeta?.sourceDebateId || '';
 
-  const mainInfo = sessionOrch?.main || null;
   const sidechats = sessionOrch?.sidechats || [];
   const subagents = sessionOrch?.subagents || [];
+  const peerMains = sessionOrch?.peerMains || [];
+  const canonicalMainSessions = sessionOrch?.canonicalMainSessions || [];
   const mainVerdict = mainInfo?.isTurnActive
     ? 'PASS'
     : (mainInfo?.askedUser || mainInfo?.planActive || mainInfo?.exitedPlan)
@@ -1294,6 +1710,7 @@ export function OrchestrationView({
 
   const orchModel = useMemo(() => buildOrchestrationModel({
     t,
+    sessionId: effectiveSessionId,
     activeOnly,
     maxDonePerKind: 2,
     activeCollabId,
@@ -1305,6 +1722,8 @@ export function OrchestrationView({
     mainStatusLabel,
     sidechats,
     subagents,
+    peerMains,
+    canonicalMainSessions,
     canOpenSidechat: typeof onOpenSidechat === 'function',
     canOpenSubagent: typeof onOpenSubagent === 'function',
     canLocateCheckpoint: typeof onLocateMainCheckpoint === 'function',
@@ -1316,6 +1735,7 @@ export function OrchestrationView({
     recentAudits,
   }), [
     t,
+    effectiveSessionId,
     activeOnly,
     activeCollabId,
     activeAutoId,
@@ -1326,6 +1746,8 @@ export function OrchestrationView({
     mainStatusLabel,
     sidechats,
     subagents,
+    peerMains,
+    canonicalMainSessions,
     onOpenSidechat,
     onOpenSubagent,
     onLocateMainCheckpoint,
@@ -1375,8 +1797,7 @@ export function OrchestrationView({
   };
 
   const latestEvent = timelineEvents[0] || null;
-  const isNovelMode = viewMode === 'metro' || viewMode === 'sequencer' || viewMode === 'synapse';
-  const mainDedupTools = useMemo(() => summarizeToolTrail(mainInfo?.recentTools, 6), [mainInfo?.recentTools]);
+  const isNovelMode = viewMode === 'metro' || viewMode === 'synapse';
 
   return (
     <div className="dad-orch-shell" data-colorful={String(colorful)}>
@@ -1384,10 +1805,8 @@ export function OrchestrationView({
         <div className="dad-text-switch" role="tablist">
           {[
             ['metro', 'orchViewMetro'],
-            ['sequencer', 'orchViewSequencer'],
             ['synapse', 'orchViewSynapse'],
             ['graph', 'orchViewGraph'],
-            ['list', 'orchViewList'],
           ].map(([modeId, labelKey]) => (
             <button
               key={modeId}
@@ -1404,7 +1823,7 @@ export function OrchestrationView({
         </div>
 
         <div className="dad-row-nowrap" style={{ flex: 'none' }}>
-          {viewMode !== 'list' && (orchModel.hasAnyCompleted || activeOnly) && (
+          {(orchModel.hasAnyCompleted || activeOnly) && (
             <button
               type="button"
               className="dad-filter-chip"
@@ -1461,6 +1880,13 @@ export function OrchestrationView({
             >
               <span>{t('orchQuickAddGroup')}</span>
             </button>
+            <button
+              type="button"
+              className="dad-popover-item"
+              onClick={() => { setQuickAddOpen(false); onOpenQuickSetup('multi-session'); }}
+            >
+              <span>{t('orchQuickAddMultiSession')}</span>
+            </button>
           </div>
         )}
       </div>
@@ -1472,15 +1898,19 @@ export function OrchestrationView({
           busy={busy}
           model={orchModel}
           superviseState={superviseState}
+          initialFocusedDomainId={initialFocusedDomainId}
           onPatchPatrol={onPatchPatrol}
           onContinueDebate={onContinueDebate}
           onToggleSupervise={onToggleSupervise}
           onAuditNow={onAuditNow}
+          onCancelPendingHandoff={onCancelPendingHandoff}
+          onCopyActionText={onCopyActionText}
           onOpenNode={handleOpenOrchNode}
         />
-      ) : viewMode === 'graph' ? (
+      ) : (
         <WorkflowCanvas
           t={t}
+          sessionId={effectiveSessionId}
           busy={busy}
           activeOnly={activeOnly}
           customNodePos={customNodePos}
@@ -1494,10 +1924,13 @@ export function OrchestrationView({
           mainStatusLabel={mainStatusLabel}
           sidechats={sidechats}
           subagents={subagents}
+          peerMains={peerMains}
+          canonicalMainSessions={canonicalMainSessions}
           superviseState={superviseState}
           activeVerdict={activeVerdict}
           contractObjective={contractObjective}
           contractSourceId={contractSourceId}
+          recentAudits={recentAudits}
           onOpenCollab={onOpenCollab}
           onOpenAuto={onOpenAuto}
           onOpenSidechat={onOpenSidechat}
@@ -1508,169 +1941,9 @@ export function OrchestrationView({
           onContinueDebate={onContinueDebate}
           onToggleSupervise={onToggleSupervise}
           onAuditNow={onAuditNow}
+          onCancelPendingHandoff={onCancelPendingHandoff}
+          onCopyActionText={onCopyActionText}
         />
-      ) : (
-        <div className="dad-body">
-          <div>
-            <div className="dad-section-head">
-              <span>{t('orchTriggersTitle')}</span>
-              <span>{triggerItems.length}</span>
-            </div>
-            {triggerItems.length === 0 ? (
-              <div className="dad-subtle" style={{ paddingTop: 8 }}>{t('orchTriggersEmpty')}</div>
-            ) : (
-              triggerItems.map((item) => {
-                const isLive = Boolean(item.running || item.patrolEnabled);
-                return (
-                  <div
-                    key={item.id}
-                    className="dad-flat-row dad-flat-row-interactive"
-                    onClick={() => onOpenAuto(item.id)}
-                  >
-                    <div className="dad-space-between">
-                      <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-                        <span className="dad-sdot" data-tone={isLive ? 'pass' : 'idle'} />
-                        <span
-                          className="dad-role-badge"
-                          data-role="driver"
-                          data-state={isLive ? 'live' : 'muted'}
-                        >
-                          {t(item.isBot ? 'orchUnitBot' : 'orchUnitPatrol')}
-                        </span>
-                        <span className="dad-truncate">{cleanDisplayTitle(item.topic) || item.topic}</span>
-                      </div>
-                      <span className="dad-subtle dad-code">
-                        {item.isBot
-                          ? `${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
-                          : <CountdownBadge targetAt={item.nextRunAt} />}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          <div>
-            <div className="dad-section-head">
-              <span>{t('orchMainHubTitle')}</span>
-              <span>
-                {sidechats.length > 0
-                  ? `${t('orchSidechatsTitle').replace('{count}', String(sidechats.length))} · ${t('orchSubagentsTitle').replace('{count}', String(subagents.length))}`
-                  : t('orchSubagentsTitle').replace('{count}', String(subagents.length))}
-              </span>
-            </div>
-            <div className="dad-hub-group-card">
-              {sidechats.map((sc) => {
-                const scLabel = cleanDisplayTitle(sc.title) || t('orchSidechatUntitled');
-                return (
-                  <div
-                    key={sc.id}
-                    className={onOpenSidechat ? 'dad-space-between dad-subtle dad-flat-row-interactive' : 'dad-space-between dad-subtle'}
-                    style={{ paddingInlineStart: 8 }}
-                    onClick={onOpenSidechat ? () => onOpenSidechat(sc.id, sc.title) : undefined}
-                  >
-                    <span className="dad-truncate">↖ {t('orchUnitSidechat')} · {scLabel}</span>
-                    <span
-                      className="dad-role-badge"
-                      data-role="sidechat"
-                      data-state={sc.isTurnActive ? 'live' : 'muted'}
-                    >
-                      {sc.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}
-                    </span>
-                  </div>
-                );
-              })}
-
-              <div className="dad-space-between">
-                <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-                  <span className="dad-sdot" data-verdict={mainVerdict} />
-                  <span className="dad-label dad-truncate">
-                    {t('orchMainLabel')}{mainInfo?.title ? ` · ${cleanDisplayTitle(mainInfo.title)}` : ''}
-                  </span>
-                </div>
-                <span
-                  className="dad-role-badge"
-                  data-role="main"
-                  data-state={orchModel.mainNode.visualState}
-                >
-                  {mainStatusLabel}
-                </span>
-              </div>
-              {mainDedupTools.length > 0 && (
-                <div className="dad-subtle dad-code">{mainDedupTools.join(', ')}</div>
-              )}
-
-              {subagents.map((sub) => {
-                const preset = cleanDisplayTitle(sub.agentPreset) || 'subagent';
-                const subTitle = cleanDisplayTitle(sub.title) || sub.id.slice(0, 8);
-                return (
-                  <div
-                    key={sub.id}
-                    className={onOpenSubagent ? 'dad-space-between dad-subtle dad-flat-row-interactive' : 'dad-space-between dad-subtle'}
-                    style={{ paddingInlineStart: 8 }}
-                    onClick={onOpenSubagent ? () => onOpenSubagent(sub.id, sub.parentSession) : undefined}
-                  >
-                    <span className="dad-truncate">↳ {preset} · {subTitle}</span>
-                    <span
-                      className="dad-role-badge"
-                      data-role="subagent"
-                      data-state={sub.isTurnActive ? 'live' : 'muted'}
-                    >
-                      {sub.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <div className="dad-section-head">
-              <span>{t('orchGroupsTitle')}</span>
-            </div>
-            {groupItems.slice(0, 6).map((g) => {
-              const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
-              return (
-                <div
-                  key={g.id}
-                  className="dad-flat-row dad-flat-row-interactive"
-                  onClick={() => onOpenCollab(g.id)}
-                >
-                  <div className="dad-space-between">
-                    <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-                      <span
-                        className="dad-role-badge"
-                        data-role="collab"
-                        data-state={gLive ? 'live' : 'muted'}
-                      >
-                        {t('orchUnitGroup')}
-                      </span>
-                      <span className="dad-truncate">{g.topic}</span>
-                    </div>
-                    <span className="dad-subtle dad-code">{g.turnCount ?? 0}/{g.maxTurns ?? 6}</span>
-                  </div>
-                </div>
-              );
-            })}
-            <div className="dad-flat-row dad-flat-row-interactive" onClick={onOpenSupervise}>
-              <div className="dad-space-between">
-                <div className="dad-row-nowrap">
-                  <span className="dad-sdot" data-verdict={activeVerdict} />
-                  <span
-                    className="dad-role-badge"
-                    data-role="supervise"
-                    data-state={orchModel.superviseNode.visualState}
-                  >
-                    {t('orchUnitSupervise')}
-                  </span>
-                  <span>{t('orchSuperviseTitle')}</span>
-                </div>
-                <span className="dad-subtle dad-code">{superviseState.active ? activeVerdict : 'OFF'}</span>
-              </div>
-            </div>
-          </div>
-        </div>
       )}
 
       <div className="dad-orch-drawer">

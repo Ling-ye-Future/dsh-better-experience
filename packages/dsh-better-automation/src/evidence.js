@@ -634,17 +634,21 @@ export function collectVerifiedPathsFromTraces(traces = [], extraKnownPaths = []
  * was actually read/grepped/diffed in `executedTraces` (or `knownVerifiedPaths`).
  * Any fabricated file reference is rewritten to `[Unverified-Claim: ...]`!
  */
-export function verifyEvidenceCitations(rawText = '', executedTraces = [], knownVerifiedPaths = []) {
+export function verifyEvidenceCitations(rawText = '', executedTraces = [], knownVerifiedPaths = [], { workspaceLabel = '' } = {}) {
   const allowedPaths = collectVerifiedPathsFromTraces(executedTraces, knownVerifiedPaths);
   const verifiedCitations = [];
   const unverifiedClaims = [];
+  const wsPrefixLower = workspaceLabel ? `${String(workspaceLabel).trim().toLowerCase()}:` : '';
 
   const citationRegex = /\[\s*Verified\s*:\s*([^\]]+?)\s*\]/gi;
   const sanitizedText = String(rawText ?? '').replace(citationRegex, (_fullMatch, inner) => {
     const trimmed = String(inner).trim();
     const hashIdx = trimmed.indexOf('#');
-    const rawFilePart = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+    let rawFilePart = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
     const anchorPart = hashIdx === -1 ? '' : trimmed.slice(hashIdx);
+    if (wsPrefixLower && rawFilePart.toLowerCase().startsWith(wsPrefixLower)) {
+      rawFilePart = rawFilePart.slice(wsPrefixLower.length);
+    }
     const normFile = toPosixRelPath(rawFilePart.split(/\s+/)[0]);
 
     let matched = allowedPaths.has(normFile);
@@ -657,8 +661,10 @@ export function verifyEvidenceCitations(rawText = '', executedTraces = [], known
     }
 
     if (matched && normFile) {
-      const canonical = `${normFile}${anchorPart}`;
-      verifiedCitations.push({ ref: canonical, path: normFile, anchor: anchorPart });
+      const canonical = workspaceLabel
+        ? `${workspaceLabel}:${normFile}${anchorPart}`
+        : `${normFile}${anchorPart}`;
+      verifiedCitations.push({ ref: canonical, path: normFile, anchor: anchorPart, ...(workspaceLabel ? { workspaceLabel } : {}) });
       return `[Verified: ${canonical}]`;
     }
 

@@ -277,7 +277,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(assembly.sections[0].text, /重构路由模块/);
 
     // Verify minimalist 4-tab hierarchy ("编排 | 协作 | 自动 | 督导" + icon-only Gear Presets button)
-    // and 5-mode Orchestration switcher ("干线 | 音序 | 星场 | 流图 | 列表") defaulting to Metro ("干线")
+    // and 3-mode Orchestration switcher ("干线 | 星场 | 流图") with "音序" & "列表" removed
     const defaultPanelHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
@@ -291,15 +291,14 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.ok(idxOrch < idxCollab && idxCollab < idxAuto && idxAuto < idxSup, 'Top bar must order 编排 -> 协作 -> 自动 -> 督导');
 
     const idxMetro = defaultPanelHtml.indexOf('>干线<');
-    const idxSeq = defaultPanelHtml.indexOf('>音序<');
     const idxSyn = defaultPanelHtml.indexOf('>星场<');
     const idxGraph = defaultPanelHtml.indexOf('>流图<');
-    const idxList = defaultPanelHtml.indexOf('>列表<');
-    assert.ok(idxMetro !== -1 && idxSeq !== -1 && idxSyn !== -1 && idxGraph !== -1 && idxList !== -1);
+    assert.ok(idxMetro !== -1 && idxSyn !== -1 && idxGraph !== -1);
     assert.ok(
-      idxMetro < idxSeq && idxSeq < idxSyn && idxSyn < idxGraph && idxGraph < idxList,
-      'Orchestration subbar must order 干线 -> 音序 -> 星场 -> 流图 -> 列表',
+      idxMetro < idxSyn && idxSyn < idxGraph,
+      'Orchestration subbar must order 干线 -> 星场 -> 流图',
     );
+    assert.doesNotMatch(defaultPanelHtml, />音序<|>列表</);
     assert.match(defaultPanelHtml, /title="角色与模型预设"/);
     assert.match(defaultPanelHtml, /dad-orch-shell[^>]*data-colorful="true"/);
     assert.match(defaultPanelHtml, />彩色</);
@@ -313,12 +312,14 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(defaultPanelHtml, /独立执行督导/);
     assert.match(defaultPanelHtml, />事件流</);
 
-    // Verify dual-theme HSL role palette & monochrome override CSS rules exist in compiled bundle
+    // Verify dual-theme HSL role palette, monochrome override, and crisp zoom (no `will-change: transform`)
     assert.match(clientCode, /--dad-role-main:\s*hsl\(224 76% 48%\)/);
     assert.match(clientCode, /body\[data-ds-dark-theme\].*--dad-role-main:\s*hsl\(217 92% 68%\)/s);
     assert.match(clientCode, /\.dad-orch-shell\[data-colorful="false"\]/);
+    assert.doesNotMatch(clientCode, /will-change:\s*transform/);
+    assert.doesNotMatch(clientCode, /\.dad-seq-wrap|\.dad-hub-group-card/);
 
-    // Verify saved localStorage preferences restore last selected orchestration mode & monochrome color toggle
+    // Verify saved localStorage preferences: legacy 'sequencer' falls back to 'metro', valid 'synapse' + 'mono' restore cleanly
     sandbox.window.localStorage = {
       getItem: (k) => {
         if (k === 'dsh-automation:v1:orch-view-mode') return 'sequencer';
@@ -328,15 +329,32 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       setItem: () => {},
     };
     try {
-      const rememberedSeqHtml = renderToStaticMarkup(
+      const fallbackMetroHtml = renderToStaticMarkup(
         React.createElement(loadedClientModule.DebateWorkbenchPanel, {
           sessionId: 'sess-e2e',
         }),
       );
-      assert.match(rememberedSeqHtml, /dad-orch-shell[^>]*data-colorful="false"/);
-      assert.match(rememberedSeqHtml, /data-orch-mode="sequencer"/);
-      assert.match(rememberedSeqHtml, /dad-seq-wrap/);
-      assert.match(rememberedSeqHtml, /dad-seq-now-pill[^>]*>NOW</);
+      assert.match(fallbackMetroHtml, /dad-orch-shell[^>]*data-colorful="false"/);
+      assert.match(fallbackMetroHtml, /data-orch-mode="metro"/);
+    } finally {
+      delete sandbox.window.localStorage;
+    }
+
+    sandbox.window.localStorage = {
+      getItem: (k) => {
+        if (k === 'dsh-automation:v1:orch-view-mode') return 'synapse';
+        return null;
+      },
+      setItem: () => {},
+    };
+    try {
+      const rememberedSynHtml = renderToStaticMarkup(
+        React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+          sessionId: 'sess-e2e',
+        }),
+      );
+      assert.match(rememberedSynHtml, /data-orch-mode="synapse"/);
+      assert.match(rememberedSynHtml, /dad-syn-stage/);
     } finally {
       delete sandbox.window.localStorage;
     }
@@ -493,19 +511,6 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(metroArchiveHtml, /已归档 子代理 ×2/);
     assert.match(metroArchiveHtml, /run_code ×3/);
 
-    const seqModeHtml = renderToStaticMarkup(
-      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
-        sessionId: 'sess-e2e',
-        defaultOrchMode: 'sequencer',
-        initialSessionOrch: archiveRichOrch,
-      }),
-    );
-    assert.match(seqModeHtml, /dad-seq-wrap/);
-    assert.match(seqModeHtml, />自动驱动</);
-    assert.match(seqModeHtml, />派生分支</);
-    assert.match(seqModeHtml, />群聊与督导</);
-    assert.match(seqModeHtml, />候场与护栏</);
-
     const synModeHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
@@ -519,23 +524,6 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(synModeHtml, /dad-syn-orb/);
     assert.match(synModeHtml, /data-role="subagent"/);
     assert.match(synModeHtml, /已归档 子代理 ×2/);
-
-    const populatedListHtml = renderToStaticMarkup(
-      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
-        sessionId: 'sess-e2e',
-        defaultOrchMode: 'list',
-        betterSidebar: { openTab() {} },
-        onSubagentJump: () => {},
-        initialSessionOrch: sampleSessionOrch,
-      }),
-    );
-    assert.match(populatedListHtml, /dad-hub-group-card/);
-    assert.match(populatedListHtml, /dad-role-badge/);
-    const idxSideList = populatedListHtml.indexOf('↖ 侧边对话 · 核对幂等重试边界');
-    const idxMainList = populatedListHtml.indexOf('主对话 · 重构支付网关');
-    const idxSubList = populatedListHtml.indexOf('↳ explore · 扫描路由引用');
-    assert.ok(idxSideList !== -1 && idxMainList !== -1 && idxSubList !== -1);
-    assert.ok(idxSideList < idxMainList && idxMainList < idxSubList, 'List mode must order Side Chat -> Main -> Subagent');
 
     // Verify locateConversationCheckpoint scrolls main conversation container, flashes target message, handles busy inject fallback, and reports missing target
     const makeMockBox = ({ id = '', msgId = '', text = '', top = 0 }) => {
@@ -671,17 +659,6 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(presetHtml, /科研探索席位/);
     assert.match(presetHtml, /新增自定义席位/);
 
-    const orchListHtml = renderToStaticMarkup(
-      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
-        sessionId: 'sess-e2e',
-        defaultSubTab: 'orchestrate',
-        defaultOrchMode: 'list',
-      }),
-    );
-    assert.match(orchListHtml, /上游触发/);
-    assert.match(orchListHtml, /会话枢纽/);
-    assert.match(orchListHtml, /协作与督导/);
-
     assert.equal(registeredDicts?.zh?.tabTitle, '更好的自动化');
     assert.equal(registeredDicts?.zh?.subTabOrchestrate, '编排');
     assert.equal(registeredDicts?.zh?.subTabDebate, '协作');
@@ -782,6 +759,240 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.ok(overviewJson.sessionOrchestration?.events?.some(e => e.kind === 'handoff'));
     assert.ok(overviewJson.sessionOrchestration?.events?.some(e => e.kind === 'subagent-start'));
     assert.ok(overviewJson.sessionOrchestration?.events?.some(e => e.kind === 'sidechat-start' && e.unit === 'sidechat'));
+
+    // 3. Verify Multi-Main-Session Convergence UI across Collaboration setup/dispatch & all 5 Orchestration views (Metro, Sequencer, Sun-Earth-Moon Synapse & Graph, List)
+    const multiSessionCandidates = [
+      { id: 'sess-e2e', title: '重构支付网关', workspaceKey: 'ws_a1b2c3d4e5', workspaceLabel: 'ws-gateway', isCurrent: true, isSameWorkspace: true, isLive: true, isTurnActive: false, turnCount: 3 },
+      { id: 'sess-peer-be', title: '订单清算服务', workspaceKey: 'ws_f6e5d4c3b2', workspaceLabel: 'ws-OrderSvc', isCurrent: false, isSameWorkspace: false, isLive: false, isTurnActive: false, turnCount: 5 },
+    ];
+    const multiPickerHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'debate',
+        defaultSetupMode: 'multi-session',
+        initialCandidateMainSessions: multiSessionCandidates,
+      }),
+    );
+    assert.match(multiPickerHtml, /\+ 引入已有主会话/);
+    assert.match(multiPickerHtml, /\+ 红队审视员/);
+    assert.match(multiPickerHtml, /选择参会主会话/);
+    assert.match(multiPickerHtml, /当前工作区/);
+    assert.match(multiPickerHtml, /其他工作区/);
+    assert.match(multiPickerHtml, /订单清算服务/);
+
+    const convergedDebateRecord = {
+      id: 'grp_converged_1',
+      sessionId: 'sess-e2e',
+      mode: 'tasks',
+      topic: '主会话会师 · 网关与清算契约对齐',
+      phase: 'completed',
+      turnCount: 4,
+      maxTurns: 6,
+      linkedSessionIds: ['sess-e2e', 'sess-peer-be', 'sess-peer-ml'],
+      handoffReceipts: {
+        'sess-e2e': { status: 'delivered', mode: 'steer', at: '2026-12-01T08:00:00Z' },
+        'sess-peer-be': { status: 'queued', mode: 'pending-wake', pendingId: 'ph_demo_1', at: '2026-12-01T08:00:00Z' },
+      },
+      participants: [
+        { id: 'agent1', name: '[ws-gateway] 重构支付网关', avatar: 'S1', linkedSessionId: 'sess-e2e', workspaceLabel: 'ws-gateway' },
+        { id: 'agent2', name: '[ws-OrderSvc] 订单清算服务', avatar: 'S2', linkedSessionId: 'sess-peer-be', workspaceLabel: 'ws-OrderSvc' },
+        { id: 'agent3', name: '[ws-risk] 风控评分模型', avatar: 'S3', linkedSessionId: 'sess-peer-ml', workspaceLabel: 'ws-risk' },
+      ],
+      messages: [
+        { id: 'mc_1', roleId: 'agent1', roleName: '[ws-gateway] 重构支付网关', text: '网关侧已切换幂等键格式', createdAt: '2026-12-01T07:55:00Z' },
+      ],
+      synthesis: {
+        recommendedDirection: '三端统一使用 v2 幂等键并在清算侧异步落库',
+        preservedDissent: [],
+        sessionActions: [
+          { sessionId: 'sess-e2e', roleId: 'agent1', sessionTitle: '重构支付网关', workspaceLabel: 'ws-gateway', summary: '注入 X-Idempotency-V2 请求头' },
+          { sessionId: 'sess-peer-be', roleId: 'agent2', sessionTitle: '订单清算服务', workspaceLabel: 'ws-OrderSvc', summary: '校验幂等键去重表并落库' },
+        ],
+      },
+    };
+
+    const multiDispatchHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultSubTab: 'debate',
+        initialActiveDebate: convergedDebateRecord,
+        initialPendingHandoffs: [{ id: 'ph_demo_1', targetSessionId: 'sess-peer-be', debateId: 'grp_converged_1', summary: '校验幂等键去重表并落库' }],
+      }),
+    );
+    assert.match(multiDispatchHtml, /分派至勾选会话 \(2\)/);
+    assert.match(multiDispatchHtml, /仅移交当前会话/);
+    assert.match(multiDispatchHtml, /各主会话专属待办与定向分派/);
+    assert.match(multiDispatchHtml, /已送达/);
+    assert.match(multiDispatchHtml, /待唤醒送达/);
+    assert.match(multiDispatchHtml, />撤回</);
+    assert.match(multiDispatchHtml, />复制</);
+
+    const multiSessionOrch = {
+      main: { id: 'sess-e2e', title: '重构支付网关', workspaceLabel: 'ws-gateway', isTurnActive: true, turnCount: 3, recentTools: ['edit_file'] },
+      sidechats: [{ id: 'side-gw-1', parentSession: 'sess-e2e', title: '核对网关超时', isTurnActive: false, turnCount: 1 }],
+      subagents: [{ id: 'sub-gw-1', parentSession: 'sess-e2e', agentPreset: 'explore', title: '扫描重试器', isTurnActive: true, turnCount: 1 }],
+      peerMains: [
+        {
+          id: 'sess-peer-be',
+          title: '订单清算服务',
+          workspaceKey: 'ws_f6e5d4c3b2',
+          workspaceLabel: 'ws-OrderSvc',
+          isSameWorkspace: false,
+          isLive: false,
+          isTurnActive: false,
+          turnCount: 5,
+          linkedDebateIds: ['grp_converged_1'],
+          handoffReceipt: { status: 'queued', mode: 'pending-wake', pendingId: 'ph_demo_1', summary: '校验幂等键去重表并落库' },
+          companions: {
+            triggers: [{ id: 'pat_be_1', kind: 'bot', title: '自动推进清算单测', enabled: true, runCount: 2, maxRuns: 8 }],
+            sidechats: [],
+            subagents: [{ id: 'sub-be-1', parentSession: 'sess-peer-be', agentPreset: 'verifier', title: '对账回归', isTurnActive: false, turnCount: 2 }],
+            supervise: { active: true, lastVerdict: 'PASS' },
+          },
+        },
+        {
+          id: 'sess-peer-ml',
+          title: '风控评分模型',
+          workspaceKey: 'ws_1122334455',
+          workspaceLabel: 'ws-risk',
+          isSameWorkspace: false,
+          isLive: true,
+          isTurnActive: true,
+          turnCount: 4,
+          linkedDebateIds: ['grp_converged_1'],
+          handoffReceipt: { status: 'delivered', mode: 'steer' },
+          companions: {
+            triggers: [],
+            sidechats: [{ id: 'side-ml-1', parentSession: 'sess-peer-ml', title: '核查特征分布', isTurnActive: false, turnCount: 1 }],
+            subagents: [],
+            supervise: { active: false, lastVerdict: 'IDLE' },
+          },
+        },
+      ],
+      events: [],
+    };
+
+    const convMetroHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'metro',
+        initialActiveDebate: convergedDebateRecord,
+        initialSessionOrch: multiSessionOrch,
+      }),
+    );
+    assert.match(convMetroHtml, /data-multi-trunk="true"/);
+    assert.match(convMetroHtml, /dad-metro-interchange-outer/);
+    assert.match(convMetroHtml, /dad-orch-pan-shell/);
+    assert.match(convMetroHtml, /dad-wf-zoom-readout/);
+    assert.match(convMetroHtml, /\[ws-OrderSvc\] 订单清算服务/);
+    assert.match(convMetroHtml, /Bot · 自动推进清算单测/);
+    assert.match(convMetroHtml, /↳ 对账回归/);
+    assert.match(convMetroHtml, /汇聚 ×3/);
+
+    // Verify Group Convergence Hub X coordinate is strictly AFTER Supervisor Gate X coordinate in Metro!
+    const supGateMatch = /data-kind="supervise-gate"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
+    const convHubMatch = /data-kind="converged-hub"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"/.exec(convMetroHtml);
+    assert.ok(supGateMatch && convHubMatch, 'Metro must render both supervise-gate and converged-hub');
+    assert.ok(
+      Number(convHubMatch[1]) > Number(supGateMatch[1]),
+      `Converged hub X (${convHubMatch[1]}) must sit AFTER supervisor gate X (${supGateMatch[1]})`,
+    );
+
+    // Verify canonical ordering symmetry when viewing from peer session `sess-peer-be`!
+    const peerPerspectiveOrch = {
+      main: { id: 'sess-peer-be', title: '订单清算服务', workspaceLabel: 'ws-OrderSvc', isTurnActive: false, turnCount: 5 },
+      sidechats: [],
+      subagents: [{ id: 'sub-be-1', parentSession: 'sess-peer-be', agentPreset: 'verifier', title: '对账回归', isTurnActive: false, turnCount: 2 }],
+      peerMains: [
+        {
+          id: 'sess-e2e',
+          title: '重构支付网关',
+          workspaceLabel: 'ws-gateway',
+          isLive: true,
+          isTurnActive: true,
+          turnCount: 3,
+          linkedDebateIds: ['grp_converged_1'],
+          companions: {
+            triggers: [],
+            sidechats: [{ id: 'side-gw-1', parentSession: 'sess-e2e', title: '核对网关超时', isTurnActive: false, turnCount: 1 }],
+            subagents: [{ id: 'sub-gw-1', parentSession: 'sess-e2e', agentPreset: 'explore', title: '扫描重试器', isTurnActive: true, turnCount: 1 }],
+            supervise: { active: false, lastVerdict: 'IDLE' },
+          },
+        },
+        multiSessionOrch.peerMains[1],
+      ],
+      events: [],
+    };
+    const peerPerspectiveMetroHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-peer-be',
+        defaultOrchMode: 'metro',
+        initialActiveDebate: convergedDebateRecord,
+        initialSessionOrch: peerPerspectiveOrch,
+      }),
+    );
+    assert.ok(
+      convMetroHtml.indexOf('[ws-gateway]') < convMetroHtml.indexOf('[ws-OrderSvc]')
+      && convMetroHtml.indexOf('[ws-OrderSvc]') < convMetroHtml.indexOf('[ws-risk]'),
+    );
+    assert.ok(
+      peerPerspectiveMetroHtml.indexOf('[ws-gateway]') < peerPerspectiveMetroHtml.indexOf('[ws-OrderSvc]')
+      && peerPerspectiveMetroHtml.indexOf('[ws-OrderSvc]') < peerPerspectiveMetroHtml.indexOf('[ws-risk]'),
+      'Both participating sessions must see the exact same canonical corridor order',
+    );
+    assert.match(peerPerspectiveMetroHtml, /\[ws-OrderSvc\] 订单清算服务 · 当前/);
+
+    // Verify Synapse Total Star Domain: caption-free colored moon dots + `伴生 ×N` counts on planets
+    const convSynHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'synapse',
+        initialActiveDebate: convergedDebateRecord,
+        initialSessionOrch: multiSessionOrch,
+      }),
+    );
+    assert.match(convSynHtml, /data-sun-earth-moon="true"/);
+    assert.match(convSynHtml, /data-sun="true"/);
+    assert.match(convSynHtml, /data-planet="true"/);
+    assert.match(convSynHtml, /data-moon="true"/);
+    assert.match(convSynHtml, /dad-syn-moon-dot/);
+    assert.match(convSynHtml, /dad-syn-planet-orbit/);
+    assert.match(convSynHtml, /dad-syn-lunar-ring/);
+    assert.match(convSynHtml, /伴生 ×3/);
+    assert.match(convSynHtml, /伴生 ×2/);
+    assert.match(convSynHtml, /伴生 ×1/);
+    assert.doesNotMatch(convSynHtml, /dad-syn-moon-dot[\s\S]*?dad-syn-caption/);
+
+    // Verify Synapse Drilled-in Single-Session Star Domain (`initialFocusedDomainId`): expands full companion captions + `← 返回总星域`
+    const drilledSynHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'synapse',
+        initialFocusedDomainId: 'sess-peer-be',
+        initialActiveDebate: convergedDebateRecord,
+        initialSessionOrch: multiSessionOrch,
+      }),
+    );
+    assert.match(drilledSynHtml, /dad-syn-back-btn/);
+    assert.match(drilledSynHtml, /← 返回总星域/);
+    assert.match(drilledSynHtml, /自动推进清算单测/);
+    assert.match(drilledSynHtml, /对账回归/);
+    assert.match(drilledSynHtml, /独立执行督导/);
+
+    const convGraphHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'graph',
+        initialActiveDebate: convergedDebateRecord,
+        initialSessionOrch: multiSessionOrch,
+      }),
+    );
+    assert.match(convGraphHtml, /data-orbital="true"/);
+    assert.match(convGraphHtml, /data-orbital-tier="sun"/);
+    assert.match(convGraphHtml, /dad-wf-orbit-guide/);
+    assert.match(convGraphHtml, /dad-wf-cluster-pod/);
+    assert.match(convGraphHtml, /data-kind="peer-main"/);
+    assert.match(convGraphHtml, /ws-OrderSvc · 订单清算服务/);
   } finally {
     await rm(tmpCwd, { recursive: true, force: true });
   }

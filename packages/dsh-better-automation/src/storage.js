@@ -255,7 +255,10 @@ export function formatDebateMarkdown(record) {
   if (record.mode === 'tasks' && Array.isArray(record.participants) && record.participants.length > 0) {
     lines.push('## 群成员分工清单', '');
     for (const p of record.participants) {
-      lines.push(`- **${p.name}** (\`@${p.id}\`)：${p.task || p.description || '-'}`);
+      const sessionTag = p.linkedSessionId
+        ? ` [主会话${p.workspaceLabel ? ` · ${p.workspaceLabel}` : ''}]`
+        : '';
+      lines.push(`- **${p.name}**${sessionTag} (\`@${p.id}\`)：${p.task || p.description || '-'}`);
     }
     lines.push('');
   }
@@ -298,6 +301,19 @@ export function formatDebateMarkdown(record) {
   if (record.synthesis) {
     const syn = record.synthesis;
     lines.push('## 三、群小结', '', syn.recommendedDirection || '(待生成)', '');
+    if (Array.isArray(syn.sessionActions) && syn.sessionActions.length > 0) {
+      lines.push('### 各参会主会话专属执行事项', '');
+      for (const act of syn.sessionActions) {
+        const receipt = act.sessionId && record.handoffReceipts?.[act.sessionId];
+        const statusTag = receipt?.status === 'delivered'
+          ? '（已送达）'
+          : receipt?.status === 'queued'
+            ? '（待唤醒送达）'
+            : '';
+        lines.push(`- **${act.sessionTitle || act.roleId || act.sessionId}**${statusTag}：${act.summary || '-'}`);
+      }
+      lines.push('');
+    }
     if (Array.isArray(syn.preservedDissent) && syn.preservedDissent.length > 0) {
       lines.push('### 待留意的分歧与风险', '');
       for (const dis of syn.preservedDissent) lines.push(`- ${dis}`);
@@ -310,6 +326,19 @@ export function formatDebateMarkdown(record) {
   return `${lines.join('\n').trim()}\n`;
 }
 
+function dedupeWorkspacePaths(cwds = []) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of cwds) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const key = normalizeQueuePathKey(raw.trim());
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(raw.trim());
+  }
+  return out;
+}
+
 export async function saveDebateRecord(cwd, record) {
   const root = workspaceDebateRoot(cwd);
   if (!root) throw new Error('Workspace cwd is required to save debate record');
@@ -317,15 +346,85 @@ export async function saveDebateRecord(cwd, record) {
   const safeId = sanitizeFileSegment(record.id);
   const jsonPath = path.join(debatesDir, `${safeId}.json`);
   const mdPath = path.join(debatesDir, `${safeId}.md`);
+  // Omit transient runtime `cwd` so persisted JSON never leaks local filesystem paths across mirrored workspaces.
+  const { cwd: _runtimeCwd, ...serializable } = record || {};
   await Promise.all([
-    writeAtomicJson(jsonPath, record),
-    writeAtomicText(mdPath, formatDebateMarkdown(record)),
+    writeAtomicJson(jsonPath, serializable),
+    writeAtomicText(mdPath, formatDebateMarkdown(serializable)),
   ]);
   return {
     jsonPath,
     mdPath,
     relMdPath: path.posix.join('.agents/debate/debates', `${safeId}.md`),
   };
+}
+
+const CONVERGED_DEBATES_DIR = 'converged-debates';
+
+export function isMultiSessionConvergedRecord(record) {
+  if (!record || typeof record !== 'object' || record.patrol) return false;
+  const ids = new Set();
+  if (typeof record.sessionId === 'string' && record.sessionId.trim()) {
+    ids.add(record.sessionId.trim());
+  }
+  if (Array.isArray(record.linkedSessionIds)) {
+    for (const sid of record.linkedSessionIds) {
+      if (typeof sid === 'string' && sid.trim()) ids.add(sid.trim());
+    }
+  }
+  if (Array.isArray(record.participants)) {
+    for (const p of record.participants) {
+      if (typeof p?.linkedSessionId === 'string' && p.linkedSessionId.trim()) {
+        ids.add(p.linkedSessionId.trim());
+      }
+    }
+  }
+  return ids.size >= 2;
+}
+
+export function doesRecordInvolveSession(record, sessionId = '') {
+  const sid = String(sessionId ?? '').trim();
+  if (!record || typeof record !== 'object') return false;
+  if (!sid) return true;
+  if (record.sessionId === sid) return true;
+  if (Array.isArray(record.linkedSessionIds) && record.linkedSessionIds.includes(sid)) return true;
+  if (Array.isArray(record.participants) && record.participants.some(p => p?.linkedSessionId === sid)) return true;
+  return false;
+}
+
+export async function saveConvergedDebateMirror(record, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  if (!isMultiSessionConvergedRecord(record) || !record?.id) return null;
+  const safeId = sanitizeFileSegment(record.id);
+  const jsonPath = path.join(globalDir, CONVERGED_DEBATES_DIR, `${safeId}.json`);
+  const { cwd: _runtimeCwd, ...serializable } = record;
+  await writeAtomicJson(jsonPath, serializable);
+  return jsonPath;
+}
+
+export async function readConvergedDebateMirror(debateId, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const safeId = sanitizeFileSegment(debateId);
+  if (!safeId) return null;
+  const jsonPath = path.join(globalDir, CONVERGED_DEBATES_DIR, `${safeId}.json`);
+  return readJsonSafe(jsonPath, null);
+}
+
+export async function deleteConvergedDebateMirror(debateId, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const safeId = sanitizeFileSegment(debateId);
+  if (!safeId) return false;
+  const jsonPath = path.join(globalDir, CONVERGED_DEBATES_DIR, `${safeId}.json`);
+  await rm(jsonPath, { force: true }).catch(() => {});
+  return true;
+}
+
+export async function saveDebateRecordAcrossWorkspaces(cwds, record, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const uniqueCwds = dedupeWorkspacePaths(cwds);
+  const tasks = uniqueCwds.map(c => saveDebateRecord(c, record));
+  if (isMultiSessionConvergedRecord(record)) {
+    tasks.push(saveConvergedDebateMirror(record, { globalDir }));
+  }
+  if (tasks.length === 0) return [];
+  const results = await Promise.all(tasks);
+  return results.slice(0, uniqueCwds.length);
 }
 
 export async function readDebateRecord(cwd, debateId) {
@@ -343,6 +442,16 @@ export async function deleteDebateRecord(cwd, debateId) {
   await Promise.all([
     rm(path.join(debatesDir, `${safeId}.json`), { force: true }),
     rm(path.join(debatesDir, `${safeId}.md`), { force: true }),
+  ]);
+  return true;
+}
+
+export async function deleteDebateRecordAcrossWorkspaces(cwds, debateId, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  if (!debateId) return false;
+  const uniqueCwds = dedupeWorkspacePaths(cwds);
+  await Promise.all([
+    ...uniqueCwds.map(c => deleteDebateRecord(c, debateId).catch(() => false)),
+    deleteConvergedDebateMirror(debateId, { globalDir }),
   ]);
   return true;
 }
@@ -382,6 +491,62 @@ export async function listDebateRecords(cwd, limit = 15) {
   } catch {
     return [];
   }
+}
+
+async function listConvergedDebateMirrors(sessionId = '', { limit = 20, globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const dirPath = path.join(globalDir, CONVERGED_DEBATES_DIR);
+  try {
+    const rawNames = await readdir(dirPath);
+    const now = Date.now();
+    const jsonNames = [];
+    await Promise.all(rawNames.map(async (name) => {
+      if (name.includes('.tmp-') || name.startsWith('.')) {
+        if (name.includes('.tmp-')) {
+          const fullTmp = path.join(dirPath, name);
+          const info = await stat(fullTmp).catch(() => null);
+          if (info && now - info.mtimeMs > STALE_TMP_AGE_MS) {
+            await rm(fullTmp, { force: true }).catch(() => {});
+          }
+        }
+        return;
+      }
+      if (name.endsWith('.json')) jsonNames.push(name);
+    }));
+    const stats = await Promise.all(jsonNames.map(async (name) => {
+      const full = path.join(dirPath, name);
+      const info = await stat(full).catch(() => null);
+      return info ? { full, mtimeMs: info.mtimeMs } : null;
+    }));
+    const sorted = stats.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit * 2);
+    const loaded = (await Promise.all(sorted.map(item => readJsonSafe(item.full, null)))).filter(Boolean);
+    return loaded.filter(rec => doesRecordInvolveSession(rec, sessionId)).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+export async function listSessionDebateRecords(cwd, sessionId = '', { limit = 15, globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const [wsRecords, convergedMirrors] = await Promise.all([
+    cwd ? listDebateRecords(cwd, limit) : [],
+    sessionId ? listConvergedDebateMirrors(sessionId, { limit, globalDir }) : [],
+  ]);
+  const byId = new Map();
+  for (const rec of [...wsRecords, ...convergedMirrors]) {
+    if (!rec?.id) continue;
+    const prev = byId.get(rec.id);
+    if (!prev) {
+      byId.set(rec.id, rec);
+      continue;
+    }
+    const prevTs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+    const nextTs = Date.parse(rec.updatedAt || rec.createdAt || '') || 0;
+    if (nextTs >= prevTs) {
+      byId.set(rec.id, rec);
+    }
+  }
+  return [...byId.values()]
+    .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0))
+    .slice(0, limit);
 }
 
 const DEFAULT_IMMUTABLE_PATHS = Object.freeze([
@@ -590,4 +755,64 @@ export async function appendLedgerEntry(cwd, entry) {
   const allEntries = await readLedgerEntries(cwd, 100);
   await writeAtomicText(mdPath, formatLedgerMarkdown(allEntries));
   return record;
+}
+
+const PENDING_HANDOFFS_FILE = 'pending-handoffs.json';
+
+export async function readPendingHandoffs({ globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const filePath = path.join(globalDir, PENDING_HANDOFFS_FILE);
+  const raw = await readJsonSafe(filePath, { items: [] });
+  return Array.isArray(raw?.items) ? raw.items.filter(it => it && typeof it.targetSessionId === 'string') : [];
+}
+
+export async function enqueuePendingHandoff(item, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  if (!item?.targetSessionId || !item?.prompt) return null;
+  const filePath = path.join(globalDir, PENDING_HANDOFFS_FILE);
+  const current = await readPendingHandoffs({ globalDir });
+  const entry = {
+    id: item.id || `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    targetSessionId: String(item.targetSessionId).trim(),
+    debateId: String(item.debateId || '').trim(),
+    topic: String(item.topic || '').trim(),
+    workspaceLabel: String(item.workspaceLabel || '').trim(),
+    sessionTitle: String(item.sessionTitle || '').trim(),
+    summary: String(item.summary || '').trim(),
+    prompt: String(item.prompt).trim(),
+    createdAt: item.createdAt || new Date().toISOString(),
+  };
+  // Replace any older pending handoff from the same debate to the same session
+  const filtered = current.filter(
+    x => !(x.targetSessionId === entry.targetSessionId && x.debateId && x.debateId === entry.debateId),
+  );
+  const next = [...filtered, entry].slice(-80);
+  await writeAtomicJson(filePath, { version: 1, items: next });
+  return entry;
+}
+
+export async function removePendingHandoff({ id = '', targetSessionId = '', debateId = '' } = {}, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const filePath = path.join(globalDir, PENDING_HANDOFFS_FILE);
+  const current = await readPendingHandoffs({ globalDir });
+  const next = current.filter((x) => {
+    if (id && x.id === id) return false;
+    if (targetSessionId && debateId && x.targetSessionId === targetSessionId && x.debateId === debateId) return false;
+    if (targetSessionId && !debateId && !id && x.targetSessionId === targetSessionId) return false;
+    return true;
+  });
+  if (next.length !== current.length) {
+    await writeAtomicJson(filePath, { version: 1, items: next });
+    return true;
+  }
+  return false;
+}
+
+export async function consumePendingHandoffsForSession(targetSessionId, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const sid = String(targetSessionId ?? '').trim();
+  if (!sid) return [];
+  const filePath = path.join(globalDir, PENDING_HANDOFFS_FILE);
+  const current = await readPendingHandoffs({ globalDir });
+  const matched = current.filter(x => x.targetSessionId === sid);
+  if (matched.length === 0) return [];
+  const remaining = current.filter(x => x.targetSessionId !== sid);
+  await writeAtomicJson(filePath, { version: 1, items: remaining });
+  return matched;
 }

@@ -326,61 +326,108 @@ export function buildTaskParticipants(agentTasks = []) {
     .map((item) => {
       if (typeof item === 'string') return { task: item.trim() };
       if (!item || typeof item !== 'object') return null;
+      const linkedSessionId = typeof item.linkedSessionId === 'string' ? item.linkedSessionId.trim() : '';
+      const sessionTitle = typeof item.sessionTitle === 'string' ? item.sessionTitle.trim() : '';
+      const workspaceKey = typeof item.workspaceKey === 'string' ? item.workspaceKey.trim() : '';
+      const workspaceLabel = typeof item.workspaceLabel === 'string' ? item.workspaceLabel.trim() : '';
+      const rawTask = String(item.task ?? '').trim();
+      const effectiveTask = rawTask || (
+        linkedSessionId
+          ? '基于本主会话既有上下文、代码进展与边界条件参与跨会话协同对表'
+          : ''
+      );
+      const rawOverride = item.route ?? item.routeOverride;
       return {
         id: typeof item.id === 'string' ? item.id.trim() : '',
         name: typeof item.name === 'string' ? item.name.trim() : '',
         avatar: typeof item.avatar === 'string' ? item.avatar.trim() : '',
         badge: typeof item.badge === 'string' ? item.badge.trim() : '',
-        task: String(item.task ?? '').trim(),
+        task: effectiveTask,
+        hasExplicitTask: Boolean(rawTask),
+        linkedSessionId,
+        sessionTitle,
+        workspaceKey,
+        workspaceLabel,
+        isSkeptic: Boolean(item.isSkeptic),
         systemPrompt: typeof item.systemPrompt === 'string' ? item.systemPrompt.trim() : '',
-        route: item.route && typeof item.route === 'object' && item.route.provider && item.route.model
-          ? { provider: String(item.route.provider).trim(), model: String(item.route.model).trim() }
+        route: rawOverride && typeof rawOverride === 'object' && rawOverride.provider && rawOverride.model
+          ? { provider: String(rawOverride.provider).trim(), model: String(rawOverride.model).trim() }
           : null,
       };
     })
-    .filter(item => item && item.task);
+    .filter(item => item && (item.task || item.linkedSessionId));
 
   const isSingle = validItems.length === 1;
   const overviewLines = isSingle
     ? ''
     : validItems
-      .map((it, idx) => `- @${it.id || `agent${idx + 1}`}（${it.name || `智能体 ${idx + 1}`}）：${it.task}`)
+      .map((it, idx) => {
+        const defaultName = it.linkedSessionId
+          ? (it.sessionTitle || it.name || `主会话 ${idx + 1}`)
+          : (it.name || `智能体 ${idx + 1}`);
+        const wsPrefix = it.workspaceLabel ? `[${it.workspaceLabel}] ` : '';
+        return `- @${it.id || `agent${idx + 1}`}（${wsPrefix}${defaultName}）：${it.task}`;
+      })
       .join('\n');
 
   return validItems.slice(0, 7).map((it, idx) => {
     const num = idx + 1;
-    const id = it.id || `agent${num}`;
-    const name = it.name || `智能体 ${num}`;
-    const avatar = it.avatar || `A${num}`;
-    const shortTag = it.badge || it.task.replace(/\s+/g, ' ').slice(0, 10);
-    const systemPrompt = it.systemPrompt || (isSingle
+    const id = it.id || (it.isSkeptic ? `skeptic_${num}` : `agent${num}`);
+    const baseSessionName = it.sessionTitle || it.name || `主会话 ${num}`;
+    const name = it.linkedSessionId
+      ? (it.workspaceLabel && !baseSessionName.startsWith('[')
+        ? `[${it.workspaceLabel}] ${baseSessionName}`
+        : baseSessionName)
+      : (it.name || (it.isSkeptic ? '红队审视员' : `智能体 ${num}`));
+    const avatar = it.avatar || (it.linkedSessionId ? `S${num}` : (it.isSkeptic ? '红' : `A${num}`));
+    const shortTag = it.badge || (
+      it.linkedSessionId
+        ? (it.workspaceLabel || 'SESSION').slice(0, 12)
+        : (it.isSkeptic ? 'RED-TEAM' : it.task.replace(/\s+/g, ' ').slice(0, 10))
+    );
+
+    const systemPrompt = it.systemPrompt || (it.linkedSessionId
       ? [
-        `你是专注目标核查与执行跟进的「${name}」（@${id}）。`,
-        `**核心任务与目标**：${it.task}`,
-        '\n执行与输出准则：',
-        '1. 先基于只读取证核实工作区真实代码、配置、日志或主对话状态，事实陈述标注 `[Verified: path#Lx-Ly]`，严禁凭空猜测或伪造行号。',
-        '2. 表达直接精炼，直奔核查结论与具体依据，拒绝客套套话与冗余八股。',
-      ].join('\n')
-      : [
-        `你是群聊协作中的「${name}」（@${id}），无需扮演任何虚拟头衔，只需专注执行分配给你的具体工作并与群内其他智能体直接沟通协作。`,
-        `**分配给你的核心任务**：${it.task}`,
-        overviewLines ? `\n**本群全员分工一览**：\n${overviewLines}` : '',
-        '\n协作与发言准则：',
-        '1. 先基于只读取证核实工作区真实代码、配置或日志并标注 `[Verified: path#Lx-Ly]`，推演假设显式标注 `[Hypothesis]`。',
-        '2. 表达简练直接，像在技术群聊里对表一样说清结论与依据，拒绝客套套话；若其他成员的分析与你负责的部分存在接口冲突、边界遗漏或判断分歧，直接在消息里 `@对方ID`（如 `@agent1`）指出并核对。',
-      ].filter(Boolean).join('\n'));
+        `你是已有主会话「${name}」（@${id}）在跨会话群聊中的上下文代表席位（Context Representative）。`,
+        `**本轮协同关注重点**：${it.task}`,
+        overviewLines ? `\n**本群参会席位与分工一览**：\n${overviewLines}` : '',
+        '\n参会与发言准则：',
+        '1. 严格立足 `<linked_session_context>` 中你所代表主会话的真实历史进展、已改模块与所属工作区只读取证结果发言；事实陈述标注 `[Verified: path#Lx-Ly]`，推演标注 `[Hypothesis]`。',
+        '2. 主动核对跨会话/跨工作区的接口契约、数据结构、配置依赖或改动冲突；发现与其他席位存在不兼容或遗漏时，直接在消息末尾 `@对方ID`（如 `@agent1`）对表。',
+        '3. 表达简练直接，拒绝客套寒暄与无依据附和。',
+      ].filter(Boolean).join('\n')
+      : isSingle
+        ? [
+          `你是专注目标核查与执行跟进的「${name}」（@${id}）。`,
+          `**核心任务与目标**：${it.task}`,
+          '\n执行与输出准则：',
+          '1. 先基于只读取证核实工作区真实代码、配置、日志或主对话状态，事实陈述标注 `[Verified: path#Lx-Ly]`，严禁凭空猜测或伪造行号。',
+          '2. 表达直接精炼，直奔核查结论与具体依据，拒绝客套套话与冗余八股。',
+        ].join('\n')
+        : [
+          `你是群聊协作中的「${name}」（@${id}），${it.isSkeptic ? '默认站在严苛红队审视立场证伪漏洞与边界风险。' : '只需专注执行分配给你的具体工作并与群内其他智能体直接沟通协作。'}`,
+          `**分配给你的核心任务**：${it.task}`,
+          overviewLines ? `\n**本群全员分工一览**：\n${overviewLines}` : '',
+          '\n协作与发言准则：',
+          '1. 先基于只读取证核实工作区真实代码、配置或日志并标注 `[Verified: path#Lx-Ly]`，推演假设显式标注 `[Hypothesis]`。',
+          '2. 表达简练直接，像在技术群聊里对表一样说清结论与依据，拒绝客套套话；若其他成员的分析与你负责的部分存在接口冲突、边界遗漏或判断分歧，直接在消息里 `@对方ID`（如 `@agent1`）指出并核对。',
+        ].filter(Boolean).join('\n'));
 
     return {
       id,
       name,
-      nameEn: `Agent ${num}`,
+      nameEn: it.linkedSessionId ? `Session ${num}` : `Agent ${num}`,
       avatar,
       badge: shortTag,
       task: it.task,
+      linkedSessionId: it.linkedSessionId || '',
+      sessionTitle: it.sessionTitle || '',
+      workspaceKey: it.workspaceKey || '',
+      workspaceLabel: it.workspaceLabel || '',
       routeOverride: it.route || null,
       domain: 'tasks',
       isModerator: false,
-      isSkeptic: false,
+      isSkeptic: Boolean(it.isSkeptic),
       isSupervisor: false,
       description: it.task,
       systemPrompt,
@@ -402,8 +449,12 @@ export function resolveDebateRoster({
   const baseModerator = byId.get('moderator');
 
   const isTaskMode = mode === 'tasks'
-    || (Array.isArray(agentTasks) && agentTasks.some(t => String(typeof t === 'string' ? t : t?.task || '').trim()))
-    || (Array.isArray(storedParticipants) && storedParticipants.some(p => p?.task));
+    || (Array.isArray(agentTasks) && agentTasks.some(t => (
+      typeof t === 'string'
+        ? Boolean(t.trim())
+        : Boolean(String(t?.task || t?.linkedSessionId || '').trim())
+    )))
+    || (Array.isArray(storedParticipants) && storedParticipants.some(p => p?.task || p?.linkedSessionId));
 
   if (isTaskMode) {
     const sourceTasks = Array.isArray(agentTasks) && agentTasks.length > 0
@@ -473,6 +524,7 @@ export function resolveDebateRoster({
 export function buildTopicFocusedSystemPrompt(role, {
   topic = '',
   workspaceBrief = '',
+  linkedSessionDigest = '',
   antiSycophancyExtra = '',
   lightweight = false,
 } = {}) {
@@ -495,7 +547,9 @@ export function buildTopicFocusedSystemPrompt(role, {
   if (topic) {
     blocks.push('', `<current_debate_topic>\n${topic.trim()}\n</current_debate_topic>`);
   }
-  if (workspaceBrief) {
+  if (linkedSessionDigest) {
+    blocks.push('', `<linked_session_context>\n${linkedSessionDigest.trim()}\n</linked_session_context>`);
+  } else if (workspaceBrief) {
     blocks.push('', `<workspace_snapshot>\n${workspaceBrief.trim()}\n</workspace_snapshot>`);
   }
   if (antiSycophancyExtra) {

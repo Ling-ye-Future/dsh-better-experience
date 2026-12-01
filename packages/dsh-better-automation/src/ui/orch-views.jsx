@@ -1,13 +1,13 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   CountdownBadge,
-  GUARDRAIL_LABEL_KEYS,
-  GUARDRAIL_ORDER,
   getDebatePhaseLabel,
   isDebatePhaseRunning,
 } from './shared.jsx';
 
 export const BASE_ACTIONABLE_KINDS = new Set(['bot', 'patrol', 'group', 'supervise']);
+export const CANVAS_MIN_SCALE = 0.4;
+export const CANVAS_MAX_SCALE = 2.4;
 
 export function cleanDisplayTitle(raw) {
   return String(raw ?? '')
@@ -56,11 +56,429 @@ export function openOrchestrationNode(node, handlers = {}) {
 
   if (node.kind === 'bot' || node.kind === 'patrol') onOpenAuto?.(node.item.id);
   else if (node.kind === 'group') onOpenCollab?.(node.group.id);
+  else if (node.kind === 'peer-main' && node.linkedDebateId) onOpenCollab?.(node.linkedDebateId);
+  else if ((node.kind === 'peer-bot' || node.kind === 'peer-patrol' || node.kind === 'peer-supervise') && node.linkedDebateId) {
+    onOpenCollab?.(node.linkedDebateId);
+  }
   else if (node.kind === 'supervise') onOpenSupervise?.();
   else if (node.kind === 'sidechat' && node.sidechat) onOpenSidechat?.(node.sidechat.id, node.sidechat.title);
   else if (node.kind === 'subagent' && node.subagent) onOpenSubagent?.(node.subagent.id, node.subagent.parentSession);
   else if (node.kind === 'placeholder') onOpenQuickSetup?.('bot');
   else if (node.kind === 'main' && node.latestCheckpoint) onLocateMainCheckpoint?.(node.latestCheckpoint);
+}
+
+export function CanvasViewportToolbar({
+  t,
+  scale = 1,
+  onZoomOut,
+  onZoomIn,
+  onReset,
+  extraButtons = null,
+}) {
+  return (
+    <div
+      className="dad-wf-toolbar"
+      onPointerDown={e => e.stopPropagation()}
+      onClick={e => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        className="dad-btn-ghost dad-btn-xs"
+        title={t('orchZoomOutTitle')}
+        aria-label="zoom out"
+        onClick={onZoomOut}
+      >
+        −
+      </button>
+      <span className="dad-wf-zoom-readout">{Math.round(scale * 100)}%</span>
+      <button
+        type="button"
+        className="dad-btn-ghost dad-btn-xs"
+        title={t('orchZoomInTitle')}
+        aria-label="zoom in"
+        onClick={onZoomIn}
+      >
+        +
+      </button>
+      <button
+        type="button"
+        className="dad-btn-ghost dad-btn-xs"
+        onClick={onReset}
+      >
+        {t('orchFitView')}
+      </button>
+      {extraButtons}
+    </div>
+  );
+}
+
+export function useCanvasViewport({
+  shellRef,
+  worldW = 640,
+  worldH = 320,
+  minScale = CANVAS_MIN_SCALE,
+  maxScale = CANVAS_MAX_SCALE,
+  fitPadding = 12,
+  autoFitKey = '',
+  resetOnKeyChange = false,
+  onBlankClick = null,
+}) {
+  const [viewport, setViewport] = useState({ x: 0, y: 0, scale: 1 });
+  const [isPanning, setIsPanning] = useState(false);
+  const panRef = useRef(null);
+  const userAdjustedRef = useRef(false);
+  const prevAutoFitKeyRef = useRef(autoFitKey);
+  const suppressClickUntilRef = useRef(0);
+
+  const fitView = useCallback(() => {
+    const el = shellRef.current;
+    if (!el) {
+      setViewport({ x: 0, y: 0, scale: 1 });
+      return;
+    }
+    const cw = el.clientWidth || worldW;
+    const ch = el.clientHeight || worldH;
+    const gw = Math.max(180, worldW);
+    const gh = Math.max(140, worldH);
+    const rawScale = Math.min(
+      (cw - fitPadding * 2) / gw,
+      (ch - fitPadding * 2) / gh,
+    );
+    const scale = Number(Math.min(1, Math.max(Math.max(minScale, 0.45), rawScale)).toFixed(3));
+    const x = Math.round((cw - gw * scale) / 2);
+    const y = Math.round((ch - gh * scale) / 2);
+    setViewport({ x, y, scale });
+  }, [shellRef, worldW, worldH, fitPadding, minScale]);
+
+  useEffect(() => {
+    if (resetOnKeyChange && prevAutoFitKeyRef.current !== autoFitKey) {
+      prevAutoFitKeyRef.current = autoFitKey;
+      userAdjustedRef.current = false;
+    }
+    if (!userAdjustedRef.current) {
+      fitView();
+    }
+  }, [autoFitKey, resetOnKeyChange, fitView]);
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => {
+      if (!userAdjustedRef.current) fitView();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [shellRef, fitView]);
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return undefined;
+    const onWheel = (ev) => {
+      ev.preventDefault();
+      userAdjustedRef.current = true;
+      const rect = el.getBoundingClientRect();
+      const cx = ev.clientX - rect.left;
+      const cy = ev.clientY - rect.top;
+      setViewport((prev) => {
+        const factor = ev.deltaY < 0 ? 1.11 : 0.9;
+        const nextScale = Math.min(maxScale, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
+        const ratio = nextScale / prev.scale;
+        return {
+          scale: nextScale,
+          x: Math.round(cx - (cx - prev.x) * ratio),
+          y: Math.round(cy - (cy - prev.y) * ratio),
+        };
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [shellRef, minScale, maxScale]);
+
+  const zoomBy = useCallback((factor) => {
+    const el = shellRef.current;
+    const cw = (el?.clientWidth || worldW) / 2;
+    const ch = (el?.clientHeight || worldH) / 2;
+    userAdjustedRef.current = true;
+    setViewport((prev) => {
+      const nextScale = Math.min(maxScale, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
+      const ratio = nextScale / prev.scale;
+      return {
+        scale: nextScale,
+        x: Math.round(cw - (cw - prev.x) * ratio),
+        y: Math.round(ch - (ch - prev.y) * ratio),
+      };
+    });
+  }, [shellRef, worldW, worldH, minScale, maxScale]);
+
+  const resetView = useCallback(() => {
+    userAdjustedRef.current = false;
+    fitView();
+  }, [fitView]);
+
+  const onPointerDown = useCallback((ev) => {
+    if (ev.button !== undefined && ev.button !== 0) return;
+    if (ev.target?.closest?.('.dad-wf-toolbar, .dad-hud-bar, .dad-syn-back-btn')) return;
+    panRef.current = {
+      pointerId: ev.pointerId,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      origX: viewport.x,
+      origY: viewport.y,
+      moved: false,
+      captured: false,
+    };
+  }, [viewport.x, viewport.y]);
+
+  const onPointerMove = useCallback((ev) => {
+    const p = panRef.current;
+    if (!p) return;
+    const dx = ev.clientX - p.startX;
+    const dy = ev.clientY - p.startY;
+    if (!p.moved && Math.hypot(dx, dy) >= 4) {
+      p.moved = true;
+      userAdjustedRef.current = true;
+      setIsPanning(true);
+      if (!p.captured && p.pointerId !== undefined) {
+        try {
+          shellRef.current?.setPointerCapture?.(p.pointerId);
+          p.captured = true;
+        } catch {
+          // Ignore optional pointer capture failure.
+        }
+      }
+    }
+    if (p.moved) {
+      setViewport(prev => ({
+        ...prev,
+        x: Math.round(p.origX + dx),
+        y: Math.round(p.origY + dy),
+      }));
+    }
+  }, [shellRef]);
+
+  const onPointerUp = useCallback((ev) => {
+    const p = panRef.current;
+    panRef.current = null;
+    if (!p) return;
+    if (p.captured && p.pointerId !== undefined) {
+      try {
+        shellRef.current?.releasePointerCapture?.(p.pointerId);
+      } catch {
+        // Ignore release error.
+      }
+    }
+    setIsPanning(false);
+    if (p.moved) {
+      suppressClickUntilRef.current = Date.now() + 140;
+    } else if (!ev.target?.closest?.('.dad-syn-node, .dad-metro-stop, .dad-wf-toolbar, .dad-syn-back-btn')) {
+      onBlankClick?.();
+    }
+  }, [shellRef, onBlankClick]);
+
+  const onClickCapture = useCallback((ev) => {
+    if (Date.now() < suppressClickUntilRef.current) {
+      ev.stopPropagation();
+      ev.preventDefault();
+    }
+  }, []);
+
+  return {
+    viewport,
+    isPanning,
+    zoomBy,
+    resetView,
+    bindCanvasHandlers: {
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel: onPointerUp,
+      onClickCapture,
+    },
+  };
+}
+
+function normalizeTriggerEntry(tr) {
+  const isBot = typeof tr.isBot === 'boolean' ? tr.isBot : tr.kind === 'bot';
+  const patrolEnabled = typeof tr.patrolEnabled === 'boolean' ? tr.patrolEnabled : Boolean(tr.enabled);
+  const patrolRunCount = tr.patrolRunCount ?? tr.runCount ?? 0;
+  const patrolMaxRuns = tr.patrolMaxRuns ?? tr.maxRuns ?? 0;
+  return {
+    ...tr,
+    isBot,
+    kind: isBot ? 'bot' : 'patrol',
+    topic: tr.topic ?? tr.title ?? '',
+    patrolEnabled,
+    enabled: patrolEnabled,
+    running: Boolean(tr.running),
+    patrolRunCount,
+    runCount: patrolRunCount,
+    patrolMaxRuns,
+    maxRuns: patrolMaxRuns,
+    nextRunAt: tr.nextRunAt || null,
+    lastVerdict: tr.lastVerdict || '',
+    targetChannel: tr.targetChannel || 'main',
+    targetDebateId: tr.targetDebateId || '',
+  };
+}
+
+/**
+ * Produces a deterministic, cross-session-identical ordered list of participating main session units
+ * whenever a multi-main-session converged group chat exists.
+ */
+export function resolveCanonicalSessionUnits({
+  sessionId = '',
+  mainInfo = null,
+  triggerItems = [],
+  sidechats = [],
+  subagents = [],
+  superviseState = null,
+  activeVerdict = 'IDLE',
+  contractObjective = '',
+  contractSourceId = '',
+  recentAudits = [],
+  peerMains = [],
+  canonicalMainSessions = [],
+  groupItems = [],
+}) {
+  const effectiveSessionId = sessionId || mainInfo?.id || '';
+  const latestAudit = Array.isArray(recentAudits) && recentAudits.length > 0 ? recentAudits[0] : null;
+
+  const convergedGroup = groupItems.find((g) => {
+    const lIds = Array.isArray(g?.linkedSessionIds) ? g.linkedSessionIds : [];
+    const peerHit = peerMains.some(pm => pm?.linkedDebateIds?.includes(g?.id));
+    return lIds.length >= 2 || peerHit;
+  }) || null;
+
+  const hasConvergence = Boolean(
+    convergedGroup && (peerMains.length > 0 || canonicalMainSessions.length >= 2),
+  );
+  if (!hasConvergence) {
+    return { hasConvergence: false, convergedGroup: null, units: [] };
+  }
+
+  const canonicalLookup = new Map();
+  for (const c of canonicalMainSessions) {
+    if (c?.id) canonicalLookup.set(c.id, c);
+  }
+  const peerLookup = new Map();
+  for (const p of peerMains) {
+    if (p?.id) peerLookup.set(p.id, p);
+  }
+
+  const orderedIds = [];
+  const pushId = (rawId) => {
+    const id = String(rawId ?? '').trim();
+    if (id && !orderedIds.includes(id)) orderedIds.push(id);
+  };
+
+  if (canonicalMainSessions.length >= 2) {
+    for (const c of canonicalMainSessions) pushId(c?.id);
+  } else {
+    if (convergedGroup.sessionId) pushId(convergedGroup.sessionId);
+    for (const pb of (convergedGroup.participantsBrief || [])) {
+      if (pb?.linkedSessionId) pushId(pb.linkedSessionId);
+    }
+    for (const lid of (convergedGroup.linkedSessionIds || [])) {
+      pushId(lid);
+    }
+    if (effectiveSessionId) pushId(effectiveSessionId);
+    for (const pm of peerMains) pushId(pm?.id);
+  }
+
+  const selfCanonical = effectiveSessionId ? canonicalLookup.get(effectiveSessionId) : null;
+  const ownFilteredTriggers = triggerItems
+    .filter(it => !it?.sessionId || !effectiveSessionId || it.sessionId === effectiveSessionId)
+    .map(normalizeTriggerEntry);
+  const selfTriggers = (selfCanonical?.companions?.triggers?.length ? selfCanonical.companions.triggers : ownFilteredTriggers)
+    .map(normalizeTriggerEntry);
+
+  const selfReceipt = selfCanonical?.handoffReceipt
+    || mainInfo?.handoffReceipt
+    || (effectiveSessionId && convergedGroup.handoffReceipts?.[effectiveSessionId]
+      ? { ...convergedGroup.handoffReceipts[effectiveSessionId], debateId: convergedGroup.id }
+      : null);
+
+  const selfUnit = effectiveSessionId ? {
+    id: effectiveSessionId,
+    isCurrent: true,
+    title: mainInfo?.title || selfCanonical?.title || '',
+    workspaceKey: mainInfo?.workspaceKey || selfCanonical?.workspaceKey || '',
+    workspaceLabel: mainInfo?.workspaceLabel || selfCanonical?.workspaceLabel || '',
+    isLive: true,
+    isTurnActive: Boolean(mainInfo?.isTurnActive ?? selfCanonical?.isTurnActive),
+    turnCount: Number(mainInfo?.turnCount ?? selfCanonical?.turnCount) || 0,
+    recentTools: (mainInfo?.recentTools?.length ? mainInfo.recentTools : selfCanonical?.recentTools) || [],
+    askedUser: Boolean(mainInfo?.askedUser ?? selfCanonical?.askedUser),
+    exitedPlan: Boolean(mainInfo?.exitedPlan ?? selfCanonical?.exitedPlan),
+    planActive: Boolean(mainInfo?.planActive ?? selfCanonical?.planActive),
+    botPending: Boolean(mainInfo?.botPending ?? selfCanonical?.botPending),
+    linkedDebateIds: selfCanonical?.linkedDebateIds?.length ? selfCanonical.linkedDebateIds : [convergedGroup.id],
+    handoffReceipt: selfReceipt,
+    triggers: selfTriggers,
+    sidechats: sidechats.length > 0 ? sidechats : (selfCanonical?.companions?.sidechats || []),
+    subagents: subagents.length > 0 ? subagents : (selfCanonical?.companions?.subagents || []),
+    supervise: {
+      active: Boolean(superviseState?.active ?? selfCanonical?.companions?.supervise?.active),
+      auditing: Boolean(superviseState?.auditing ?? selfCanonical?.companions?.supervise?.auditing),
+      lastVerdict: activeVerdict !== 'IDLE'
+        ? activeVerdict
+        : (selfCanonical?.companions?.supervise?.lastVerdict || 'IDLE'),
+      contractObjective: contractObjective || selfCanonical?.companions?.supervise?.contractObjective || '',
+      sourceDebateId: contractSourceId || selfCanonical?.companions?.supervise?.sourceDebateId || '',
+      triggeredDimensions: Array.isArray(latestAudit?.triggeredDimensions)
+        ? latestAudit.triggeredDimensions
+        : (selfCanonical?.companions?.supervise?.triggeredDimensions || []),
+    },
+  } : null;
+
+  const units = [];
+  for (const sid of orderedIds) {
+    if (selfUnit && sid === selfUnit.id) {
+      units.push(selfUnit);
+      continue;
+    }
+    const src = canonicalLookup.get(sid) || peerLookup.get(sid);
+    if (!src) continue;
+    const fallbackReceipt = src.handoffReceipt
+      || (convergedGroup.handoffReceipts?.[sid]
+        ? { ...convergedGroup.handoffReceipts[sid], debateId: convergedGroup.id }
+        : null);
+    const rawSup = src.companions?.supervise || {};
+    units.push({
+      id: sid,
+      isCurrent: Boolean(effectiveSessionId && sid === effectiveSessionId),
+      title: src.title || '',
+      workspaceKey: src.workspaceKey || '',
+      workspaceLabel: src.workspaceLabel || '',
+      isLive: src.isLive !== false,
+      isTurnActive: Boolean(src.isTurnActive),
+      turnCount: Number(src.turnCount) || 0,
+      recentTools: src.recentTools || [],
+      askedUser: Boolean(src.askedUser),
+      exitedPlan: Boolean(src.exitedPlan),
+      planActive: Boolean(src.planActive),
+      botPending: Boolean(src.botPending),
+      linkedDebateIds: src.linkedDebateIds?.length ? src.linkedDebateIds : [convergedGroup.id],
+      handoffReceipt: fallbackReceipt,
+      triggers: (src.companions?.triggers || []).map(normalizeTriggerEntry),
+      sidechats: src.companions?.sidechats || [],
+      subagents: src.companions?.subagents || [],
+      supervise: {
+        active: Boolean(rawSup.active),
+        auditing: Boolean(rawSup.auditing),
+        lastVerdict: rawSup.lastVerdict || 'IDLE',
+        contractObjective: rawSup.contractObjective || '',
+        sourceDebateId: rawSup.sourceDebateId || '',
+        triggeredDimensions: Array.isArray(rawSup.triggeredDimensions) ? rawSup.triggeredDimensions : [],
+      },
+    });
+  }
+
+  return {
+    hasConvergence: units.length >= 2,
+    convergedGroup: units.length >= 2 ? convergedGroup : null,
+    units: units.length >= 2 ? units : [],
+  };
 }
 
 function partitionUnitHistory(items, {
@@ -112,8 +530,177 @@ function partitionUnitHistory(items, {
   };
 }
 
+function buildTriggerNode(item, {
+  t,
+  idPrefix = 'trigger',
+  kindPrefix = '',
+  wsTag = '',
+  activeAutoId = '',
+  linkedDebateId = '',
+  isPeer = false,
+}) {
+  const norm = normalizeTriggerEntry(item);
+  const isLive = Boolean(norm.running || norm.patrolEnabled);
+  const isDone = !isLive && (
+    norm.lastVerdict === 'DONE'
+    || (norm.patrolMaxRuns > 0 && (norm.patrolRunCount ?? 0) >= norm.patrolMaxRuns)
+  );
+  const hasCountdown = !norm.running && !isDone && !norm.isBot && norm.patrolEnabled;
+  const runRatio = `${norm.patrolRunCount ?? 0}/${norm.patrolMaxRuns || (norm.isBot ? 10 : 15)}`;
+  const subText = norm.running
+    ? t(norm.isBot ? 'phaseBotRunning' : 'phasePatrolRunning')
+    : isDone
+      ? `${t('orchDoneTag')} · ${norm.patrolRunCount ?? 0}/${norm.patrolMaxRuns || 10}`
+      : norm.isBot
+        ? `${t('orchUnitBot')} · ${runRatio}`
+        : norm.patrolEnabled
+          ? runRatio
+          : t('phasePatrolIdle');
+  const cleanTopic = cleanDisplayTitle(norm.topic) || t(norm.isBot ? 'botAgentName' : 'patrolAgentName');
+  const unitBadge = t(norm.isBot ? 'orchUnitBot' : 'orchUnitPatrol');
+  const kind = isPeer ? (norm.isBot ? 'peer-bot' : 'peer-patrol') : (norm.isBot ? 'bot' : 'patrol');
+
+  return {
+    id: `${idPrefix}:${norm.id}`,
+    kind: kindPrefix || kind,
+    role: 'driver',
+    visualState: isLive ? 'live' : 'muted',
+    badgeLabel: unitBadge,
+    tone: isLive ? 'live' : 'idle',
+    dotTone: isLive ? 'pass' : 'idle',
+    isLive,
+    isCompleted: isDone,
+    current: !isPeer && norm.id === activeAutoId,
+    unitPrefix: unitBadge,
+    shortTitle: cleanTopic,
+    title: `${wsTag}${cleanTopic}`,
+    sub: subText,
+    ratioText: runRatio,
+    countdownAt: hasCountdown ? (norm.nextRunAt || null) : null,
+    countdownSuffix: hasCountdown ? ` · ${runRatio}` : '',
+    detail: `${wsTag}${norm.isBot ? t('modeBot') : t('modePatrol')} · ${subText}`,
+    item: norm,
+    linkedDebateId,
+    actionable: isPeer ? Boolean(linkedDebateId) : true,
+  };
+}
+
+function buildSidechatNode(sc, { t, idPrefix = 'side', wsTag = '', canOpenSidechat = false }) {
+  const isSideErr = !sc.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sc.lastEndReason);
+  const isDone = !sc.isTurnActive && !isSideErr;
+  const scStatus = sc.isTurnActive
+    ? t('orchSubRunning')
+    : isSideErr
+      ? t('orchSubError').replace('{reason}', sc.lastEndReason)
+      : t('orchSubDone');
+  const displayTitle = cleanDisplayTitle(sc.title) || t('orchSidechatUntitled');
+  return {
+    id: `${idPrefix}:${sc.id}`,
+    kind: 'sidechat',
+    role: 'sidechat',
+    visualState: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'muted',
+    badgeLabel: t('orchUnitSidechat'),
+    tone: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'idle',
+    dotTone: sc.isTurnActive ? 'pass' : isSideErr ? 'critical' : 'idle',
+    isLive: Boolean(sc.isTurnActive),
+    isCompleted: isDone,
+    unitPrefix: t('orchUnitSidechat'),
+    shortTitle: displayTitle,
+    title: `${wsTag}${t('orchUnitSidechat')} · ${displayTitle}`,
+    sub: `${scStatus}${sc.turnCount > 0 ? ` · #${sc.turnCount}` : ''}`,
+    detail: `${wsTag}${t('orchUnitSidechat')} · ${displayTitle} · ${scStatus}`,
+    sidechat: sc,
+    isSideErr,
+    actionable: Boolean(canOpenSidechat),
+  };
+}
+
+function buildSubagentNode(sub, { t, idPrefix = 'sub', wsTag = '', canOpenSubagent = false }) {
+  const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
+  const isDone = !sub.isTurnActive && !isSubErr;
+  const subStatus = sub.isTurnActive
+    ? t('orchSubRunning')
+    : isSubErr
+      ? t('orchSubError').replace('{reason}', sub.lastEndReason)
+      : t('orchSubDone');
+  const presetLabel = cleanDisplayTitle(sub.agentPreset) || 'subagent';
+  const cleanSubTitle = cleanDisplayTitle(sub.title) || sub.id.slice(0, 8);
+  const combinedTitle = cleanSubTitle.toLowerCase() === presetLabel.toLowerCase()
+    ? presetLabel
+    : `${presetLabel} · ${cleanSubTitle}`;
+  return {
+    id: `${idPrefix}:${sub.id}`,
+    kind: 'subagent',
+    role: 'subagent',
+    visualState: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'muted',
+    badgeLabel: t('orchUnitSub'),
+    tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
+    dotTone: sub.isTurnActive ? 'pass' : isSubErr ? 'critical' : 'idle',
+    isLive: Boolean(sub.isTurnActive),
+    isCompleted: isDone,
+    unitPrefix: presetLabel,
+    shortTitle: cleanSubTitle,
+    title: `${wsTag}${combinedTitle}`,
+    sub: `${subStatus}${sub.turnCount > 0 ? ` · #${sub.turnCount}` : ''}`,
+    detail: `${wsTag}${t('orchUnitSub')} ${combinedTitle} · ${subStatus}`,
+    subagent: sub,
+    isSubErr,
+    actionable: Boolean(canOpenSubagent),
+  };
+}
+
+function buildSuperviseUnitNode(sup, { t, nodeId = 'supervise:hub', isPeer = false, wsTag = '', linkedDebateId = '' }) {
+  const verdict = sup?.lastVerdict || 'IDLE';
+  const isActive = Boolean(sup?.active);
+  const supTone = verdict === 'CRITICAL'
+    ? 'critical'
+    : verdict === 'WARN'
+      ? 'warn'
+      : isActive
+        ? 'live'
+        : 'idle';
+  const supDot = verdict === 'CRITICAL'
+    ? 'critical'
+    : verdict === 'WARN'
+      ? 'warn'
+      : isActive
+        ? 'pass'
+        : 'idle';
+  const supVisualState = !isActive
+    ? 'off'
+    : verdict === 'CRITICAL'
+      ? 'critical'
+      : verdict === 'WARN'
+        ? 'warn'
+        : 'pass';
+  const cleanObj = cleanDisplayTitle(sup?.contractObjective);
+  const displayVerdict = isActive ? (verdict === 'IDLE' ? 'PASS' : verdict) : 'OFF';
+
+  return {
+    id: nodeId,
+    kind: isPeer ? 'peer-supervise' : 'supervise',
+    role: 'supervise',
+    visualState: supVisualState,
+    badgeLabel: t('orchUnitSupervise'),
+    tone: supTone,
+    dotTone: supDot,
+    isLive: isActive,
+    isCompleted: false,
+    shortTitle: t('orchSuperviseTitle'),
+    title: `${wsTag}${t('orchSuperviseTitle')}`,
+    sub: isActive
+      ? `${displayVerdict} · ${cleanObj || t('guardEval')}`
+      : t('supStatusOff'),
+    detail: `${wsTag}${cleanObj || t('defaultRuleSummary')}`,
+    triggeredDims: new Set(Array.isArray(sup?.triggeredDimensions) ? sup.triggeredDimensions : []),
+    linkedDebateId,
+    actionable: isPeer ? Boolean(linkedDebateId) : true,
+  };
+}
+
 export function buildOrchestrationModel({
   t,
+  sessionId = '',
   activeOnly = false,
   maxDonePerKind = 2,
   activeCollabId,
@@ -125,6 +712,8 @@ export function buildOrchestrationModel({
   mainStatusLabel,
   sidechats = [],
   subagents = [],
+  peerMains = [],
+  canonicalMainSessions = [],
   canOpenSidechat = false,
   canOpenSubagent = false,
   canLocateCheckpoint = false,
@@ -135,112 +724,40 @@ export function buildOrchestrationModel({
   contractSourceId,
   recentAudits = [],
 }) {
-  const rawTriggers = triggerItems.map((item) => {
-    const isLive = Boolean(item.running || item.patrolEnabled);
-    const isDone = !isLive && (
-      item.lastVerdict === 'DONE'
-      || (item.patrolMaxRuns > 0 && (item.patrolRunCount ?? 0) >= item.patrolMaxRuns)
-    );
-    const hasCountdown = !item.running && !isDone && !item.isBot && item.patrolEnabled;
-    const runRatio = `${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || (item.isBot ? 10 : 15)}`;
-    const subText = item.running
-      ? t(item.isBot ? 'phaseBotRunning' : 'phasePatrolRunning')
-      : isDone
-        ? `${t('orchDoneTag')} · ${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
-        : item.isBot
-          ? `${t('orchUnitBot')} · ${runRatio}`
-          : item.patrolEnabled
-            ? runRatio
-            : t('phasePatrolIdle');
-    const cleanTopic = cleanDisplayTitle(item.topic) || t(item.isBot ? 'botAgentName' : 'patrolAgentName');
-    const unitBadge = t(item.isBot ? 'orchUnitBot' : 'orchUnitPatrol');
+  const effectiveSessionId = sessionId || mainInfo?.id || '';
+  const ownTriggersInput = triggerItems.filter(
+    it => !it?.sessionId || !effectiveSessionId || it.sessionId === effectiveSessionId,
+  );
+  const rawTriggers = ownTriggersInput.map(item => buildTriggerNode(item, {
+    t,
+    idPrefix: 'trigger',
+    activeAutoId,
+  }));
+  const rawSidechats = sidechats.slice(0, 8).map(sc => buildSidechatNode(sc, {
+    t,
+    idPrefix: 'side',
+    canOpenSidechat,
+  }));
+  const rawSubagents = subagents.slice(0, 8).map(sub => buildSubagentNode(sub, {
+    t,
+    idPrefix: 'sub',
+    canOpenSubagent,
+  }));
 
-    return {
-      id: `trigger:${item.id}`,
-      kind: item.isBot ? 'bot' : 'patrol',
-      role: 'driver',
-      visualState: isLive ? 'live' : 'muted',
-      badgeLabel: unitBadge,
-      tone: isLive ? 'live' : 'idle',
-      dotTone: isLive ? 'pass' : 'idle',
-      isLive,
-      isCompleted: isDone,
-      current: item.id === activeAutoId,
-      unitPrefix: unitBadge,
-      shortTitle: cleanTopic,
-      title: cleanTopic,
-      sub: subText,
-      ratioText: runRatio,
-      countdownAt: hasCountdown ? (item.nextRunAt || null) : null,
-      countdownSuffix: hasCountdown ? ` · ${runRatio}` : '',
-      detail: `${item.isBot ? t('modeBot') : t('modePatrol')} · ${subText}`,
-      item,
-      actionable: true,
-    };
-  });
-
-  const rawSidechats = sidechats.slice(0, 8).map((sc) => {
-    const isSideErr = !sc.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sc.lastEndReason);
-    const isDone = !sc.isTurnActive && !isSideErr;
-    const scStatus = sc.isTurnActive
-      ? t('orchSubRunning')
-      : isSideErr
-        ? t('orchSubError').replace('{reason}', sc.lastEndReason)
-        : t('orchSubDone');
-    const displayTitle = cleanDisplayTitle(sc.title) || t('orchSidechatUntitled');
-    return {
-      id: `side:${sc.id}`,
-      kind: 'sidechat',
-      role: 'sidechat',
-      visualState: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'muted',
-      badgeLabel: t('orchUnitSidechat'),
-      tone: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'idle',
-      dotTone: sc.isTurnActive ? 'pass' : isSideErr ? 'critical' : 'idle',
-      isLive: Boolean(sc.isTurnActive),
-      isCompleted: isDone,
-      unitPrefix: t('orchUnitSidechat'),
-      shortTitle: displayTitle,
-      title: `${t('orchUnitSidechat')} · ${displayTitle}`,
-      sub: `${scStatus}${sc.turnCount > 0 ? ` · #${sc.turnCount}` : ''}`,
-      detail: `${t('orchUnitSidechat')} · ${displayTitle} · ${scStatus}`,
-      sidechat: sc,
-      isSideErr,
-      actionable: Boolean(canOpenSidechat),
-    };
-  });
-
-  const rawSubagents = subagents.slice(0, 8).map((sub) => {
-    const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
-    const isDone = !sub.isTurnActive && !isSubErr;
-    const subStatus = sub.isTurnActive
-      ? t('orchSubRunning')
-      : isSubErr
-        ? t('orchSubError').replace('{reason}', sub.lastEndReason)
-        : t('orchSubDone');
-    const presetLabel = cleanDisplayTitle(sub.agentPreset) || 'subagent';
-    const cleanSubTitle = cleanDisplayTitle(sub.title) || sub.id.slice(0, 8);
-    const combinedTitle = cleanSubTitle.toLowerCase() === presetLabel.toLowerCase()
-      ? presetLabel
-      : `${presetLabel} · ${cleanSubTitle}`;
-    return {
-      id: `sub:${sub.id}`,
-      kind: 'subagent',
-      role: 'subagent',
-      visualState: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'muted',
-      badgeLabel: t('orchUnitSub'),
-      tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
-      dotTone: sub.isTurnActive ? 'pass' : isSubErr ? 'critical' : 'idle',
-      isLive: Boolean(sub.isTurnActive),
-      isCompleted: isDone,
-      unitPrefix: presetLabel,
-      shortTitle: cleanSubTitle,
-      title: combinedTitle,
-      sub: `${subStatus}${sub.turnCount > 0 ? ` · #${sub.turnCount}` : ''}`,
-      detail: `${t('orchUnitSub')} ${combinedTitle} · ${subStatus}`,
-      subagent: sub,
-      isSubErr,
-      actionable: Boolean(canOpenSubagent),
-    };
+  const canonical = resolveCanonicalSessionUnits({
+    sessionId: effectiveSessionId,
+    mainInfo,
+    triggerItems: ownTriggersInput,
+    sidechats,
+    subagents,
+    superviseState,
+    activeVerdict,
+    contractObjective,
+    contractSourceId,
+    recentAudits,
+    peerMains,
+    canonicalMainSessions,
+    groupItems,
   });
 
   const rawGroups = groupItems.slice(0, 8).map((g) => {
@@ -250,23 +767,34 @@ export function buildOrchestrationModel({
     const phaseShort = getDebatePhaseLabel(g.phase, t);
     const cleanTopic = cleanDisplayTitle(g.topic) || t('orchUnitGroup');
     const isContractSrc = Boolean(contractSourceId && contractSourceId === g.id);
+    const linkedIds = Array.isArray(g.linkedSessionIds) ? g.linkedSessionIds : [];
+    const unitHitCount = canonical.units.filter(u => u.linkedDebateIds?.includes(g.id)).length;
+    const convergedMainCount = Math.max(linkedIds.length, unitHitCount);
+    const isConvergedHub = convergedMainCount >= 2;
+    const convergeTag = isConvergedHub
+      ? ` · ${t('orchConvergedHubBadge').replace('{count}', String(convergedMainCount))}`
+      : '';
     return {
       id: `group:${g.id}`,
       kind: 'group',
       role: 'collab',
-      visualState: gPaused ? 'warn' : (gLive || isContractSrc ? 'live' : 'muted'),
-      badgeLabel: t('orchUnitGroup'),
-      tone: gLive ? 'live' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
-      dotTone: gLive ? 'pass' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
+      visualState: gPaused ? 'warn' : (gLive || isContractSrc || isConvergedHub ? 'live' : 'muted'),
+      badgeLabel: isConvergedHub
+        ? t('orchConvergedHubBadge').replace('{count}', String(convergedMainCount))
+        : t('orchUnitGroup'),
+      tone: gLive ? 'live' : gPaused ? 'warn' : (isContractSrc || isConvergedHub) ? 'accent' : 'idle',
+      dotTone: gLive ? 'pass' : gPaused ? 'warn' : (isContractSrc || isConvergedHub) ? 'accent' : 'idle',
       isLive: gLive,
       isCompleted: isDone,
       current: g.id === activeCollabId,
       isContractSrc,
+      isConvergedHub,
+      convergedMainCount,
       unitPrefix: t('orchUnitGroup'),
       shortTitle: cleanTopic,
       title: cleanTopic,
-      sub: `${g.turnCount ?? 0}/${g.maxTurns ?? 6} · ${phaseShort}`,
-      detail: `${cleanTopic} (${g.membersCount || 2}) · ${phaseShort}`,
+      sub: `${g.turnCount ?? 0}/${g.maxTurns ?? 6} · ${phaseShort}${convergeTag}`,
+      detail: `${cleanTopic} (${g.membersCount || 2}) · ${phaseShort}${convergeTag}`,
       group: g,
       gLive,
       gPaused,
@@ -281,6 +809,8 @@ export function buildOrchestrationModel({
 
   const mainNode = {
     id: 'main:hub',
+    sessionId: effectiveSessionId,
+    isCurrentSession: true,
     kind: 'main',
     role: 'main',
     visualState: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'live' : 'main-idle',
@@ -300,49 +830,17 @@ export function buildOrchestrationModel({
     actionable: Boolean(canLocateCheckpoint && latestMainCheckpoint),
   };
 
-  const supTone = activeVerdict === 'CRITICAL'
-    ? 'critical'
-    : activeVerdict === 'WARN'
-      ? 'warn'
-      : superviseState?.active
-        ? 'live'
-        : 'idle';
-  const supDot = activeVerdict === 'CRITICAL'
-    ? 'critical'
-    : activeVerdict === 'WARN'
-      ? 'warn'
-      : superviseState?.active
-        ? 'pass'
-        : 'idle';
-  const supVisualState = !superviseState?.active
-    ? 'off'
-    : activeVerdict === 'CRITICAL'
-      ? 'critical'
-      : activeVerdict === 'WARN'
-        ? 'warn'
-        : 'pass';
   const latestAudit = Array.isArray(recentAudits) && recentAudits.length > 0 ? recentAudits[0] : null;
-  const triggeredDims = new Set(Array.isArray(latestAudit?.triggeredDimensions) ? latestAudit.triggeredDimensions : []);
-
-  const superviseNode = {
-    id: 'supervise:hub',
-    kind: 'supervise',
-    role: 'supervise',
-    visualState: supVisualState,
-    badgeLabel: t('orchUnitSupervise'),
-    tone: supTone,
-    dotTone: supDot,
-    isLive: Boolean(superviseState?.active),
-    isCompleted: false,
-    shortTitle: t('orchSuperviseTitle'),
-    title: t('orchSuperviseTitle'),
-    sub: superviseState?.active
-      ? `${activeVerdict} · ${cleanDisplayTitle(contractObjective) || t('guardEval')}`
-      : t('supStatusOff'),
-    detail: cleanDisplayTitle(contractObjective) || t('defaultRuleSummary'),
-    triggeredDims,
-    actionable: true,
-  };
+  const superviseNode = buildSuperviseUnitNode({
+    active: Boolean(superviseState?.active),
+    lastVerdict: activeVerdict,
+    contractObjective,
+    triggeredDimensions: latestAudit?.triggeredDimensions || [],
+  }, {
+    t,
+    nodeId: 'supervise:hub',
+    isPeer: false,
+  });
 
   const triggerPart = partitionUnitHistory(rawTriggers, {
     activeOnly,
@@ -399,14 +897,191 @@ export function buildOrchestrationModel({
     ? [placeholderTrigger]
     : triggerPart.visible;
 
+  const primaryConvergedGroup = groupPart.visible.find(g => g.isConvergedHub)
+    || rawGroups.find(g => g.isConvergedHub)
+    || null;
+  const localSingleGroups = groupPart.visible.filter(g => !g.isConvergedHub);
+  const convergedGroups = groupPart.visible.filter(g => g.isConvergedHub);
+
+  // Build symmetric canonical subsystems so every participating session window renders identical topology
+  const orderedSubsystems = canonical.hasConvergence && primaryConvergedGroup
+    ? canonical.units.map((unit) => {
+      const cleanUnitTitle = cleanDisplayTitle(unit.title) || unit.id.slice(0, 8);
+      const wsTag = unit.workspaceLabel ? `[${unit.workspaceLabel}] ` : '';
+      const receiptStatus = unit.handoffReceipt?.status || '';
+      const isQueued = receiptStatus === 'queued';
+      const isDelivered = receiptStatus === 'delivered';
+      const isGateWarn = Boolean(unit.askedUser || unit.planActive || unit.exitedPlan);
+      const stateLabel = unit.isTurnActive
+        ? t('orchSubRunning')
+        : isGateWarn
+          ? t('orchMainYieldAsk')
+          : (unit.isLive !== false ? t('sessionPickerLiveTag') : t('sessionPickerColdTag'));
+      const receiptSuffix = isDelivered
+        ? ` · ✓ ${t('receiptDeliveredTag')}`
+        : isQueued
+          ? ` · ⏳ ${t('receiptQueuedTag')}`
+          : '';
+      const unitToolBadges = summarizeToolTrail(unit.recentTools, 2);
+      const unitToolsSuffix = unitToolBadges.length > 0 ? ` · ${unitToolBadges.join(', ')}` : '';
+      const linkedDebateId = unit.linkedDebateIds?.[0] || primaryConvergedGroup.group?.id || '';
+
+      const uRawTriggers = (unit.triggers || []).map(tr => buildTriggerNode(tr, {
+        t,
+        idPrefix: unit.isCurrent ? 'trigger' : `peer-trig:${unit.id}`,
+        wsTag: unit.isCurrent ? '' : wsTag,
+        activeAutoId,
+        linkedDebateId,
+        isPeer: !unit.isCurrent,
+      }));
+      const uRawSides = (unit.sidechats || []).slice(0, 8).map(sc => buildSidechatNode(sc, {
+        t,
+        idPrefix: unit.isCurrent ? 'side' : `peer-side:${unit.id}`,
+        wsTag: unit.isCurrent ? '' : wsTag,
+        canOpenSidechat,
+      }));
+      const uRawSubs = (unit.subagents || []).slice(0, 8).map(sub => buildSubagentNode(sub, {
+        t,
+        idPrefix: unit.isCurrent ? 'sub' : `peer-sub:${unit.id}`,
+        wsTag: unit.isCurrent ? '' : wsTag,
+        canOpenSubagent,
+      }));
+
+      const uTrigPart = partitionUnitHistory(uRawTriggers, {
+        activeOnly,
+        maxDone: maxDonePerKind,
+        unitLabel: t('orchUnitBot'),
+        archiveKey: `trig_${unit.id}`,
+        role: 'driver',
+        t,
+      });
+      const uSidePart = partitionUnitHistory(uRawSides, {
+        activeOnly,
+        maxDone: maxDonePerKind,
+        unitLabel: t('orchUnitSidechat'),
+        archiveKey: `side_${unit.id}`,
+        role: 'sidechat',
+        t,
+      });
+      const uSubPart = partitionUnitHistory(uRawSubs, {
+        activeOnly,
+        maxDone: maxDonePerKind,
+        unitLabel: t('orchUnitSub'),
+        archiveKey: `sub_${unit.id}`,
+        role: 'subagent',
+        t,
+      });
+
+      const uSupNode = unit.isCurrent
+        ? superviseNode
+        : buildSuperviseUnitNode(unit.supervise, {
+          t,
+          nodeId: `peer-sup:${unit.id}`,
+          isPeer: true,
+          wsTag,
+          linkedDebateId,
+        });
+
+      const overviewMoons = [
+        ...uTrigPart.visible,
+        ...uSidePart.visible,
+        ...uSubPart.visible,
+        ...(uSupNode.isLive ? [uSupNode] : []),
+      ];
+      const totalCompanionCount = uRawTriggers.length
+        + uRawSides.length
+        + uRawSubs.length
+        + (uSupNode.isLive ? 1 : 0);
+      const visibleCompanionCount = activeOnly ? overviewMoons.length : totalCompanionCount;
+      const companionTag = t('orchCompanionsCount').replace('{count}', String(visibleCompanionCount));
+
+      const unitVisualState = unit.isTurnActive
+        ? 'live'
+        : (isQueued || isGateWarn)
+          ? 'warn'
+          : (unit.isLive !== false ? 'main-idle' : 'muted');
+      const unitTone = unit.isTurnActive ? 'live' : (isQueued || isGateWarn) ? 'warn' : 'idle';
+      const unitDotTone = unit.isTurnActive
+        ? 'pass'
+        : (isQueued || isGateWarn)
+          ? 'warn'
+          : (unit.isLive !== false ? 'accent' : 'idle');
+
+      const unitMainNode = {
+        id: unit.isCurrent ? 'main:hub' : `peer:${unit.id}`,
+        sessionId: unit.id,
+        isCurrentSession: Boolean(unit.isCurrent),
+        kind: unit.isCurrent ? 'main' : 'peer-main',
+        role: 'main',
+        visualState: unitVisualState,
+        badgeLabel: unit.workspaceLabel || (unit.isCurrent ? t('orchUnitMain') : t('orchPeerMainLabel')),
+        tone: unitTone,
+        dotTone: unitDotTone,
+        isLive: Boolean(unit.isTurnActive || unit.isLive !== false),
+        isCompleted: false,
+        shortTitle: `${wsTag}${cleanUnitTitle}`,
+        title: `${unit.isCurrent ? t('orchMainLabel') : t('orchPeerMainLabel')} · ${wsTag}${cleanUnitTitle}`,
+        sub: `${stateLabel}${unit.turnCount > 0 ? ` · #${unit.turnCount}` : ''}${unitToolsSuffix}${receiptSuffix}`,
+        planetSub: `${stateLabel} · ${companionTag}${receiptSuffix}`,
+        detail: `${wsTag}${cleanUnitTitle} · ${stateLabel} · ${companionTag}${unitToolsSuffix}${receiptSuffix}`,
+        turnCount: Math.max(1, Number(unit.turnCount) || 1),
+        toolBadges: unitToolBadges,
+        peer: unit,
+        mainInfo: unit.isCurrent ? mainInfo : null,
+        latestCheckpoint: unit.isCurrent ? latestMainCheckpoint : null,
+        linkedDebateId,
+        companionNodes: overviewMoons,
+        companionCount: visibleCompanionCount,
+        actionable: unit.isCurrent
+          ? Boolean(canLocateCheckpoint && latestMainCheckpoint)
+          : Boolean(linkedDebateId),
+      };
+
+      return {
+        id: unit.id,
+        isCurrent: Boolean(unit.isCurrent),
+        unit,
+        mainNode: unitMainNode,
+        triggers: uTrigPart.visible,
+        rawTriggers: uRawTriggers,
+        sidechats: uSidePart.visible,
+        rawSidechats: uRawSides,
+        subagents: uSubPart.visible,
+        rawSubagents: uRawSubs,
+        superviseNode: uSupNode,
+        localGroups: unit.isCurrent ? localSingleGroups : [],
+        overviewMoons,
+        companionCount: visibleCompanionCount,
+      };
+    })
+    : [];
+
+  const peerMainNodes = orderedSubsystems
+    .filter(s => !s.isCurrent)
+    .map(s => s.mainNode);
+
+  const hasMultiSessionConvergence = Boolean(primaryConvergedGroup && orderedSubsystems.length >= 2);
+
   const hasAnyCompleted = rawTriggers.some(x => x.isCompleted)
     || rawSidechats.some(x => x.isCompleted)
     || rawSubagents.some(x => x.isCompleted)
-    || rawGroups.some(x => x.isCompleted);
+    || rawGroups.some(x => x.isCompleted)
+    || orderedSubsystems.some(s => (
+      s.rawTriggers.some(x => x.isCompleted)
+      || s.rawSidechats.some(x => x.isCompleted)
+      || s.rawSubagents.some(x => x.isCompleted)
+    ));
 
   const byId = new Map();
   byId.set(mainNode.id, mainNode);
   byId.set(superviseNode.id, superviseNode);
+  for (const sys of orderedSubsystems) {
+    byId.set(sys.mainNode.id, sys.mainNode);
+    byId.set(sys.superviseNode.id, sys.superviseNode);
+    for (const item of [...sys.triggers, ...sys.sidechats, ...sys.subagents, ...sys.rawTriggers, ...sys.rawSidechats, ...sys.rawSubagents]) {
+      if (!byId.has(item.id)) byId.set(item.id, item);
+    }
+  }
   for (const list of [triggers, sidePart.visible, subPart.visible, groupPart.visible, rawTriggers, rawSidechats, rawSubagents, rawGroups]) {
     for (const item of list) {
       if (!byId.has(item.id)) byId.set(item.id, item);
@@ -416,6 +1091,12 @@ export function buildOrchestrationModel({
   return {
     mainNode,
     superviseNode,
+    peerMains: peerMainNodes,
+    orderedSubsystems,
+    primaryConvergedGroup,
+    convergedGroups: convergedGroups.length > 0 ? convergedGroups : (primaryConvergedGroup ? [primaryConvergedGroup] : []),
+    localSingleGroups,
+    hasMultiSessionConvergence,
     triggers,
     rawTriggers,
     sidechats: sidePart.visible,
@@ -438,14 +1119,28 @@ export function OrchNodeActions({
   onContinueDebate,
   onToggleSupervise,
   onAuditNow,
+  onCancelPendingHandoff,
+  onCopyActionText,
+  onEnterDomain,
   onOpenNode,
   onClose,
 }) {
   if (!node) return null;
   const actionable = isNodeActionable(node);
+  const peerReceipt = node.kind === 'peer-main' ? node.peer?.handoffReceipt : null;
 
   return (
     <div className="dad-row-nowrap" style={{ flex: 'none' }}>
+      {typeof onEnterDomain === 'function' && (node.kind === 'main' || node.kind === 'peer-main') && node.sessionId && (
+        <button
+          type="button"
+          className="dad-btn-ghost dad-btn-xs"
+          onClick={() => onEnterDomain(node.sessionId)}
+        >
+          {t('orchEnterStarDomainBtn')}
+        </button>
+      )}
+
       {(node.kind === 'bot' || node.kind === 'patrol') && node.item && (
         <>
           <button
@@ -488,13 +1183,45 @@ export function OrchNodeActions({
         </>
       )}
 
+      {node.kind === 'peer-main' && peerReceipt?.status === 'queued' && (
+        <>
+          {peerReceipt.summary && typeof onCopyActionText === 'function' && (
+            <button
+              type="button"
+              className="dad-btn-ghost dad-btn-xs"
+              onClick={() => onCopyActionText(peerReceipt.summary)}
+            >
+              {t('copyActionBtn')}
+            </button>
+          )}
+          {typeof onCancelPendingHandoff === 'function' && (
+            <button
+              type="button"
+              className="dad-btn-ghost dad-btn-xs"
+              disabled={busy}
+              onClick={() => void onCancelPendingHandoff({
+                pendingId: peerReceipt.pendingId || '',
+                targetSessionId: node.peer.id,
+                debateId: peerReceipt.debateId || node.linkedDebateId || '',
+              })}
+            >
+              {t('cancelPendingBtn')}
+            </button>
+          )}
+        </>
+      )}
+
       {actionable && (
         <button
           type="button"
           className="dad-btn-link"
           onClick={() => onOpenNode?.(node)}
         >
-          {node.kind === 'main' ? t('locateInMainBtn') : t('orchOpenDetail')}
+          {node.kind === 'main'
+            ? t('locateInMainBtn')
+            : node.kind === 'peer-main'
+              ? t('orchViewLinkedGroupBtn')
+              : t('orchOpenDetail')}
         </button>
       )}
 
@@ -606,6 +1333,9 @@ function OrchHudBar({
   onContinueDebate,
   onToggleSupervise,
   onAuditNow,
+  onCancelPendingHandoff,
+  onCopyActionText,
+  onEnterDomain,
   onOpenNode,
 }) {
   const { rawActiveNode, isLocked, setLockedId, archiveIdx, setArchiveIdx } = selection;
@@ -636,6 +1366,9 @@ function OrchHudBar({
           <span className="dad-label dad-truncate" title={effectiveNode.title}>
             {effectiveNode.shortTitle || effectiveNode.title}
           </span>
+          {effectiveNode.isCurrentSession && (
+            <span className="dad-hud-lock-tag">{t('sessionPickerCurrentTag')}</span>
+          )}
           {isLocked && <span className="dad-hud-lock-tag">{t('orchHudLocked')}</span>}
         </div>
 
@@ -648,6 +1381,9 @@ function OrchHudBar({
           onContinueDebate={onContinueDebate}
           onToggleSupervise={onToggleSupervise}
           onAuditNow={onAuditNow}
+          onCancelPendingHandoff={onCancelPendingHandoff}
+          onCopyActionText={onCopyActionText}
+          onEnterDomain={onEnterDomain}
           onOpenNode={onOpenNode}
           onClose={isLocked ? () => setLockedId('') : undefined}
         />
@@ -731,787 +1467,740 @@ function truncateChars(str, maxChars = 18) {
   return `${s.slice(0, Math.max(4, maxChars - 1))}…`;
 }
 
-function MetroLineageStage({ t, model, selection, narrow, onOpenNode }) {
-  const { activeId, bindItemEvents } = selection;
-  const { mainNode, superviseNode, triggers, sidechats, subagents, groups } = model;
+/**
+ * Pure-vector crisp pan & zoom frame for SVG maps:
+ * Sizes the SVG directly in physical CSS pixels (`worldW * scale` × `worldH * scale`)
+ * and applies integer-pixel `translate(x, y)` WITHOUT CSS `scale()` so strokes & text
+ * rasterize natively at 100% sharpness at any zoom level.
+ */
+function PanZoomSvgFrame({ t, worldW, worldH, autoFitKey, onBlankClick, children }) {
+  const shellRef = useRef(null);
+  const { viewport, isPanning, zoomBy, resetView, bindCanvasHandlers } = useCanvasViewport({
+    shellRef,
+    worldW,
+    worldH,
+    fitPadding: 12,
+    autoFitKey,
+    onBlankClick,
+  });
 
-  if (narrow) {
-    const trunkX = 34;
-    const branchX = 72;
-    let cursorY = 26;
+  const scaledW = Math.max(64, Math.round(worldW * viewport.scale));
+  const scaledH = Math.max(48, Math.round(worldH * viewport.scale));
 
-    const feederEntries = triggers.map((tr) => {
-      const y = cursorY;
-      cursorY += 48;
-      return { node: tr, x: branchX, y };
-    });
+  return (
+    <div
+      ref={shellRef}
+      className="dad-orch-pan-shell"
+      data-panning={String(isPanning)}
+      {...bindCanvasHandlers}
+    >
+      <CanvasViewportToolbar
+        t={t}
+        scale={viewport.scale}
+        onZoomOut={() => zoomBy(0.88)}
+        onZoomIn={() => zoomBy(1.14)}
+        onReset={resetView}
+      />
+      <div
+        className="dad-orch-pan-world"
+        style={{
+          width: `${scaledW}px`,
+          height: `${scaledH}px`,
+          transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px)`,
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
 
-    const mergeY = cursorY + 8;
-    const mainY = mergeY + 26;
-    cursorY = mainY + 50;
+function MetroLineageStage({ t, model, selection, onOpenNode }) {
+  const { activeId, bindItemEvents, setLockedId } = selection;
+  const {
+    mainNode,
+    superviseNode,
+    orderedSubsystems = [],
+    convergedGroups = [],
+    hasMultiSessionConvergence,
+    triggers,
+    sidechats,
+    subagents,
+    groups,
+  } = model;
 
-    const branchEntries = [];
-    for (const sc of sidechats) {
-      const forkY = cursorY - 18;
-      const y = cursorY + 8;
-      branchEntries.push({ node: sc, forkY, x: branchX, y, mergeBackY: null });
-      cursorY = y + 48;
-    }
-    for (const sub of subagents) {
-      const forkY = cursorY - 18;
-      const y = cursorY + 8;
-      const mergeBackY = sub.isCompleted ? y + 24 : null;
-      branchEntries.push({ node: sub, forkY, x: branchX, y, mergeBackY });
-      cursorY = (mergeBackY || y) + 38;
-    }
-    for (const grp of groups) {
-      const forkY = cursorY - 18;
-      const y = cursorY + 8;
-      branchEntries.push({ node: grp, forkY, x: branchX, y, mergeBackY: null });
-      cursorY = y + 48;
-    }
+  // Build unified corridor list:
+  // - Multi-session convergence: 1 symmetric corridor per participating main session (in canonical seat order)
+  // - Single-session: 1 corridor for the current main session
+  const corridors = hasMultiSessionConvergence
+    ? orderedSubsystems.map(sys => ({
+      id: sys.id,
+      isCurrent: sys.isCurrent,
+      mainNode: sys.mainNode,
+      triggers: sys.triggers,
+      upperBranches: [...sys.sidechats, ...sys.localGroups],
+      subagents: sys.subagents,
+      superviseNode: sys.superviseNode,
+    }))
+    : [{
+      id: mainNode.sessionId || 'single',
+      isCurrent: true,
+      mainNode,
+      triggers,
+      upperBranches: sidechats,
+      subagents,
+      superviseNode,
+    }];
 
-    const supY = cursorY + 14;
-    const svgH = supY + 42;
-    const mainLabel = truncateChars(mainNode.title, 22);
+  const downstreamGroups = hasMultiSessionConvergence ? convergedGroups : groups;
+  const hasDownstreamHub = downstreamGroups.length > 0;
 
-    return (
-      <svg className="dad-metro-svg" viewBox={`0 0 344 ${svgH}`} preserveAspectRatio="xMidYMin meet">
-        {/* Feeders merging into vertical trunk */}
-        {feederEntries.map(({ node, x, y }) => {
-          const bendY = Math.min(mergeY - 4, y + 20);
-          const d = roundedMetroPolyline([[x, y], [x, bendY], [trunkX, mergeY]], 9);
+  const feederPitch = 48;
+  const branchPitch = 46;
+  const corridorGap = 30;
+  let cursorY = 44;
+
+  const laidCorridors = corridors.map((cor) => {
+    const feederHalf = cor.triggers.length > 0
+      ? Math.ceil(((cor.triggers.length - 1) * feederPitch) / 2) + 32
+      : 32;
+    const upperHalf = Math.max(
+      feederHalf,
+      cor.upperBranches.length > 0 ? cor.upperBranches.length * branchPitch + 34 : 44,
+    );
+    const lowerHalf = Math.max(
+      feederHalf,
+      cor.subagents.length > 0 ? cor.subagents.length * branchPitch + 34 : 42,
+    );
+    const trunkY = cursorY + upperHalf;
+    const bottomY = trunkY + lowerHalf;
+    cursorY = bottomY + corridorGap;
+    return {
+      ...cor,
+      trunkY,
+      topY: trunkY - upperHalf,
+      bottomY,
+    };
+  });
+
+  const firstTrunkY = laidCorridors[0]?.trunkY || 110;
+  const lastTrunkY = laidCorridors[laidCorridors.length - 1]?.trunkY || firstTrunkY;
+  const midHubY = Math.round((firstTrunkY + lastTrunkY) / 2);
+
+  const groupPitch = 58;
+  const groupStartTop = midHubY - ((Math.max(1, downstreamGroups.length) - 1) * groupPitch) / 2;
+  const groupMaxBottom = hasDownstreamHub
+    ? Math.round(groupStartTop + (downstreamGroups.length - 1) * groupPitch + 46)
+    : 0;
+  const svgH = Math.max(236, cursorY - corridorGap + 28, groupMaxBottom + 16);
+
+  const feederX = 38;
+  const mergeX = 226;
+  const stubStartX = 198;
+  const mainX = 336;
+  const forkStartX = 398;
+  const upperStationX = 466;
+  const subStationX = 448;
+  const subMergeX = 562;
+  const supX = 626;
+  const hubX = 804;
+  const worldW = hasDownstreamHub ? 920 : 728;
+
+  return (
+    <PanZoomSvgFrame
+      t={t}
+      worldW={worldW}
+      worldH={svgH}
+      autoFitKey={`metro:${laidCorridors.length}:${downstreamGroups.length}:${svgH}`}
+      onBlankClick={() => setLockedId('')}
+    >
+      <svg
+        className="dad-metro-svg"
+        data-multi-trunk={String(hasMultiSessionConvergence)}
+        viewBox={`0 0 ${worldW} ${svgH}`}
+        preserveAspectRatio="xMidYMid meet"
+      >
+        <text x="30" y="22" className="dad-metro-zone">{t('orchMetroZoneFeeders')}</text>
+        <text x="286" y="22" className="dad-metro-zone">{t('orchMetroZoneTrunk')}</text>
+        <text x={supX} y="22" textAnchor="middle" className="dad-metro-zone">{t('orchMetroZoneSupervise')}</text>
+        {hasDownstreamHub && (
+          <text x={hubX} y="22" textAnchor="middle" className="dad-metro-zone">{t('orchMetroZoneConverge')}</text>
+        )}
+
+        {/* Subtle corridor lane dividers between parallel main session corridors */}
+        {laidCorridors.slice(0, -1).map((cor, idx) => {
+          const nextCor = laidCorridors[idx + 1];
+          const sepY = Math.round((cor.bottomY + nextCor.topY) / 2);
           return (
-            <path
-              key={`trk_${node.id}`}
-              d={d}
-              className="dad-metro-track"
-              data-role={node.role}
-              data-state={node.visualState}
-              data-dashed={String(Boolean(node.placeholder || (!node.isLive && node.kind === 'patrol')))}
-              data-animated={String(Boolean(node.isLive))}
+            <line
+              key={`sep_${cor.id}`}
+              x1="26"
+              y1={sepY}
+              x2={supX + 36}
+              y2={sepY}
+              className="dad-metro-lane-sep"
             />
           );
         })}
 
-        {/* Vertical Main Trunk & Forward Supervisor Track */}
-        <path
-          d={`M ${trunkX} ${Math.max(18, mergeY - 10)} L ${trunkX} ${supY - 14}`}
-          className="dad-metro-track"
-          data-trunk="true"
-          data-role={mainNode.role}
-          data-state={mainNode.visualState}
-        />
-        <path
-          d={`M ${trunkX} ${supY - 14} L ${trunkX} ${supY + 24}`}
-          className="dad-metro-track"
-          data-role={superviseNode.role}
-          data-state={superviseNode.visualState}
-          data-dashed={String(!superviseNode.isLive)}
-          data-animated={String(Boolean(superviseNode.isLive && mainNode.isLive))}
-        />
+        {/* Per-Corridor Tracks (Feeders -> Main Trunk -> Sidechat/Subagent Forks -> Supervisor Gate) */}
+        {laidCorridors.map((cor) => {
+          const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
+          const hasFeeders = cor.triggers.length > 0;
+          const feederStartTop = trunkY - ((cor.triggers.length - 1) * feederPitch) / 2;
+          const trunkStartX = hasFeeders ? mergeX : stubStartX;
 
-        {/* Sidechat / Subagent / Group vertical branches */}
-        {branchEntries.map(({ node, forkY, x, y, mergeBackY }) => {
-          const forkPath = roundedMetroPolyline([[trunkX, forkY], [x, forkY + 18], [x, y]], 9);
-          const returnPath = mergeBackY
-            ? roundedMetroPolyline([[x, y], [x, y + 8], [trunkX, mergeBackY]], 9)
-            : '';
           return (
-            <g key={`btrk_${node.id}`}>
+            <g key={`cor_tracks_${cor.id}`}>
+              {/* Left Feeder Tracks merging at 45° into this corridor's Main Trunk */}
+              {cor.triggers.map((node, idx) => {
+                const fy = Math.round(feederStartTop + idx * feederPitch);
+                const dy = Math.abs(trunkY - fy);
+                const diag = Math.min(dy, 54);
+                const pts = dy < 2
+                  ? [[feederX, fy], [mergeX, trunkY]]
+                  : [[feederX, fy], [mergeX - diag - 12, fy], [mergeX - 12, trunkY], [mergeX, trunkY]];
+                return (
+                  <path
+                    key={`ftrk_${node.id}`}
+                    d={roundedMetroPolyline(pts, 10)}
+                    className="dad-metro-track"
+                    data-role={node.role}
+                    data-state={node.visualState}
+                    data-dashed={String(Boolean(node.placeholder || (!node.isLive && (node.kind === 'patrol' || node.kind === 'peer-patrol'))))}
+                    data-animated={String(Boolean(node.isLive))}
+                  />
+                );
+              })}
+
+              {/* Upper 45° Fork Tracks (Sidechats & Local Single-Session Groups) */}
+              {cor.upperBranches.map((ub, idx) => {
+                const sy = trunkY - 52 - idx * branchPitch;
+                const diag = Math.min(Math.abs(trunkY - sy), 48);
+                const pts = [[forkStartX, trunkY], [forkStartX + 10, trunkY], [forkStartX + 10 + diag, sy], [upperStationX + 68, sy]];
+                return (
+                  <path
+                    key={`ubtrk_${ub.id}`}
+                    d={roundedMetroPolyline(pts, 10)}
+                    className="dad-metro-track"
+                    data-role={ub.role}
+                    data-state={ub.visualState}
+                    data-dashed={String(ub.kind === 'sidechat' && !ub.isLive)}
+                    data-animated={String(Boolean(ub.isLive))}
+                  />
+                );
+              })}
+
+              {/* Lower 45° Subagent Loop Tracks (Merge back into corridor trunk before Supervisor!) */}
+              {cor.subagents.map((sub, idx) => {
+                const subY = trunkY + 52 + idx * branchPitch;
+                const diag = Math.min(Math.abs(subY - trunkY), 48);
+                const outPts = [[forkStartX + 6, trunkY], [forkStartX + 16, trunkY], [forkStartX + 16 + diag, subY], [subStationX, subY]];
+                const retPts = sub.isCompleted
+                  ? [[subStationX, subY], [subMergeX - diag - 8, subY], [subMergeX - 8, trunkY], [subMergeX, trunkY]]
+                  : [[subStationX, subY], [subStationX + 62, subY]];
+                return (
+                  <g key={`subtrk_${sub.id}`}>
+                    <path
+                      d={roundedMetroPolyline(outPts, 10)}
+                      className="dad-metro-track"
+                      data-role={sub.role}
+                      data-state={sub.visualState}
+                      data-animated={String(Boolean(sub.isLive))}
+                    />
+                    <path
+                      d={roundedMetroPolyline(retPts, 10)}
+                      className="dad-metro-track"
+                      data-role={sub.role}
+                      data-state="muted"
+                      data-dashed={String(!sub.isCompleted)}
+                    />
+                  </g>
+                );
+              })}
+
+              {/* Corridor Horizontal Main Trunk -> Supervisor Checkpoint Gate */}
               <path
-                d={forkPath}
+                d={`M ${trunkStartX} ${trunkY} L ${supX - 13} ${trunkY}`}
                 className="dad-metro-track"
-                data-role={node.role}
-                data-state={node.visualState}
-                data-dashed={String(node.kind === 'sidechat' && !node.isLive)}
-                data-animated={String(Boolean(node.isLive))}
+                data-trunk="true"
+                data-role={cMain.role}
+                data-state={cMain.visualState}
+                data-dashed={String(!cMain.isLive && cMain.visualState === 'muted')}
+                data-animated={String(Boolean(cMain.peer?.isTurnActive || (cMain.isCurrentSession && cMain.isLive)))}
               />
-              {returnPath && (
+
+              {/* Post-Supervisor Tail or 45° Convergence into Downstream Group Hub */}
+              {!hasDownstreamHub ? (
                 <path
-                  d={returnPath}
+                  d={`M ${supX + 13} ${trunkY} L ${supX + 76} ${trunkY}`}
                   className="dad-metro-track"
-                  data-role={node.role}
-                  data-state="muted"
+                  data-role={cSup.role}
+                  data-state={cSup.visualState}
+                  data-dashed={String(!cSup.isLive)}
+                  data-animated={String(Boolean(cSup.isLive && cMain.isLive))}
+                />
+              ) : (
+                downstreamGroups.map((grp, gIdx) => {
+                  const gy = Math.round(groupStartTop + gIdx * groupPitch);
+                  const dy = Math.abs(gy - trunkY);
+                  const sign = gy >= trunkY ? 1 : -1;
+                  const maxDiag = hubX - (supX + 34);
+                  let pts;
+                  if (dy < 2) {
+                    pts = [[supX + 13, trunkY], [hubX, gy]];
+                  } else if (dy <= maxDiag) {
+                    pts = [[supX + 13, trunkY], [hubX - dy, trunkY], [hubX, gy]];
+                  } else {
+                    const riserX = supX + 28;
+                    const diagSpan = hubX - riserX;
+                    pts = [
+                      [supX + 13, trunkY],
+                      [riserX, trunkY],
+                      [riserX, gy - sign * diagSpan],
+                      [hubX, gy],
+                    ];
+                  }
+                  return (
+                    <path
+                      key={`conv_${cor.id}_${grp.id}`}
+                      d={roundedMetroPolyline(pts, 12)}
+                      className="dad-metro-track"
+                      data-trunk={grp.isConvergedHub ? 'true' : undefined}
+                      data-role={grp.isConvergedHub ? 'collab' : cSup.role}
+                      data-state={grp.isConvergedHub ? grp.visualState : cMain.visualState}
+                      data-dashed={String(!cMain.isLive && !grp.isLive)}
+                      data-animated={String(Boolean(grp.isLive || cMain.peer?.isTurnActive))}
+                    />
+                  );
+                })
+              )}
+
+              {/* Origin Terminal Ring when corridor has 0 triggers */}
+              {!hasFeeders && (
+                <circle
+                  cx={stubStartX}
+                  cy={trunkY}
+                  r="4.2"
+                  className="dad-metro-ring"
+                  data-role={cMain.role}
+                  data-state={cMain.visualState}
                 />
               )}
             </g>
           );
         })}
 
-        {/* Feeder Stations */}
-        {feederEntries.map(({ node, x, y }) => (
-          <g
-            key={node.id}
-            role="button"
-            tabIndex={0}
-            className="dad-metro-stop"
-            data-role={node.role}
-            data-state={node.visualState}
-            data-active={String(activeId === node.id)}
-            {...bindItemEvents(node, onOpenNode)}
-          >
-            {node.isLive && <circle cx={x} cy={y} r="10" className="dad-metro-halo" />}
-            <circle cx={x} cy={y} r="5.5" className="dad-metro-ring" />
-            <text
-              x={x + 14}
-              y={y - 2}
-              className="dad-metro-title"
-              data-accent-text={String(Boolean(node.isLive))}
-              data-muted={String(Boolean(node.isCompleted))}
-            >
-              {truncateChars(node.unitPrefix ? `${node.unitPrefix} · ${node.shortTitle}` : node.shortTitle, 20)}
-            </text>
-            <text x={x + 14} y={y + 13} className="dad-metro-sub">
-              {truncateChars(node.sub, 26)}
-            </text>
-          </g>
-        ))}
+        {/* Per-Corridor Interactive Stations */}
+        {laidCorridors.map((cor) => {
+          const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
+          const feederStartTop = trunkY - ((cor.triggers.length - 1) * feederPitch) / 2;
+          const currentSuffix = hasMultiSessionConvergence && cor.isCurrent
+            ? ` · ${t('sessionPickerCurrentTag')}`
+            : '';
+          const mainLabel = `${truncateChars(cMain.shortTitle, 22)}${currentSuffix}`;
+          const mainPillW = Math.min(252, Math.max(114, mainLabel.length * 10.2 + 20));
 
-        {/* Main Interchange Hub */}
-        <g
-          role="button"
-          tabIndex={0}
-          className="dad-metro-stop"
-          data-role={mainNode.role}
-          data-state={mainNode.visualState}
-          data-active={String(activeId === mainNode.id)}
-          {...bindItemEvents(mainNode, onOpenNode)}
-        >
-          <rect
-            x={trunkX + 13}
-            y={mainY - 15}
-            width={Math.min(268, Math.max(96, mainLabel.length * 11 + 14))}
-            height="19"
-            rx="9.5"
-            className="dad-metro-hub-pill"
-          />
-          {mainNode.isLive && <circle cx={trunkX} cy={mainY} r="15" className="dad-metro-halo" />}
-          <circle cx={trunkX} cy={mainY} r="9.5" className="dad-metro-ring" />
-          <circle cx={trunkX} cy={mainY} r="4" className="dad-metro-core" />
-          <text x={trunkX + 20} y={mainY - 1.5} className="dad-metro-title" data-accent-text="true">
-            {mainLabel}
-          </text>
-          <text x={trunkX + 18} y={mainY + 14} className="dad-metro-sub">
-            {truncateChars(mainNode.sub, 28)}
-          </text>
-        </g>
-
-        {/* Branch Stations */}
-        {branchEntries.map(({ node, x, y }) => {
-          const prefix = node.kind === 'sidechat' ? '↖ ' : node.kind === 'subagent' ? '↳ ' : '⇄ ';
-          const subLabel = node.kind === 'subagent' && node.isCompleted
-            ? `${t('orchMergedSub')} · #${node.subagent?.turnCount || 1}`
-            : node.sub;
           return (
-            <g
-              key={node.id}
-              role="button"
-              tabIndex={0}
-              className="dad-metro-stop"
-              data-role={node.role}
-              data-state={node.visualState}
-              data-active={String(activeId === node.id)}
-              {...bindItemEvents(node, onOpenNode)}
-            >
-              {node.isLive && <circle cx={x} cy={y} r="10" className="dad-metro-halo" />}
-              <circle cx={x} cy={y} r="5.5" className="dad-metro-ring" />
-              <text
-                x={x + 14}
-                y={y - 2}
-                className="dad-metro-title"
-                data-accent-text={String(Boolean(node.isLive || node.visualState === 'warn' || node.visualState === 'critical'))}
-                data-muted={String(Boolean(node.isCompleted))}
+            <g key={`cor_stops_${cor.id}`}>
+              {/* Feeder Stations (Bot / Patrol) */}
+              {cor.triggers.map((node, idx) => {
+                const fy = Math.round(feederStartTop + idx * feederPitch);
+                return (
+                  <g
+                    key={node.id}
+                    role="button"
+                    tabIndex={0}
+                    className="dad-metro-stop"
+                    data-role={node.role}
+                    data-state={node.visualState}
+                    data-active={String(activeId === node.id)}
+                    {...bindItemEvents(node, onOpenNode)}
+                  >
+                    {node.isLive && <circle cx={feederX} cy={fy} r="10.5" className="dad-metro-halo" />}
+                    <circle cx={feederX} cy={fy} r="6" className="dad-metro-ring" />
+                    <text
+                      x={feederX + 13}
+                      y={fy - 3}
+                      className="dad-metro-title"
+                      data-accent-text={String(Boolean(node.isLive))}
+                      data-muted={String(Boolean(node.isCompleted))}
+                    >
+                      {truncateChars(node.unitPrefix ? `${node.unitPrefix} · ${node.shortTitle}` : node.shortTitle, 14)}
+                    </text>
+                    <text x={feederX + 13} y={fy + 13} className="dad-metro-sub">
+                      {truncateChars(node.sub, 18)}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Upper Branch Stations (Sidechats & Local Groups) */}
+              {cor.upperBranches.map((ub, idx) => {
+                const sy = trunkY - 52 - idx * branchPitch;
+                const pfx = ub.kind === 'sidechat' ? '↖ ' : '⇄ ';
+                return (
+                  <g
+                    key={ub.id}
+                    role="button"
+                    tabIndex={0}
+                    className="dad-metro-stop"
+                    data-role={ub.role}
+                    data-state={ub.visualState}
+                    data-active={String(activeId === ub.id)}
+                    {...bindItemEvents(ub, onOpenNode)}
+                  >
+                    {ub.isLive && <circle cx={upperStationX} cy={sy} r="10" className="dad-metro-halo" />}
+                    <circle cx={upperStationX} cy={sy} r="5.6" className="dad-metro-ring" />
+                    <text
+                      x={upperStationX + 11}
+                      y={sy - 3}
+                      className="dad-metro-title"
+                      data-accent-text={String(Boolean(ub.isLive || ub.visualState === 'critical'))}
+                      data-muted={String(Boolean(ub.isCompleted))}
+                    >
+                      {truncateChars(`${pfx}${ub.shortTitle}`, 14)}
+                    </text>
+                    <text x={upperStationX + 11} y={sy + 12} className="dad-metro-sub">
+                      {truncateChars(ub.sub, 16)}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Subagent Lower Stations */}
+              {cor.subagents.map((sub, idx) => {
+                const subY = trunkY + 52 + idx * branchPitch;
+                const subCaption = sub.isCompleted
+                  ? `${t('orchMergedSub')} · #${sub.subagent?.turnCount || 1}`
+                  : sub.sub;
+                return (
+                  <g
+                    key={sub.id}
+                    role="button"
+                    tabIndex={0}
+                    className="dad-metro-stop"
+                    data-role={sub.role}
+                    data-state={sub.visualState}
+                    data-active={String(activeId === sub.id)}
+                    {...bindItemEvents(sub, onOpenNode)}
+                  >
+                    {sub.isLive && <circle cx={subStationX} cy={subY} r="10.5" className="dad-metro-halo" />}
+                    <circle cx={subStationX} cy={subY} r="5.6" className="dad-metro-ring" />
+                    <text
+                      x={subStationX + 11}
+                      y={subY - 3}
+                      className="dad-metro-title"
+                      data-accent-text={String(Boolean(sub.isLive || sub.visualState === 'critical'))}
+                      data-muted={String(Boolean(sub.isCompleted))}
+                    >
+                      {truncateChars(`↳ ${sub.shortTitle || sub.title}`, 15)}
+                    </text>
+                    <text x={subStationX + 11} y={subY + 12} className="dad-metro-sub">
+                      {truncateChars(subCaption, 17)}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Main Session Hub Station */}
+              <g
+                role="button"
+                tabIndex={0}
+                className="dad-metro-stop"
+                data-role={cMain.role}
+                data-state={cMain.visualState}
+                data-current-session={String(Boolean(cor.isCurrent))}
+                data-active={String(activeId === cMain.id)}
+                {...bindItemEvents(cMain, onOpenNode)}
               >
-                {truncateChars(`${prefix}${node.title}`, 21)}
-              </text>
-              <text x={x + 14} y={y + 13} className="dad-metro-sub">
-                {truncateChars(subLabel, 26)}
-              </text>
+                <rect
+                  x={Math.round(mainX - mainPillW / 2)}
+                  y={trunkY - 33}
+                  width={mainPillW}
+                  height="20"
+                  rx="10"
+                  className="dad-metro-hub-pill"
+                />
+                {(cMain.isLive && (cMain.peer?.isTurnActive || cMain.visualState === 'live')) && (
+                  <circle cx={mainX} cy={trunkY} r="15.5" className="dad-metro-halo" />
+                )}
+                <circle cx={mainX} cy={trunkY} r={cor.isCurrent ? '10.2' : '9'} className="dad-metro-ring" />
+                <circle cx={mainX} cy={trunkY} r="4" className="dad-metro-core" />
+                <text x={mainX} y={trunkY - 19} textAnchor="middle" className="dad-metro-title" data-accent-text="true">
+                  {mainLabel}
+                </text>
+                <text x={mainX} y={trunkY + 24} textAnchor="middle" className="dad-metro-sub">
+                  {truncateChars(cMain.sub, 25)}
+                </text>
+              </g>
+
+              {/* Rotated Diamond Supervisor Checkpoint Gate (Positioned BEFORE Convergence Hub!) */}
+              <g
+                role="button"
+                tabIndex={0}
+                className="dad-metro-stop"
+                data-kind="supervise-gate"
+                data-role={cSup.role}
+                data-state={cSup.visualState}
+                data-active={String(activeId === cSup.id)}
+                {...bindItemEvents(cSup, onOpenNode)}
+              >
+                <rect
+                  x={supX - 10.5}
+                  y={trunkY - 10.5}
+                  width="21"
+                  height="21"
+                  rx="4.8"
+                  transform={`rotate(45 ${supX} ${trunkY})`}
+                  className="dad-metro-gate-shape"
+                />
+                <circle cx={supX} cy={trunkY} r="3.4" className="dad-metro-core" />
+                <text
+                  x={supX}
+                  y={trunkY - 19}
+                  textAnchor="middle"
+                  className="dad-metro-title"
+                  data-accent-text={String(Boolean(cSup.isLive))}
+                  data-muted={String(!cSup.isLive)}
+                >
+                  {cSup.shortTitle}
+                </text>
+                <text x={supX} y={trunkY + 26} textAnchor="middle" className="dad-metro-sub">
+                  {truncateChars(cSup.sub, 16)}
+                </text>
+              </g>
             </g>
           );
         })}
 
-        {/* Supervisor Rotated Diamond Checkpoint Gate */}
-        <g
-          role="button"
-          tabIndex={0}
-          className="dad-metro-stop"
-          data-role={superviseNode.role}
-          data-state={superviseNode.visualState}
-          data-active={String(activeId === superviseNode.id)}
-          {...bindItemEvents(superviseNode, onOpenNode)}
-        >
-          <rect
-            x={trunkX - 9}
-            y={supY - 9}
-            width="18"
-            height="18"
-            rx="4"
-            transform={`rotate(45 ${trunkX} ${supY})`}
-            className="dad-metro-gate-shape"
-          />
-          <circle cx={trunkX} cy={supY} r="3.2" className="dad-metro-core" />
-          <text
-            x={trunkX + 18}
-            y={supY - 2}
-            className="dad-metro-title"
-            data-accent-text={String(Boolean(superviseNode.isLive))}
-          >
-            {superviseNode.title}
-          </text>
-          <text x={trunkX + 18} y={supY + 13} className="dad-metro-sub">
-            {truncateChars(superviseNode.sub, 28)}
-          </text>
-        </g>
-      </svg>
-    );
-  }
-
-  // Horizontal Vignelli 45° Metro Lineage Map (width >= 520)
-  const upperRows = Math.max(sidechats.length, groups.length);
-  const lowerRows = subagents.length;
-  const feederPitch = 52;
-  const feederSpanHalf = Math.ceil(((Math.max(1, triggers.length) - 1) * feederPitch) / 2) + 46;
-  const upperNeed = upperRows > 0 ? upperRows * 48 + 46 : 86;
-  const lowerNeed = lowerRows > 0 ? lowerRows * 48 + 48 : 82;
-  const trunkY = Math.max(upperNeed, feederSpanHalf, 98);
-  const svgH = Math.max(232, trunkY + Math.max(lowerNeed, feederSpanHalf));
-
-  const feederX = 36;
-  const mergeX = 258;
-  const mainX = 374;
-  const supX = 636;
-  const endX = 716;
-
-  const feederStartTop = trunkY - ((triggers.length - 1) * feederPitch) / 2;
-  const mainTitleText = truncateChars(mainNode.title, 20);
-  const mainPillW = Math.min(236, Math.max(112, mainTitleText.length * 11 + 18));
-
-  return (
-    <svg className="dad-metro-svg" viewBox={`0 0 740 ${svgH}`} preserveAspectRatio="xMidYMid meet">
-      <text x="28" y="22" className="dad-metro-zone">{t('orchMetroZoneFeeders')}</text>
-      <text x="292" y="22" className="dad-metro-zone">{t('orchMetroZoneTrunk')}</text>
-      <text x="576" y="22" className="dad-metro-zone">{t('orchMetroZoneGates')}</text>
-
-      {/* Left Feeder Tracks merging at 45° into Main Trunk */}
-      {triggers.map((node, idx) => {
-        const fy = Math.round(feederStartTop + idx * feederPitch);
-        const dy = Math.abs(trunkY - fy);
-        const diag = Math.min(dy, 58);
-        const pts = dy < 2
-          ? [[feederX, fy], [mergeX, trunkY]]
-          : [[feederX, fy], [mergeX - diag - 14, fy], [mergeX - 14, trunkY], [mergeX, trunkY]];
-        return (
-          <path
-            key={`ftrk_${node.id}`}
-            d={roundedMetroPolyline(pts, 10)}
-            className="dad-metro-track"
-            data-role={node.role}
-            data-state={node.visualState}
-            data-dashed={String(Boolean(node.placeholder || (!node.isLive && node.kind === 'patrol')))}
-            data-animated={String(Boolean(node.isLive))}
-          />
-        );
-      })}
-
-      {/* Sidechat Upper 45° Fork Tracks */}
-      {sidechats.map((sc, idx) => {
-        const sy = trunkY - 58 - idx * 46;
-        const diag = Math.min(Math.abs(trunkY - sy), 52);
-        const pts = [[304, trunkY], [316, trunkY], [316 + diag, sy], [492, sy]];
-        return (
-          <path
-            key={`sctrk_${sc.id}`}
-            d={roundedMetroPolyline(pts, 10)}
-            className="dad-metro-track"
-            data-role={sc.role}
-            data-state={sc.visualState}
-            data-dashed={String(!sc.isLive)}
-            data-animated={String(Boolean(sc.isLive))}
-          />
-        );
-      })}
-
-      {/* Subagent Lower 45° Loop Tracks (Merge back into Main Trunk when completed!) */}
-      {subagents.map((sub, idx) => {
-        const subY = trunkY + 58 + idx * 46;
-        const diag = Math.min(Math.abs(subY - trunkY), 52);
-        const outPts = [[314, trunkY], [326, trunkY], [326 + diag, subY], [468, subY]];
-        const retPts = sub.isCompleted
-          ? [[468, subY], [492, subY], [492 + diag, trunkY], [562, trunkY]]
-          : [[468, subY], [526, subY]];
-        return (
-          <g key={`subtrk_${sub.id}`}>
-            <path
-              d={roundedMetroPolyline(outPts, 10)}
-              className="dad-metro-track"
-              data-role={sub.role}
-              data-state={sub.visualState}
-              data-animated={String(Boolean(sub.isLive))}
-            />
-            <path
-              d={roundedMetroPolyline(retPts, 10)}
-              className="dad-metro-track"
-              data-role={sub.role}
-              data-state="muted"
-              data-dashed={String(!sub.isCompleted)}
-            />
-          </g>
-        );
-      })}
-
-      {/* Collaboration Upper-Right Branch Tracks */}
-      {groups.map((grp, idx) => {
-        const gy = trunkY - 58 - idx * 46;
-        const diag = Math.min(Math.abs(trunkY - gy), 50);
-        const pts = [[482, trunkY], [494, trunkY], [494 + diag, gy], [678, gy]];
-        return (
-          <g key={`grptrk_${grp.id}`}>
-            <path
-              d={roundedMetroPolyline(pts, 10)}
-              className="dad-metro-track"
+        {/* Downstream Group Convergence Hub(s) — Positioned AFTER Supervisor Gates (`hubX > supX`) */}
+        {downstreamGroups.map((grp, gIdx) => {
+          const gy = Math.round(groupStartTop + gIdx * groupPitch);
+          const grpTitle = truncateChars(`⇄ ${grp.shortTitle}`, 18);
+          const grpPillW = Math.min(212, Math.max(106, grpTitle.length * 10.2 + 18));
+          return (
+            <g
+              key={grp.id}
+              role="button"
+              tabIndex={0}
+              className="dad-metro-stop"
+              data-kind="converged-hub"
               data-role={grp.role}
               data-state={grp.visualState}
-              data-animated={String(Boolean(grp.isLive))}
-            />
-            {grp.isContractSrc && (
-              <path
-                d={roundedMetroPolyline([[636, gy], [636, trunkY - 14]], 6)}
-                className="dad-metro-track"
-                data-role="collab"
-                data-state="live"
-                data-dashed="true"
+              data-converged={String(Boolean(grp.isConvergedHub))}
+              data-active={String(activeId === grp.id)}
+              {...bindItemEvents(grp, onOpenNode)}
+            >
+              <rect
+                x={Math.round(hubX - grpPillW / 2)}
+                y={gy - 36}
+                width={grpPillW}
+                height="20"
+                rx="10"
+                className="dad-metro-hub-pill"
               />
-            )}
-          </g>
-        );
-      })}
-
-      {/* Central Main Trunk & Forward Supervisor Track */}
-      <path
-        d={`M ${mergeX} ${trunkY} L ${supX - 14} ${trunkY}`}
-        className="dad-metro-track"
-        data-trunk="true"
-        data-role={mainNode.role}
-        data-state={mainNode.visualState}
-      />
-      <path
-        d={`M ${supX - 14} ${trunkY} L ${endX} ${trunkY}`}
-        className="dad-metro-track"
-        data-role={superviseNode.role}
-        data-state={superviseNode.visualState}
-        data-dashed={String(!superviseNode.isLive)}
-        data-animated={String(Boolean(superviseNode.isLive && mainNode.isLive))}
-      />
-
-      {/* Feeder Stations */}
-      {triggers.map((node, idx) => {
-        const fy = Math.round(feederStartTop + idx * feederPitch);
-        return (
-          <g
-            key={node.id}
-            role="button"
-            tabIndex={0}
-            className="dad-metro-stop"
-            data-role={node.role}
-            data-state={node.visualState}
-            data-active={String(activeId === node.id)}
-            {...bindItemEvents(node, onOpenNode)}
-          >
-            {node.isLive && <circle cx={feederX} cy={fy} r="10.5" className="dad-metro-halo" />}
-            <circle cx={feederX} cy={fy} r="6" className="dad-metro-ring" />
-            <text
-              x={feederX + 13}
-              y={fy - 3}
-              className="dad-metro-title"
-              data-accent-text={String(Boolean(node.isLive))}
-              data-muted={String(Boolean(node.isCompleted))}
-            >
-              {truncateChars(node.unitPrefix ? `${node.unitPrefix} · ${node.shortTitle}` : node.shortTitle, 14)}
-            </text>
-            <text x={feederX + 13} y={fy + 13} className="dad-metro-sub">
-              {truncateChars(node.sub, 18)}
-            </text>
-          </g>
-        );
-      })}
-
-      {/* Sidechat Stations */}
-      {sidechats.map((sc, idx) => {
-        const sy = trunkY - 58 - idx * 46;
-        const sx = 398;
-        return (
-          <g
-            key={sc.id}
-            role="button"
-            tabIndex={0}
-            className="dad-metro-stop"
-            data-role={sc.role}
-            data-state={sc.visualState}
-            data-active={String(activeId === sc.id)}
-            {...bindItemEvents(sc, onOpenNode)}
-          >
-            {sc.isLive && <circle cx={sx} cy={sy} r="10" className="dad-metro-halo" />}
-            <circle cx={sx} cy={sy} r="5.8" className="dad-metro-ring" />
-            <text
-              x={sx + 12}
-              y={sy - 3}
-              className="dad-metro-title"
-              data-accent-text={String(Boolean(sc.isLive || sc.visualState === 'critical'))}
-              data-muted={String(Boolean(sc.isCompleted))}
-            >
-              {truncateChars(`↖ ${sc.shortTitle}`, 16)}
-            </text>
-            <text x={sx + 12} y={sy + 12} className="dad-metro-sub">
-              {truncateChars(sc.sub, 18)}
-            </text>
-          </g>
-        );
-      })}
-
-      {/* Central Interchange Hub: Main Session */}
-      <g
-        role="button"
-        tabIndex={0}
-        className="dad-metro-stop"
-        data-role={mainNode.role}
-        data-state={mainNode.visualState}
-        data-active={String(activeId === mainNode.id)}
-        {...bindItemEvents(mainNode, onOpenNode)}
-      >
-        <rect
-          x={Math.round(mainX - mainPillW / 2)}
-          y={trunkY - 33}
-          width={mainPillW}
-          height="20"
-          rx="10"
-          className="dad-metro-hub-pill"
-        />
-        {mainNode.isLive && <circle cx={mainX} cy={trunkY} r="16" className="dad-metro-halo" />}
-        <circle cx={mainX} cy={trunkY} r="10.5" className="dad-metro-ring" />
-        <circle cx={mainX} cy={trunkY} r="4.2" className="dad-metro-core" />
-        <text x={mainX} y={trunkY - 19} textAnchor="middle" className="dad-metro-title" data-accent-text="true">
-          {mainTitleText}
-        </text>
-        <text x={mainX} y={trunkY + 25} textAnchor="middle" className="dad-metro-sub">
-          {truncateChars(mainNode.sub, 26)}
-        </text>
-      </g>
-
-      {/* Subagent Stations */}
-      {subagents.map((sub, idx) => {
-        const subY = trunkY + 58 + idx * 46;
-        const subX = 432;
-        const subCaption = sub.isCompleted
-          ? `${t('orchMergedSub')} · #${sub.subagent?.turnCount || 1}`
-          : sub.sub;
-        return (
-          <g
-            key={sub.id}
-            role="button"
-            tabIndex={0}
-            className="dad-metro-stop"
-            data-role={sub.role}
-            data-state={sub.visualState}
-            data-active={String(activeId === sub.id)}
-            {...bindItemEvents(sub, onOpenNode)}
-          >
-            {sub.isLive && <circle cx={subX} cy={subY} r="10.5" className="dad-metro-halo" />}
-            <circle cx={subX} cy={subY} r="5.8" className="dad-metro-ring" />
-            <text
-              x={subX + 12}
-              y={subY - 3}
-              className="dad-metro-title"
-              data-accent-text={String(Boolean(sub.isLive || sub.visualState === 'critical'))}
-              data-muted={String(Boolean(sub.isCompleted))}
-            >
-              {truncateChars(`↳ ${sub.title}`, 18)}
-            </text>
-            <text x={subX + 12} y={subY + 12} className="dad-metro-sub">
-              {truncateChars(subCaption, 20)}
-            </text>
-          </g>
-        );
-      })}
-
-      {/* Group Stations */}
-      {groups.map((grp, idx) => {
-        const gy = trunkY - 58 - idx * 46;
-        const gx = 578;
-        return (
-          <g
-            key={grp.id}
-            role="button"
-            tabIndex={0}
-            className="dad-metro-stop"
-            data-role={grp.role}
-            data-state={grp.visualState}
-            data-active={String(activeId === grp.id)}
-            {...bindItemEvents(grp, onOpenNode)}
-          >
-            {grp.isLive && <circle cx={gx} cy={gy} r="10.5" className="dad-metro-halo" />}
-            <circle cx={gx} cy={gy} r="5.8" className="dad-metro-ring" />
-            <text
-              x={gx + 12}
-              y={gy - 3}
-              className="dad-metro-title"
-              data-accent-text={String(Boolean(grp.isLive || grp.visualState === 'warn'))}
-              data-muted={String(Boolean(grp.isCompleted))}
-            >
-              {truncateChars(`⇄ ${grp.shortTitle}`, 14)}
-            </text>
-            <text x={gx + 12} y={gy + 12} className="dad-metro-sub">
-              {truncateChars(grp.sub, 16)}
-            </text>
-          </g>
-        );
-      })}
-
-      {/* Supervisor Checkpoint Gate */}
-      <g
-        role="button"
-        tabIndex={0}
-        className="dad-metro-stop"
-        data-role={superviseNode.role}
-        data-state={superviseNode.visualState}
-        data-active={String(activeId === superviseNode.id)}
-        {...bindItemEvents(superviseNode, onOpenNode)}
-      >
-        <rect
-          x={supX - 11}
-          y={trunkY - 11}
-          width="22"
-          height="22"
-          rx="5"
-          transform={`rotate(45 ${supX} ${trunkY})`}
-          className="dad-metro-gate-shape"
-        />
-        <circle cx={supX} cy={trunkY} r="3.6" className="dad-metro-core" />
-        <text
-          x={supX}
-          y={trunkY - 20}
-          textAnchor="middle"
-          className="dad-metro-title"
-          data-accent-text={String(Boolean(superviseNode.isLive))}
-        >
-          {superviseNode.title}
-        </text>
-        <text x={supX} y={trunkY + 27} textAnchor="middle" className="dad-metro-sub">
-          {truncateChars(superviseNode.sub, 19)}
-        </text>
-      </g>
-    </svg>
+              {grp.isConvergedHub && (
+                <circle cx={hubX} cy={gy} r="14.5" className="dad-metro-interchange-outer" />
+              )}
+              {grp.isLive && <circle cx={hubX} cy={gy} r="12" className="dad-metro-halo" />}
+              <circle cx={hubX} cy={gy} r={grp.isConvergedHub ? '9' : '6.8'} className="dad-metro-ring" />
+              <circle cx={hubX} cy={gy} r="3.6" className="dad-metro-core" />
+              <text
+                x={hubX}
+                y={gy - 22}
+                textAnchor="middle"
+                className="dad-metro-title"
+                data-accent-text={String(Boolean(grp.isLive || grp.isConvergedHub || grp.visualState === 'warn'))}
+                data-muted={String(Boolean(grp.isCompleted && !grp.isConvergedHub))}
+              >
+                {grpTitle}
+              </text>
+              <text x={hubX} y={gy + 27} textAnchor="middle" className="dad-metro-sub">
+                {truncateChars(grp.sub, 22)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </PanZoomSvgFrame>
   );
 }
 
-function PlayheadSequencerStage({ t, model, selection, narrow, onOpenNode }) {
-  const { activeId, bindItemEvents } = selection;
-  const { mainNode, superviseNode, triggers, sidechats, subagents, groups } = model;
-
-  const pastTriggers = triggers.filter(x => !x.placeholder && x.isCompleted);
-  const armedTriggers = triggers.filter(x => x.placeholder || !x.isCompleted);
-  const branchItems = [...sidechats, ...subagents];
-  const liveBranchCount = branchItems.filter(x => x.isLive).length;
-  const turnCount = mainNode.turnCount;
-
-  const renderClip = (node, labelPrefix = '', customRight = null) => (
-    <button
-      key={node.id}
-      type="button"
-      className="dad-seq-clip"
-      data-role={node.role}
-      data-state={node.visualState}
-      data-dashed={String(Boolean(node.placeholder || (node.kind === 'supervise' && !node.isLive) || (node.kind === 'patrol' && !node.isLive && !node.isCompleted)))}
-      data-active={String(activeId === node.id)}
-      {...bindItemEvents(node, onOpenNode)}
-    >
-      <span className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-        {!node.placeholder && <span className="dad-sdot" data-tone={node.dotTone} />}
-        <span className="dad-truncate">
-          {labelPrefix}{node.shortTitle}
-        </span>
-      </span>
-      {customRight !== null ? (
-        <span className="dad-subtle dad-code" style={{ flex: 'none' }}>{customRight}</span>
-      ) : node.countdownAt ? (
-        <span className="dad-subtle dad-code" style={{ flex: 'none' }}>
-          <CountdownBadge targetAt={node.countdownAt} />
-        </span>
-      ) : null}
-    </button>
-  );
-
-  return (
-    <div className="dad-seq-wrap" data-narrow={String(narrow)}>
-      {/* Top Turn Ruler & NOW Playhead Header */}
-      <div className="dad-seq-ruler">
-        <div className="dad-seq-track-head">{t('orchTrackUnit')}</div>
-        <div className="dad-seq-lane">
-          <div className="dad-seq-past" style={{ justifyContent: 'space-between' }}>
-            <span className="dad-code">
-              {turnCount > 1 ? `#1 … #${turnCount}` : t('orchTurnCol').replace('{turn}', '1')}
-            </span>
-            <span className="dad-seq-now-pill">{t('orchNowBadge')}</span>
-          </div>
-          <div className="dad-seq-next">
-            <span className="dad-truncate">{t('orchNextZone')}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Track 1: Main Session */}
-      <div className="dad-seq-row">
-        <div className="dad-seq-track-head" data-role="main" data-state={mainNode.visualState}>
-          <span className="dad-sdot" data-tone={mainNode.dotTone} />
-          <span className="dad-truncate">{t('orchUnitMain')}</span>
-        </div>
-        <div className="dad-seq-lane">
-          <div className="dad-seq-past">
-            {turnCount > 1 && !narrow && (
-              <span className="dad-subtle dad-code" style={{ flex: 'none' }}>
-                #1–#{turnCount - 1}
-              </span>
-            )}
-            {renderClip(
-              mainNode,
-              '',
-              mainNode.toolBadges.length > 0 ? mainNode.toolBadges[mainNode.toolBadges.length - 1] : `#${turnCount}`,
-            )}
-          </div>
-          <div className="dad-seq-next">
-            <span className="dad-subtle dad-truncate">
-              {mainNode.isLive ? mainNode.sub : t('orchWaitWake')}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Track 2: Autonomous Drivers (Past Batons <- NOW -> Armed Queue) */}
-      <div className="dad-seq-row">
-        <div
-          className="dad-seq-track-head"
-          data-role="driver"
-          data-state={armedTriggers.some(x => x.isLive) ? 'live' : 'muted'}
-        >
-          <span className="dad-sdot" data-tone={armedTriggers.some(x => x.isLive) ? 'pass' : 'idle'} />
-          <span className="dad-truncate">{t('orchTrackDrivers')}</span>
-        </div>
-        <div className="dad-seq-lane">
-          <div className="dad-seq-past">
-            {pastTriggers.length === 0 ? (
-              <span className="dad-subtle">—</span>
-            ) : (
-              pastTriggers.map(tr => renderClip(tr, '↑ ', tr.ratioText || t('orchDoneTag')))
-            )}
-          </div>
-          <div className="dad-seq-next">
-            {armedTriggers.length === 0 ? (
-              <span className="dad-subtle dad-truncate">{t('orchEmptyActiveHint')}</span>
-            ) : (
-              armedTriggers.slice(0, 2).map(tr => renderClip(tr, '', tr.placeholder ? '' : (tr.countdownAt ? null : tr.ratioText)))
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Track 3: Context Forks (Sidechats & Subagents) */}
-      <div className="dad-seq-row">
-        <div
-          className="dad-seq-track-head"
-          data-role="subagent"
-          data-state={liveBranchCount > 0 ? 'live' : 'muted'}
-        >
-          <span className="dad-sdot" data-tone={liveBranchCount > 0 ? 'pass' : 'idle'} />
-          <span className="dad-truncate">{t('orchTrackBranches')}</span>
-        </div>
-        <div className="dad-seq-lane">
-          <div className="dad-seq-past">
-            {branchItems.length === 0 ? (
-              <span className="dad-subtle">—</span>
-            ) : (
-              branchItems.slice(0, 3).map((b) => {
-                const pfx = b.kind === 'sidechat' ? '↖ ' : b.kind === 'subagent' ? '↳ ' : '';
-                return renderClip(b, pfx, b.isLive ? t('orchSubRunning') : t('orchDoneTag'));
-              })
-            )}
-          </div>
-          <div className="dad-seq-next">
-            <span className="dad-subtle dad-truncate">
-              {liveBranchCount > 0 ? `${t('orchSubRunning')} ×${liveBranchCount}` : t('orchNoActiveBranch')}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Track 4: Multi-Agent Collab & Supervisor Guardrail */}
-      <div className="dad-seq-row">
-        <div
-          className="dad-seq-track-head"
-          data-role="supervise"
-          data-state={superviseNode.isLive ? superviseNode.visualState : (groups.some(g => g.isLive) ? 'live' : 'muted')}
-        >
-          <span className="dad-sdot" data-tone={superviseNode.dotTone} />
-          <span className="dad-truncate">{t('orchTrackCollabSup')}</span>
-        </div>
-        <div className="dad-seq-lane">
-          <div className="dad-seq-past">
-            {groups.length === 0 ? (
-              <span className="dad-subtle dad-truncate">{t('orchGroupsEmpty')}</span>
-            ) : (
-              groups.slice(0, 2).map(g => renderClip(g, '⇄ ', `${g.group?.turnCount ?? 0}/${g.group?.maxTurns ?? 6}`))
-            )}
-          </div>
-          <div className="dad-seq-next">
-            {renderClip(
-              superviseNode,
-              '',
-              superviseNode.isLive ? (
-                <span className="dad-row-nowrap" style={{ gap: 3 }}>
-                  {GUARDRAIL_ORDER.map(dim => (
-                    <span
-                      key={dim}
-                      title={t(GUARDRAIL_LABEL_KEYS[dim])}
-                      className="dad-sdot"
-                      data-tone={superviseNode.triggeredDims.has(dim) ? (superviseNode.dotTone === 'critical' ? 'critical' : 'warn') : 'pass'}
-                    />
-                  ))}
-                </span>
-              ) : 'OFF',
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function SynapseConstellationStage({ model, selection, stageSize, onOpenNode }) {
+function SynapseConstellationStage({
+  t,
+  model,
+  selection,
+  stageSize,
+  focusedDomainId = '',
+  onChangeFocusedDomainId,
+  onOpenNode,
+}) {
   const rawId = useId();
   const gradPrefix = useMemo(() => `dad-syn-grad-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId]);
-  const { activeId, bindItemEvents } = selection;
-  const { mainNode, superviseNode, triggers, sidechats, subagents, groups } = model;
+  const shellRef = useRef(null);
+  const { activeId, bindItemEvents, setLockedId } = selection;
+  const {
+    mainNode,
+    superviseNode,
+    orderedSubsystems = [],
+    primaryConvergedGroup,
+    hasMultiSessionConvergence,
+    triggers,
+    sidechats,
+    subagents,
+    groups,
+  } = model;
 
-  const W = Math.max(320, stageSize.w || 580);
-  const H = Math.max(244, stageSize.h || 256);
-  const cx = Math.round(W * 0.5);
-  const cy = Math.round(H * 0.5);
-  const rx = Math.max(102, Math.min(248, Math.round(W * 0.35)));
-  const ry = Math.max(76, Math.min(108, Math.round(H * 0.36)));
+  const focusedSubsystem = useMemo(
+    () => (hasMultiSessionConvergence && focusedDomainId
+      ? orderedSubsystems.find(s => s.id === focusedDomainId) || null
+      : null),
+    [hasMultiSessionConvergence, focusedDomainId, orderedSubsystems],
+  );
 
-  const satellites = useMemo(() => {
+  useEffect(() => {
+    if (focusedDomainId && (!hasMultiSessionConvergence || !focusedSubsystem)) {
+      onChangeFocusedDomainId?.('');
+    }
+  }, [focusedDomainId, hasMultiSessionConvergence, focusedSubsystem, onChangeFocusedDomainId]);
+
+  const showGalaxyOverview = Boolean(hasMultiSessionConvergence && primaryConvergedGroup && !focusedSubsystem);
+  const worldW = showGalaxyOverview ? 780 : Math.max(420, stageSize.w || 580);
+  const worldH = showGalaxyOverview ? 500 : Math.max(276, stageSize.h || 292);
+
+  const { viewport, isPanning, zoomBy, resetView, bindCanvasHandlers } = useCanvasViewport({
+    shellRef,
+    worldW,
+    worldH,
+    fitPadding: showGalaxyOverview ? 16 : 12,
+    autoFitKey: `${showGalaxyOverview ? 'galaxy' : `domain:${focusedSubsystem?.id || 'self'}`}:${worldW}x${worldH}:${orderedSubsystems.length}:${groups.length}`,
+    resetOnKeyChange: true,
+    onBlankClick: () => setLockedId(''),
+  });
+
+  // Sun-Earth-Moon (日·地·月) Total Star Domain Overview (caption-free moons + companion count badge!)
+  const orbitalSystem = useMemo(() => {
+    if (!showGalaxyOverview || !primaryConvergedGroup) return null;
+    const cx = Math.round(worldW * 0.5);
+    const cy = Math.round(worldH * 0.5);
+
+    const K = orderedSubsystems.length;
+    const Rx = Math.min(256, 152 + K * 18);
+    const Ry = Math.min(162, 106 + K * 12);
+    const lunarR = K >= 4 ? 46 : 52;
+
+    const planets = orderedSubsystems.map((sys, idx) => {
+      // Deterministic canonical angle for every session so all participating windows match 100%
+      const theta = Math.PI / 2 + (idx * Math.PI * 2) / K;
+      const px = Math.round(cx + Rx * Math.cos(theta));
+      const py = Math.round(cy + Ry * Math.sin(theta));
+      const moonSource = sys.overviewMoons || [];
+      const M = moonSource.length;
+      const step = M > 1 ? Math.min(0.42, 1.9 / (M - 1)) : 0;
+      const moons = moonSource.map((mNode, mIdx) => {
+        const phi = theta + (mIdx - (M - 1) / 2) * step;
+        const mx = Math.round(px + lunarR * Math.cos(phi));
+        const my = Math.round(py + lunarR * Math.sin(phi));
+        return {
+          node: mNode,
+          ownerId: sys.mainNode.id,
+          x: mx,
+          y: my,
+        };
+      });
+      return {
+        sessionId: sys.id,
+        node: sys.mainNode,
+        isCurrent: sys.isCurrent,
+        companionCount: sys.companionCount,
+        x: px,
+        y: py,
+        lunarR,
+        moons,
+      };
+    });
+
+    const arcs = [];
+    for (const pl of planets) {
+      arcs.push({
+        id: `orb_sun_${pl.node.id}`,
+        sx: pl.x,
+        sy: pl.y,
+        tx: cx,
+        ty: cy,
+        fromRole: pl.node.role,
+        fromState: pl.node.visualState,
+        toRole: primaryConvergedGroup.role,
+        toState: primaryConvergedGroup.visualState,
+        role: pl.node.role,
+        visualState: pl.node.visualState,
+        isLive: Boolean(pl.node.isLive || primaryConvergedGroup.isLive),
+        ownerId: pl.node.id,
+        tier: 'planet',
+      });
+      for (const mn of pl.moons) {
+        arcs.push({
+          id: `orb_moon_${mn.node.id}`,
+          sx: pl.x,
+          sy: pl.y,
+          tx: mn.x,
+          ty: mn.y,
+          fromRole: pl.node.role,
+          fromState: pl.node.visualState,
+          toRole: mn.node.role,
+          toState: mn.node.visualState,
+          role: mn.node.role,
+          visualState: mn.node.visualState,
+          isLive: Boolean(mn.node.isLive),
+          ownerId: pl.node.id,
+          tier: 'moon',
+        });
+      }
+    }
+
+    return {
+      sun: primaryConvergedGroup,
+      cx,
+      cy,
+      Rx,
+      Ry,
+      planets,
+      arcs,
+    };
+  }, [showGalaxyOverview, primaryConvergedGroup, worldW, worldH, orderedSubsystems]);
+
+  // Single-Session Star Domain (either classic single-session OR drilled-in main session from Galaxy!)
+  const singleDomainLayout = useMemo(() => {
+    if (orbitalSystem) return null;
+    const W = worldW;
+    const H = worldH;
+    const cx = Math.round(W * 0.5);
+    const cy = Math.round(H * 0.5);
+    const rx = Math.max(118, Math.min(254, Math.round(W * 0.36)));
+    const ry = Math.max(84, Math.min(122, Math.round(H * 0.37)));
+
+    const hubNode = focusedSubsystem ? focusedSubsystem.mainNode : mainNode;
+    const domTriggers = focusedSubsystem ? focusedSubsystem.triggers : triggers;
+    const domSides = focusedSubsystem ? focusedSubsystem.sidechats : sidechats;
+    const domSubs = focusedSubsystem ? focusedSubsystem.subagents : subagents;
+    const domSup = focusedSubsystem ? focusedSubsystem.superviseNode : superviseNode;
+    const domGroups = focusedSubsystem
+      ? [...(primaryConvergedGroup ? [primaryConvergedGroup] : []), ...(focusedSubsystem.localGroups || [])]
+      : groups;
+
     const raw = [];
-    sidechats.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: -Math.PI / 2 + (i - (sidechats.length - 1) / 2) * 0.42 }));
-    groups.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: -Math.PI / 5 + i * 0.38 }));
-    raw.push({ node: superviseNode, dir: 'out', targetAngle: Math.PI / 10 });
-    subagents.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: Math.PI / 2 + (i - (subagents.length - 1) / 2) * 0.42 }));
-    triggers.forEach((n, i) => raw.push({ node: n, dir: 'in', targetAngle: Math.PI + (i - (triggers.length - 1) / 2) * 0.46 }));
+    domSides.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: -Math.PI / 2 + (i - (domSides.length - 1) / 2) * 0.44 }));
+    domGroups.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: -Math.PI / 5 + i * 0.4 }));
+    raw.push({ node: domSup, dir: 'out', targetAngle: Math.PI / 10 });
+    domSubs.forEach((n, i) => raw.push({ node: n, dir: 'out', targetAngle: Math.PI / 2 + (i - (domSubs.length - 1) / 2) * 0.44 }));
+    domTriggers.forEach((n, i) => raw.push({ node: n, dir: 'in', targetAngle: Math.PI + (i - (domTriggers.length - 1) / 2) * 0.46 }));
 
     raw.sort((a, b) => a.targetAngle - b.targetAngle);
 
     const count = raw.length;
-    const minGap = Math.min(0.46, (Math.PI * 2) / Math.max(4, count + 1));
-    for (let pass = 0; pass < 3; pass += 1) {
+    const minGap = Math.min(0.48, (Math.PI * 2) / Math.max(4, count + 1));
+    for (let pass = 0; pass < 4; pass += 1) {
       for (let i = 1; i < count; i += 1) {
         if (raw[i].targetAngle - raw[i - 1].targetAngle < minGap) {
           const mid = (raw[i].targetAngle + raw[i - 1].targetAngle) / 2;
@@ -1521,154 +2210,402 @@ function SynapseConstellationStage({ model, selection, stageSize, onOpenNode }) 
       }
     }
 
-    return raw.map((entry) => {
-      const distFactor = entry.node.isLive ? 0.82 : 0.96;
+    const satellites = raw.map((entry) => {
+      const distFactor = entry.node.isLive ? 0.85 : 0.98;
       const x = Math.round(cx + rx * distFactor * Math.cos(entry.targetAngle));
       const y = Math.round(cy + ry * distFactor * Math.sin(entry.targetAngle));
       return { ...entry, x, y };
     });
-  }, [sidechats, groups, superviseNode, subagents, triggers, cx, cy, rx, ry]);
 
-  const focusedSatellite = activeId !== 'main:hub' && satellites.some(s => s.node.id === activeId);
-  const supPos = satellites.find(s => s.node.id === 'supervise:hub');
+    return { W, H, cx, cy, rx, ry, hubNode, domSup, satellites };
+  }, [
+    orbitalSystem,
+    worldW,
+    worldH,
+    focusedSubsystem,
+    mainNode,
+    triggers,
+    sidechats,
+    subagents,
+    superviseNode,
+    primaryConvergedGroup,
+    groups,
+  ]);
+
+  if (orbitalSystem) {
+    const { sun, cx, cy, Rx, Ry, planets, arcs } = orbitalSystem;
+    let focusedSubsystemId = '';
+    if (activeId && activeId !== sun.id) {
+      const directPlanet = planets.find(p => p.node.id === activeId);
+      if (directPlanet) {
+        focusedSubsystemId = directPlanet.node.id;
+      } else {
+        const ownerPlanet = planets.find(p => p.moons.some(m => m.node.id === activeId));
+        if (ownerPlanet) focusedSubsystemId = ownerPlanet.node.id;
+      }
+    }
+
+    return (
+      <div
+        ref={shellRef}
+        className="dad-syn-stage dad-orch-pan-shell"
+        data-sun-earth-moon="true"
+        data-panning={String(isPanning)}
+        {...bindCanvasHandlers}
+      >
+        <CanvasViewportToolbar
+          t={t}
+          scale={viewport.scale}
+          onZoomOut={() => zoomBy(0.88)}
+          onZoomIn={() => zoomBy(1.14)}
+          onReset={resetView}
+        />
+
+        <div
+          className="dad-orch-pan-world"
+          style={{
+            width: `${worldW}px`,
+            height: `${worldH}px`,
+            transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px) scale(${viewport.scale})`,
+          }}
+        >
+          <svg className="dad-syn-svg" viewBox={`0 0 ${worldW} ${worldH}`} preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              {arcs.map((arc, idx) => (
+                <linearGradient
+                  key={`grad_${arc.id}`}
+                  id={`${gradPrefix}-sem-${idx}`}
+                  x1={arc.sx}
+                  y1={arc.sy}
+                  x2={arc.tx}
+                  y2={arc.ty}
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop
+                    offset="0%"
+                    data-role={arc.fromRole}
+                    data-state={arc.fromState}
+                    style={{ stopColor: 'var(--dad-item-color)' }}
+                  />
+                  <stop
+                    offset="100%"
+                    data-role={arc.toRole}
+                    data-state={arc.toState}
+                    style={{ stopColor: 'var(--dad-item-color)' }}
+                  />
+                </linearGradient>
+              ))}
+            </defs>
+
+            {/* Solar-Planetary Main Orbit Ring */}
+            <ellipse cx={cx} cy={cy} rx={Rx} ry={Ry} className="dad-syn-planet-orbit" />
+
+            {/* Local Lunar Companion Orbit Rings around each Main Session Planet */}
+            {planets.filter(p => p.moons.length > 0).map(p => (
+              <circle
+                key={`lunar_ring_${p.node.id}`}
+                cx={p.x}
+                cy={p.y}
+                r={p.lunarR}
+                className="dad-syn-lunar-ring"
+              />
+            ))}
+
+            {/* Gravitational Arcs (Planet->Sun & Planet->Moon) */}
+            {arcs.map((arc, idx) => {
+              const cpx = Math.round((arc.sx + arc.tx) / 2 + (arc.sy - arc.ty) * (arc.tier === 'planet' ? 0.12 : 0.08));
+              const cpy = Math.round((arc.sy + arc.ty) / 2 + (arc.tx - arc.sx) * (arc.tier === 'planet' ? 0.08 : 0.06));
+              const dim = Boolean(focusedSubsystemId && arc.ownerId !== focusedSubsystemId);
+              return (
+                <path
+                  key={arc.id}
+                  d={`M ${arc.sx} ${arc.sy} Q ${cpx} ${cpy} ${arc.tx} ${arc.ty}`}
+                  className="dad-syn-arc"
+                  data-role={arc.role}
+                  data-state={arc.visualState}
+                  data-dashed={String(!arc.isLive)}
+                  data-animated={String(Boolean(arc.isLive))}
+                  data-dim={String(dim)}
+                  style={{ stroke: `url(#${gradPrefix}-sem-${idx})` }}
+                />
+              );
+            })}
+          </svg>
+
+          {/* Center Sun: Converged Multi-Session Group Chat */}
+          <button
+            type="button"
+            className="dad-syn-node"
+            data-role={sun.role}
+            data-state={sun.visualState}
+            data-tier="sun"
+            data-active={String(activeId === sun.id)}
+            style={{ left: `${cx}px`, top: `${cy}px` }}
+            {...bindItemEvents(sun, onOpenNode)}
+          >
+            <span className="dad-syn-orb" data-sun="true">
+              <span className="dad-sdot" data-tone={sun.dotTone} />
+            </span>
+            <span className="dad-syn-caption">
+              <span className="dad-label dad-truncate" style={{ maxInlineSize: 168 }}>{sun.shortTitle}</span>
+              <span className="dad-subtle dad-truncate" style={{ maxInlineSize: 168 }}>{sun.sub}</span>
+            </span>
+          </button>
+
+          {/* Orbiting Planets: Participating Main Sessions (Double-click enters dedicated Star Domain!) */}
+          {planets.map((pl) => {
+            const dim = Boolean(focusedSubsystemId && focusedSubsystemId !== pl.node.id);
+            const planetEvents = bindItemEvents(pl.node, () => {
+              onChangeFocusedDomainId?.(pl.sessionId);
+              setLockedId('');
+            });
+            return (
+              <button
+                key={pl.node.id}
+                type="button"
+                className="dad-syn-node"
+                data-role={pl.node.role}
+                data-state={pl.node.visualState}
+                data-tier="planet"
+                data-session-id={pl.sessionId}
+                data-current-session={String(Boolean(pl.isCurrent))}
+                data-active={String(activeId === pl.node.id)}
+                data-dim={String(dim)}
+                title={`${pl.node.title} · ${t('orchDoubleClickDomainHint')}`}
+                style={{ left: `${pl.x}px`, top: `${pl.y}px` }}
+                {...planetEvents}
+              >
+                <span className="dad-syn-orb" data-planet="true">
+                  <span className="dad-sdot" data-tone={pl.node.dotTone} />
+                </span>
+                <span className="dad-syn-caption">
+                  <span className="dad-row-nowrap" style={{ maxInlineSize: 168, gap: 4 }}>
+                    <span className="dad-label dad-truncate">{pl.node.shortTitle}</span>
+                    {pl.isCurrent && (
+                      <span className="dad-syn-current-pill">{t('sessionPickerCurrentTag')}</span>
+                    )}
+                  </span>
+                  <span className="dad-subtle dad-truncate" style={{ maxInlineSize: 168 }}>
+                    {pl.node.planetSub || pl.node.sub}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+
+          {/* Outward Semicircle Moons: Caption-Free Colored Dots (Hover previews in HUD; zero text overlap!) */}
+          {planets.flatMap(pl => pl.moons.map((mn) => {
+            const dim = Boolean(focusedSubsystemId && focusedSubsystemId !== pl.node.id);
+            return (
+              <button
+                key={mn.node.id}
+                type="button"
+                className="dad-syn-node dad-syn-moon-dot"
+                data-role={mn.node.role}
+                data-state={mn.node.visualState}
+                data-tier="moon"
+                data-active={String(activeId === mn.node.id)}
+                data-dim={String(dim)}
+                aria-label={mn.node.title}
+                title={`${mn.node.title} · ${mn.node.sub}`}
+                style={{ left: `${mn.x}px`, top: `${mn.y}px` }}
+                {...bindItemEvents(mn.node, onOpenNode)}
+              >
+                <span className="dad-syn-orb" data-moon="true">
+                  <span className="dad-sdot" data-tone={mn.node.dotTone} />
+                </span>
+              </button>
+            );
+          }))}
+        </div>
+      </div>
+    );
+  }
+
+  const { W, H, cx, cy, rx, ry, hubNode, domSup, satellites } = singleDomainLayout;
+  const focusedSatellite = activeId !== hubNode.id && satellites.some(s => s.node.id === activeId);
+  const supPos = satellites.find(s => s.node.id === domSup.id);
 
   return (
-    <div className="dad-syn-stage">
-      <svg className="dad-syn-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
-        <defs>
+    <div
+      ref={shellRef}
+      className="dad-syn-stage dad-orch-pan-shell"
+      data-focused-domain={focusedSubsystem ? focusedSubsystem.id : undefined}
+      data-panning={String(isPanning)}
+      {...bindCanvasHandlers}
+    >
+      {hasMultiSessionConvergence && focusedSubsystem && (
+        <button
+          type="button"
+          className="dad-syn-back-btn"
+          onPointerDown={e => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onChangeFocusedDomainId?.('');
+            setLockedId('');
+          }}
+        >
+          {t('orchBackToGalaxyBtn')}
+        </button>
+      )}
+
+      <CanvasViewportToolbar
+        t={t}
+        scale={viewport.scale}
+        onZoomOut={() => zoomBy(0.88)}
+        onZoomIn={() => zoomBy(1.14)}
+        onReset={resetView}
+      />
+
+      <div
+        className="dad-orch-pan-world"
+        style={{
+          width: `${W}px`,
+          height: `${H}px`,
+          transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px) scale(${viewport.scale})`,
+        }}
+      >
+        <svg className="dad-syn-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            {satellites.map(({ node, dir, x, y }, idx) => {
+              const sx = dir === 'in' ? x : cx;
+              const sy = dir === 'in' ? y : cy;
+              const tx = dir === 'in' ? cx : x;
+              const ty = dir === 'in' ? cy : y;
+              return (
+                <linearGradient
+                  key={`grad_${node.id}`}
+                  id={`${gradPrefix}-${idx}`}
+                  x1={sx}
+                  y1={sy}
+                  x2={tx}
+                  y2={ty}
+                  gradientUnits="userSpaceOnUse"
+                >
+                  {dir === 'in' ? (
+                    <>
+                      <stop
+                        offset="0%"
+                        data-role={node.role}
+                        data-state={node.visualState}
+                        style={{ stopColor: 'var(--dad-item-color)' }}
+                      />
+                      <stop
+                        offset="100%"
+                        data-role={hubNode.role}
+                        data-state={hubNode.visualState}
+                        style={{ stopColor: 'var(--dad-item-color)' }}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <stop
+                        offset="0%"
+                        data-role={hubNode.role}
+                        data-state={hubNode.visualState}
+                        style={{ stopColor: 'var(--dad-item-color)' }}
+                      />
+                      <stop
+                        offset="100%"
+                        data-role={node.role}
+                        data-state={node.visualState}
+                        style={{ stopColor: 'var(--dad-item-color)' }}
+                      />
+                    </>
+                  )}
+                </linearGradient>
+              );
+            })}
+          </defs>
+
+          <ellipse cx={cx} cy={cy} rx={Math.round(rx * 0.88)} ry={Math.round(ry * 0.88)} className="dad-syn-ring-guide" />
+
           {satellites.map(({ node, dir, x, y }, idx) => {
             const sx = dir === 'in' ? x : cx;
             const sy = dir === 'in' ? y : cy;
             const tx = dir === 'in' ? cx : x;
             const ty = dir === 'in' ? cy : y;
+            const cpx = Math.round((sx + tx) / 2 + (sy - ty) * 0.14);
+            const cpy = Math.round((sy + ty) / 2 + (tx - sx) * 0.1);
+            const dim = focusedSatellite && activeId !== node.id;
             return (
-              <linearGradient
-                key={`grad_${node.id}`}
-                id={`${gradPrefix}-${idx}`}
-                x1={sx}
-                y1={sy}
-                x2={tx}
-                y2={ty}
-                gradientUnits="userSpaceOnUse"
-              >
-                {dir === 'in' ? (
-                  <>
-                    <stop
-                      offset="0%"
-                      data-role={node.role}
-                      data-state={node.visualState}
-                      style={{ stopColor: 'var(--dad-item-color)' }}
-                    />
-                    <stop
-                      offset="100%"
-                      data-role={mainNode.role}
-                      data-state={mainNode.visualState}
-                      style={{ stopColor: 'var(--dad-item-color)' }}
-                    />
-                  </>
-                ) : (
-                  <>
-                    <stop
-                      offset="0%"
-                      data-role={mainNode.role}
-                      data-state={mainNode.visualState}
-                      style={{ stopColor: 'var(--dad-item-color)' }}
-                    />
-                    <stop
-                      offset="100%"
-                      data-role={node.role}
-                      data-state={node.visualState}
-                      style={{ stopColor: 'var(--dad-item-color)' }}
-                    />
-                  </>
-                )}
-              </linearGradient>
+              <path
+                key={`arc_${node.id}`}
+                d={`M ${sx} ${sy} Q ${cpx} ${cpy} ${tx} ${ty}`}
+                className="dad-syn-arc"
+                data-role={node.role}
+                data-state={node.visualState}
+                data-dashed={String(!node.isLive)}
+                data-animated={String(Boolean(node.isLive))}
+                data-dim={String(dim)}
+                style={{ stroke: `url(#${gradPrefix}-${idx})` }}
+              />
             );
           })}
-        </defs>
 
-        <ellipse cx={cx} cy={cy} rx={Math.round(rx * 0.88)} ry={Math.round(ry * 0.88)} className="dad-syn-ring-guide" />
+          {/* Optional contract link between source group and supervisor */}
+          {supPos && satellites.filter(s => s.node.isContractSrc).map(grpSat => (
+            <path
+              key={`ctrk_${grpSat.node.id}`}
+              d={`M ${grpSat.x} ${grpSat.y} L ${supPos.x} ${supPos.y}`}
+              className="dad-syn-arc"
+              data-role="collab"
+              data-state="live"
+              data-dashed="true"
+            />
+          ))}
+        </svg>
 
-        {satellites.map(({ node, dir, x, y }, idx) => {
-          const sx = dir === 'in' ? x : cx;
-          const sy = dir === 'in' ? y : cy;
-          const tx = dir === 'in' ? cx : x;
-          const ty = dir === 'in' ? cy : y;
-          const cpx = Math.round((sx + tx) / 2 + (sy - ty) * 0.14);
-          const cpy = Math.round((sy + ty) / 2 + (tx - sx) * 0.1);
+        {/* Central Breathing Hub: Focused or Current Main Session */}
+        <button
+          type="button"
+          className="dad-syn-node"
+          data-role={hubNode.role}
+          data-state={hubNode.visualState}
+          data-active={String(activeId === hubNode.id)}
+          style={{ left: `${cx}px`, top: `${cy}px` }}
+          {...bindItemEvents(hubNode, onOpenNode)}
+        >
+          <span className="dad-syn-orb" data-hub="true">
+            <span className="dad-sdot" data-tone={hubNode.dotTone} />
+          </span>
+          <span className="dad-syn-caption">
+            <span className="dad-row-nowrap" style={{ maxInlineSize: 168, gap: 4 }}>
+              <span className="dad-label dad-truncate">{hubNode.shortTitle}</span>
+              {focusedSubsystem?.isCurrent && (
+                <span className="dad-syn-current-pill">{t('sessionPickerCurrentTag')}</span>
+              )}
+            </span>
+            <span className="dad-subtle dad-truncate" style={{ maxInlineSize: 168 }}>{hubNode.sub}</span>
+          </span>
+        </button>
+
+        {/* Satellites (Full 2-line captions inside dedicated Star Domain!) */}
+        {satellites.map(({ node, x, y }) => {
           const dim = focusedSatellite && activeId !== node.id;
           return (
-            <path
-              key={`arc_${node.id}`}
-              d={`M ${sx} ${sy} Q ${cpx} ${cpy} ${tx} ${ty}`}
-              className="dad-syn-arc"
+            <button
+              key={node.id}
+              type="button"
+              className="dad-syn-node"
               data-role={node.role}
               data-state={node.visualState}
-              data-dashed={String(!node.isLive)}
-              data-animated={String(Boolean(node.isLive))}
+              data-active={String(activeId === node.id)}
               data-dim={String(dim)}
-              style={{ stroke: `url(#${gradPrefix}-${idx})` }}
-            />
+              style={{ left: `${x}px`, top: `${y}px` }}
+              {...bindItemEvents(node, onOpenNode)}
+            >
+              <span className="dad-syn-orb">
+                {!node.placeholder && <span className="dad-sdot" data-tone={node.dotTone} />}
+              </span>
+              <span className="dad-syn-caption">
+                <span className="dad-meta dad-truncate" style={{ maxInlineSize: 138 }}>{node.shortTitle}</span>
+                <span className="dad-subtle dad-truncate" style={{ maxInlineSize: 138 }}>{node.sub}</span>
+              </span>
+            </button>
           );
         })}
-
-        {/* Optional contract link between source group and supervisor */}
-        {supPos && satellites.filter(s => s.node.isContractSrc).map(grpSat => (
-          <path
-            key={`ctrk_${grpSat.node.id}`}
-            d={`M ${grpSat.x} ${grpSat.y} L ${supPos.x} ${supPos.y}`}
-            className="dad-syn-arc"
-            data-role="collab"
-            data-state="live"
-            data-dashed="true"
-          />
-        ))}
-      </svg>
-
-      {/* Central Breathing Hub: Main Session */}
-      <button
-        type="button"
-        className="dad-syn-node"
-        data-role={mainNode.role}
-        data-state={mainNode.visualState}
-        data-active={String(activeId === mainNode.id)}
-        style={{ left: `${cx}px`, top: `${cy}px` }}
-        {...bindItemEvents(mainNode, onOpenNode)}
-      >
-        <span className="dad-syn-orb" data-hub="true">
-          <span className="dad-sdot" data-tone={mainNode.dotTone} />
-        </span>
-        <span className="dad-syn-caption">
-          <span className="dad-label dad-truncate" style={{ maxInlineSize: 152 }}>{mainNode.shortTitle}</span>
-          <span className="dad-subtle dad-truncate" style={{ maxInlineSize: 152 }}>{mainNode.sub}</span>
-        </span>
-      </button>
-
-      {/* Satellites */}
-      {satellites.map(({ node, x, y }) => {
-        const dim = focusedSatellite && activeId !== node.id;
-        return (
-          <button
-            key={node.id}
-            type="button"
-            className="dad-syn-node"
-            data-role={node.role}
-            data-state={node.visualState}
-            data-active={String(activeId === node.id)}
-            data-dim={String(dim)}
-            style={{ left: `${x}px`, top: `${y}px` }}
-            {...bindItemEvents(node, onOpenNode)}
-          >
-            <span className="dad-syn-orb">
-              {!node.placeholder && <span className="dad-sdot" data-tone={node.dotTone} />}
-            </span>
-            <span className="dad-syn-caption">
-              <span className="dad-meta dad-truncate" style={{ maxInlineSize: 132 }}>{node.shortTitle}</span>
-              <span className="dad-subtle dad-truncate" style={{ maxInlineSize: 132 }}>{node.sub}</span>
-            </span>
-          </button>
-        );
-      })}
+      </div>
     </div>
   );
 }
@@ -1679,16 +2616,23 @@ export function NovelOrchestrationSurface({
   busy,
   model,
   superviseState,
+  initialFocusedDomainId = '',
   onPatchPatrol,
   onContinueDebate,
   onToggleSupervise,
   onAuditNow,
+  onCancelPendingHandoff,
+  onCopyActionText,
   onOpenNode,
 }) {
   const stageRef = useRef(null);
   const stageSize = useContainerMetrics(stageRef, 620, 256);
-  const narrow = stageSize.w < 520;
   const selection = useOrchSelection(model);
+  const [focusedDomainId, setFocusedDomainId] = useState(initialFocusedDomainId || '');
+
+  const canEnterDomainInHud = mode === 'synapse'
+    && model.hasMultiSessionConvergence
+    && !focusedDomainId;
 
   return (
     <div
@@ -1706,24 +2650,17 @@ export function NovelOrchestrationSurface({
             t={t}
             model={model}
             selection={selection}
-            narrow={narrow}
-            onOpenNode={onOpenNode}
-          />
-        )}
-        {mode === 'sequencer' && (
-          <PlayheadSequencerStage
-            t={t}
-            model={model}
-            selection={selection}
-            narrow={narrow}
             onOpenNode={onOpenNode}
           />
         )}
         {mode === 'synapse' && (
           <SynapseConstellationStage
+            t={t}
             model={model}
             selection={selection}
             stageSize={stageSize}
+            focusedDomainId={focusedDomainId}
+            onChangeFocusedDomainId={setFocusedDomainId}
             onOpenNode={onOpenNode}
           />
         )}
@@ -1738,6 +2675,9 @@ export function NovelOrchestrationSurface({
         onContinueDebate={onContinueDebate}
         onToggleSupervise={onToggleSupervise}
         onAuditNow={onAuditNow}
+        onCancelPendingHandoff={onCancelPendingHandoff}
+        onCopyActionText={onCopyActionText}
+        onEnterDomain={canEnterDomainInHud ? sid => setFocusedDomainId(sid) : undefined}
         onOpenNode={onOpenNode}
       />
     </div>

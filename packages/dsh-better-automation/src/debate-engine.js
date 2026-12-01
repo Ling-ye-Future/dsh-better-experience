@@ -1,4 +1,6 @@
-import { detectGateToolInEvent } from '@local/dsh-better-shared/host';
+import {
+  detectGateToolInEvent,
+} from '@local/dsh-better-shared/host';
 import {
   buildWorkspaceBrief,
   executeEvidenceBatch,
@@ -17,11 +19,21 @@ import {
   resolveDebateRoster,
 } from './roles-presets.js';
 import {
+  extractMainSessionContextDigest,
+  resolveSessionCwdWithColdFallback,
+} from './session-bridge.js';
+import {
   deleteDebateRecord,
+  deleteDebateRecordAcrossWorkspaces,
+  doesRecordInvolveSession,
+  isMultiSessionConvergedRecord,
   listDebateRecords,
+  listSessionDebateRecords,
+  readConvergedDebateMirror,
   readDebateRecord,
   readGlobalSettings,
   saveDebateRecord,
+  saveDebateRecordAcrossWorkspaces,
 } from './storage.js';
 
 export const MAX_MENTION_HOPS = 2;
@@ -548,6 +560,60 @@ export class DebateEngine {
     }
   }
 
+  collectParticipatingSessionIds(record) {
+    const ids = new Set();
+    if (record?.sessionId) ids.add(record.sessionId);
+    if (Array.isArray(record?.linkedSessionIds)) {
+      for (const sid of record.linkedSessionIds) {
+        if (sid) ids.add(sid);
+      }
+    }
+    if (Array.isArray(record?.participants)) {
+      for (const p of record.participants) {
+        if (p?.linkedSessionId) ids.add(p.linkedSessionId);
+      }
+    }
+    return [...ids];
+  }
+
+  emitForRecord(record, type, data) {
+    const targets = this.collectParticipatingSessionIds(record);
+    if (targets.length === 0) {
+      this.emit('', type, data);
+      return;
+    }
+    for (const sid of targets) {
+      this.emit(sid, type, data);
+    }
+  }
+
+  async resolveParticipatingCwds(record, fallbackCwd = '', run = null) {
+    const cwds = [];
+    if (fallbackCwd) cwds.push(fallbackCwd);
+    if (record?.cwd) cwds.push(record.cwd);
+    const sids = this.collectParticipatingSessionIds(record);
+    await Promise.all(sids.map(async (sid) => {
+      const cachedCwd = run?.sessionContexts?.get?.(sid)?.cwd;
+      if (cachedCwd) {
+        cwds.push(cachedCwd);
+        return;
+      }
+      const resolved = await resolveSessionCwdWithColdFallback(this.ctx, sid).catch(() => '');
+      if (resolved) cwds.push(resolved);
+    }));
+    return cwds;
+  }
+
+  async persistRecordAcrossParticipatingWorkspaces(record, fallbackCwd = '', run = null) {
+    const cwds = await this.resolveParticipatingCwds(record, fallbackCwd, run);
+    if (cwds.length === 0 && !isMultiSessionConvergedRecord(record)) return;
+    await saveDebateRecordAcrossWorkspaces(
+      cwds,
+      record,
+      this.globalDir ? { globalDir: this.globalDir } : undefined,
+    );
+  }
+
   getTurnGateState(sessionId) {
     if (!sessionId) {
       return { askedUser: false, exitedPlan: false, planActive: false, botPending: false };
@@ -577,7 +643,8 @@ export class DebateEngine {
       }
     }
     for (const run of this.activeRuns.values()) {
-      if (run.record?.sessionId === sessionId) {
+      const participating = this.collectParticipatingSessionIds(run.record);
+      if (run.record?.sessionId === sessionId || participating.includes(sessionId)) {
         const phase = run.record.phase;
         const running = ['blind_round', 'free_debate', 'synthesizing', 'paused'].includes(phase);
         if (running) {
@@ -604,6 +671,7 @@ export class DebateEngine {
     if (cwd) {
       await this.rehydrateWorkspacePatrols(cwd, sessionId);
     }
+    const storageOpts = this.globalDir ? { globalDir: this.globalDir } : {};
     const targetId = debateId || this.latestDebateBySession.get(sessionId) || '';
     if (targetId && this.activeRuns.has(targetId)) {
       return this.activeRuns.get(targetId).record;
@@ -615,11 +683,16 @@ export class DebateEngine {
       const loaded = await readDebateRecord(cwd, targetId);
       if (loaded) return loaded;
     }
-    if (cwd) {
-      const recent = await listDebateRecords(cwd, 1);
-      if (recent.length > 0) {
-        setBoundedMap(this.latestDebateBySession, sessionId, recent[0].id);
-        return this.patrolRecords.get(recent[0].id) || recent[0];
+    if (targetId) {
+      const mirrored = await readConvergedDebateMirror(targetId, storageOpts);
+      if (mirrored) return mirrored;
+    }
+    if (cwd || sessionId) {
+      const recent = await listSessionDebateRecords(cwd, sessionId, { limit: 6, ...storageOpts });
+      const preferred = (sessionId && recent.find(r => doesRecordInvolveSession(r, sessionId))) || recent[0] || null;
+      if (preferred) {
+        if (sessionId) setBoundedMap(this.latestDebateBySession, sessionId, preferred.id);
+        return this.patrolRecords.get(preferred.id) || preferred;
       }
     }
     return null;
@@ -659,7 +732,11 @@ export class DebateEngine {
         : agentTasks;
       const hasTasks = mode === 'tasks'
         || Boolean(patrol)
-        || (Array.isArray(effectiveTasks) && effectiveTasks.some(t => String(typeof t === 'string' ? t : t?.task || '').trim()));
+        || (Array.isArray(effectiveTasks) && effectiveTasks.some(t => (
+          typeof t === 'string'
+            ? Boolean(t.trim())
+            : Boolean(String(t?.task || t?.linkedSessionId || '').trim())
+        )));
 
       const settings = await readGlobalSettings({ globalDir: this.globalDir });
       const roster = resolveDebateRoster({
@@ -673,12 +750,17 @@ export class DebateEngine {
       let cleanTopic = String(topic ?? '').trim();
       if (roster.mode === 'tasks') {
         if (roster.participants.length === 0) {
-          throw new Error('请至少填写一个智能体要执行的任务内容。');
+          throw new Error('请至少添加一个参会主会话或填写一个智能体要执行的任务内容。');
         }
         if (!cleanTopic) {
           if (patrol) {
             const prefix = isBotSetup ? '自动推进' : '定时巡检';
             cleanTopic = `${prefix} · ${roster.participants[0].task.replace(/\s+/g, ' ').slice(0, 22)}`;
+          } else if (roster.participants.some(p => Boolean(p.linkedSessionId))) {
+            const briefNames = roster.participants
+              .slice(0, 2)
+              .map(p => (p.sessionTitle || p.name).replace(/\s+/g, ' ').slice(0, 14));
+            cleanTopic = `主会话会师 · ${briefNames.join(' & ')}${roster.participants.length > 2 ? ` 等${roster.participants.length}席` : ''}`;
           } else {
             const briefTasks = roster.participants
               .slice(0, 2)
@@ -691,11 +773,19 @@ export class DebateEngine {
       }
 
       const taskModelOverrides = {};
+      const linkedSessionSet = new Set();
       for (const p of roster.participants) {
         if (p.routeOverride?.provider && p.routeOverride?.model) {
           taskModelOverrides[p.id] = p.routeOverride;
         }
+        if (p.linkedSessionId) {
+          linkedSessionSet.add(p.linkedSessionId);
+        }
       }
+      if (linkedSessionSet.size > 0 && sessionId) {
+        linkedSessionSet.add(sessionId);
+      }
+      const linkedSessionIds = [...linkedSessionSet];
 
       const sessionEvents = this.#readSessionEvents(sessionId);
       const workspaceBrief = enableEvidence
@@ -735,9 +825,11 @@ export class DebateEngine {
         consecutiveMentionHops: 0,
         reopenCount: 0,
         patrol: patrolCfg,
-        enableEvidence: Boolean(enableEvidence && (cwd || patrolCfg || sessionEvents.length > 0)),
+        enableEvidence: Boolean(enableEvidence && (cwd || patrolCfg || sessionEvents.length > 0 || linkedSessionIds.length > 0)),
         workspaceBrief,
         taskModelOverrides,
+        linkedSessionIds,
+        handoffReceipts: {},
         moderator: {
           id: roster.moderator.id,
           name: roster.moderator.name,
@@ -754,6 +846,12 @@ export class DebateEngine {
           systemPrompt: r.systemPrompt || '',
           routeOverride: r.routeOverride || null,
           isSkeptic: Boolean(r.isSkeptic),
+          ...(r.linkedSessionId ? {
+            linkedSessionId: r.linkedSessionId,
+            sessionTitle: r.sessionTitle || '',
+            workspaceKey: r.workspaceKey || '',
+            workspaceLabel: r.workspaceLabel || '',
+          } : {}),
         })),
         blindEntries: [],
         roleAnchors: {},
@@ -768,12 +866,14 @@ export class DebateEngine {
         this.#syncPatrolTimer(record);
         if (cwd) await saveDebateRecord(cwd, record);
         setBoundedMap(this.latestDebateBySession, sessionId, debateId);
-        this.emit(sessionId, 'debate/state', { debateId, phase: record.phase, record });
+        this.emitForRecord(record, 'debate/state', { debateId, phase: record.phase, record });
         return { debateId, record, completion: Promise.resolve(record) };
       }
 
-      if (cwd) await saveDebateRecord(cwd, record);
-      setBoundedMap(this.latestDebateBySession, sessionId, debateId);
+      await this.persistRecordAcrossParticipatingWorkspaces(record, cwd);
+      for (const sid of this.collectParticipatingSessionIds(record)) {
+        setBoundedMap(this.latestDebateBySession, sid, debateId);
+      }
       if (patrolCfg?.enabled && patrolCfg.trigger === 'turn_end') {
         this.patrolRecords.set(debateId, record);
       }
@@ -789,7 +889,7 @@ export class DebateEngine {
         }
       });
 
-      this.emit(sessionId, 'debate/state', { debateId, phase: record.phase, record });
+      this.emitForRecord(record, 'debate/state', { debateId, phase: record.phase, record });
       return { debateId, record, completion: runState.promise };
     } finally {
       if (startLockKey) {
@@ -827,7 +927,7 @@ export class DebateEngine {
     run.record.messages.push(msg);
     run.pendingUserMessages.push(msg);
     run.record.maxTurns = Math.max(run.record.maxTurns, run.record.turnCount + 2);
-    this.emit(run.record.sessionId, 'debate/message', { debateId, message: msg });
+    this.emitForRecord(run.record, 'debate/message', { debateId, message: msg });
     void this.#enqueuePersist(run);
     if (run.paused) this.resume(debateId);
     return msg;
@@ -895,7 +995,7 @@ export class DebateEngine {
       };
 
       record.messages.push(msg);
-      this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: msg });
+      this.emitForRecord(record, 'debate/message', { debateId: record.id, message: msg });
       this.#clearPatrolTimer(record.id);
 
       const resumed = await this.#resumeRecordLifecycle(record, roster, settings, {
@@ -938,7 +1038,7 @@ export class DebateEngine {
         createdAt: new Date().toISOString(),
       };
       liveRun.record.messages.push(sysMsg);
-      this.emit(liveRun.record.sessionId, 'debate/message', { debateId: liveRun.debateId, message: sysMsg });
+      this.emitForRecord(liveRun.record, 'debate/message', { debateId: liveRun.debateId, message: sysMsg });
       if (liveRun.paused) this.resume(liveRun.debateId);
       await this.#enqueuePersist(liveRun);
       return {
@@ -1037,7 +1137,7 @@ export class DebateEngine {
       }
 
       record.messages.push(sysMsg);
-      this.emit(sessionId || record.sessionId, 'debate/message', { debateId: record.id, message: sysMsg });
+      this.emitForRecord(record, 'debate/message', { debateId: record.id, message: sysMsg });
 
       const resumed = await this.#resumeRecordLifecycle(record, roster, settings, {
         cwd: cwd || record.cwd,
@@ -1095,27 +1195,43 @@ export class DebateEngine {
     const targetId = String(debateId ?? '').trim();
     if (!targetId) throw new Error('缺少要删除的群聊 ID。');
 
+    const storageOpts = this.globalDir ? { globalDir: this.globalDir } : {};
+    const priorRec = this.activeRuns.get(targetId)?.record
+      || this.patrolRecords.get(targetId)
+      || (cwd ? await readDebateRecord(cwd, targetId) : null)
+      || (await readConvergedDebateMirror(targetId, storageOpts));
+    const affectedSids = priorRec ? this.collectParticipatingSessionIds(priorRec) : (sessionId ? [sessionId] : []);
+    const affectedCwds = priorRec
+      ? await this.resolveParticipatingCwds(priorRec, cwd)
+      : (cwd ? [cwd] : []);
+
     this.#clearPatrolTimer(targetId);
     if (this.activeRuns.has(targetId)) {
       this.abort(targetId);
       this.activeRuns.delete(targetId);
     }
-    if (sessionId && this.latestDebateBySession.get(sessionId) === targetId) {
-      this.latestDebateBySession.delete(sessionId);
+    for (const sid of affectedSids) {
+      if (this.latestDebateBySession.get(sid) === targetId) {
+        this.latestDebateBySession.delete(sid);
+      }
     }
-    if (cwd) {
+    if (affectedCwds.length > 0 || priorRec) {
+      await deleteDebateRecordAcrossWorkspaces(affectedCwds, targetId, storageOpts);
+    } else if (cwd) {
       await deleteDebateRecord(cwd, targetId);
     }
 
-    const recentDebates = cwd ? await listDebateRecords(cwd, 15) : [];
+    const recentDebates = (cwd || sessionId)
+      ? await listSessionDebateRecords(cwd, sessionId, { limit: 15, ...storageOpts })
+      : [];
     const activeDebate = recentDebates[0] || null;
     if (sessionId && activeDebate) {
       setBoundedMap(this.latestDebateBySession, sessionId, activeDebate.id);
     }
-    if (sessionId) {
-      this.emit(sessionId, 'debate/deleted', { debateId: targetId, activeDebate });
+    for (const sid of affectedSids) {
+      this.emit(sid, 'debate/deleted', { debateId: targetId, activeDebate: sid === sessionId ? activeDebate : null });
     }
-    return { deletedId: targetId, activeDebate, recentDebates };
+    return { deletedId: targetId, activeDebate, recentDebates, affectedSids };
   }
 
   pause(debateId) {
@@ -1123,7 +1239,7 @@ export class DebateEngine {
     if (!run) return false;
     run.paused = true;
     run.record.phase = 'paused';
-    this.emit(run.record.sessionId, 'debate/state', { debateId, phase: 'paused', record: run.record });
+    this.emitForRecord(run.record, 'debate/state', { debateId, phase: 'paused', record: run.record });
     return true;
   }
 
@@ -1139,7 +1255,7 @@ export class DebateEngine {
       run.resumeResolver = null;
       wake();
     }
-    this.emit(run.record.sessionId, 'debate/state', { debateId, phase: run.record.phase, record: run.record });
+    this.emitForRecord(run.record, 'debate/state', { debateId, phase: run.record.phase, record: run.record });
     return true;
   }
 
@@ -1264,8 +1380,10 @@ export class DebateEngine {
     record.maxTurns = record.turnCount + Math.max(1, Number(extraTurns) || 4);
     record.consecutiveMentionHops = 0;
     record.updatedAt = new Date().toISOString();
-    if (record.cwd) await saveDebateRecord(record.cwd, record);
-    if (record.sessionId) setBoundedMap(this.latestDebateBySession, record.sessionId, record.id);
+    await this.persistRecordAcrossParticipatingWorkspaces(record, cwd);
+    for (const sid of this.collectParticipatingSessionIds(record)) {
+      setBoundedMap(this.latestDebateBySession, sid, record.id);
+    }
 
     const runState = this.#createRunController(record.id, record, roster, settings, {
       skipBlindRound,
@@ -1281,7 +1399,7 @@ export class DebateEngine {
       }
     });
 
-    this.emit(record.sessionId, 'debate/state', { debateId: record.id, phase: record.phase, record });
+    this.emitForRecord(record, 'debate/state', { debateId: record.id, phase: record.phase, record });
     return { debateId: record.id, record, completion: runState.promise };
   }
 
@@ -1301,6 +1419,9 @@ export class DebateEngine {
       skipSynthesis,
       patrolRound,
       refreshWorkspace,
+      sessionContexts: new Map(),
+      verifiedByRole: new Map(),
+      hasMultipleWorkspaces: false,
       paused: false,
       resumeResolver: null,
       forceConverge: false,
@@ -1312,7 +1433,7 @@ export class DebateEngine {
   }
 
   #emitActivity(run, roleId, roleName, detail = '') {
-    this.emit(run.record.sessionId, 'debate/activity', {
+    this.emitForRecord(run.record, 'debate/activity', {
       debateId: run.debateId,
       roleId,
       roleName,
@@ -1329,7 +1450,59 @@ export class DebateEngine {
         source: 'task-pinned',
       };
     }
+    const role = run.roster?.participants?.find(p => p.id === roleId);
+    if (role?.linkedSessionId) {
+      const linkedRoute = run.sessionContexts?.get(role.linkedSessionId)?.modelRoute;
+      if (linkedRoute?.provider && linkedRoute?.model) {
+        return {
+          provider: linkedRoute.provider,
+          model: linkedRoute.model,
+          source: 'linked-session-follow',
+        };
+      }
+    }
     return resolveRoleModelRoute(this.ctx, run.record.sessionId, roleId, run.settings);
+  }
+
+  async #hydrateLinkedSessionContexts(run) {
+    const { record, roster } = run;
+    const sessionRoles = (roster.participants || []).filter(p => Boolean(p.linkedSessionId));
+    if (sessionRoles.length === 0) return;
+
+    const uniqueSids = [...new Set(sessionRoles.map(p => p.linkedSessionId))];
+    const digests = await Promise.all(uniqueSids.map(sid => (
+      extractMainSessionContextDigest(this.ctx, sid, {
+        includeWorkspaceBrief: Boolean(record.enableEvidence),
+        signal: run.abortController.signal,
+      }).catch(() => null)
+    )));
+
+    const wsKeys = new Set();
+    for (const d of digests) {
+      if (!d?.sessionId) continue;
+      run.sessionContexts.set(d.sessionId, d);
+      if (d.workspaceKey) wsKeys.add(d.workspaceKey);
+    }
+
+    let enriched = false;
+    for (const role of sessionRoles) {
+      const d = run.sessionContexts.get(role.linkedSessionId);
+      if (!d) continue;
+      if (!role.workspaceKey && d.workspaceKey) role.workspaceKey = d.workspaceKey;
+      if (!role.workspaceLabel && d.workspaceLabel) role.workspaceLabel = d.workspaceLabel;
+      if (!role.sessionTitle && d.title) role.sessionTitle = d.title;
+
+      const recPart = (record.participants || []).find(p => p.id === role.id);
+      if (recPart) {
+        if (!recPart.workspaceKey && d.workspaceKey) { recPart.workspaceKey = d.workspaceKey; enriched = true; }
+        if (!recPart.workspaceLabel && d.workspaceLabel) { recPart.workspaceLabel = d.workspaceLabel; enriched = true; }
+        if (!recPart.sessionTitle && d.title) { recPart.sessionTitle = d.title; enriched = true; }
+      }
+    }
+    run.hasMultipleWorkspaces = wsKeys.size > 1;
+    if (enriched) {
+      await this.persistRecordAcrossParticipatingWorkspaces(record, record.cwd, run).catch(() => {});
+    }
   }
 
   async #waitIfPaused(run) {
@@ -1345,11 +1518,11 @@ export class DebateEngine {
       .then(async () => {
         if (this.disposed) return;
         run.record.updatedAt = new Date().toISOString();
-        if (run.record.cwd && !this.disposed) {
-          await saveDebateRecord(run.record.cwd, run.record);
+        if (!this.disposed) {
+          await this.persistRecordAcrossParticipatingWorkspaces(run.record, run.record.cwd, run);
         }
         if (this.disposed) return;
-        this.emit(run.record.sessionId, 'debate/state', {
+        this.emitForRecord(run.record, 'debate/state', {
           debateId: run.debateId,
           phase: run.record.phase,
           record: run.record,
@@ -1368,6 +1541,9 @@ export class DebateEngine {
           record.cwd,
           this.#readSessionEvents(record.sessionId),
         );
+      }
+      if (!record.patrol) {
+        await this.#hydrateLinkedSessionContexts(run);
       }
 
       if (record.patrol) {
@@ -1420,7 +1596,7 @@ export class DebateEngine {
         this.#syncPatrolTimer(record);
       }
       await this.#enqueuePersist(run);
-      this.emit(record.sessionId, 'debate/error', {
+      this.emitForRecord(record, 'debate/error', {
         debateId: run.debateId,
         error: record.lastError,
       });
@@ -1433,27 +1609,34 @@ export class DebateEngine {
     if (!record.enableEvidence || maxQueries <= 0) {
       return { traces: [], formattedBlock: '' };
     }
-    if (!record.cwd && !record.patrol) {
+    const linkedCtx = role.linkedSessionId ? run.sessionContexts?.get(role.linkedSessionId) : null;
+    const effectiveCwd = linkedCtx?.cwd
+      || (role.linkedSessionId ? await resolveSessionCwd(this.ctx, role.linkedSessionId).catch(() => '') : '')
+      || record.cwd;
+    if (!effectiveCwd && !record.patrol) {
       return { traces: [], formattedBlock: '' };
     }
 
     const route = this.#resolveEffectiveRoute(run, role.id);
     if (!route) return { traces: [], formattedBlock: '' };
 
-    this.#emitActivity(run, role.id, role.name, '正在检索相关代码与运行状态…');
+    const wsLabel = linkedCtx?.workspaceLabel || role.workspaceLabel || '';
+    this.#emitActivity(run, role.id, role.name, `正在检索${wsLabel ? ` [${wsLabel}]` : ''}代码与运行状态…`);
 
     const plannerSystem = [
       `你是「${role.name}」的只读取证规划器。`,
-      `为了防止凭空脑补，你最多可申请 ${maxQueries} 条固定安全只读白名单查询来核实文件、日志、Git 或进程状态。`,
+      `为了防止凭空脑补，你最多可申请 ${maxQueries} 条固定安全只读白名单查询来核实${wsLabel ? `工作区 [${wsLabel}] 内的` : ''}文件、日志、Git 或进程状态。`,
       '只输出一个严格 JSON 对象，格式如下（若无需查证则 queries 为空数组）：',
       '{"queries": [{"kind": "read"|"grep"|"tail_log"|"file_stat"|"git_diff"|"git_log"|"process_list"|"gpu_status"|"list", "path": "相对路径", "startLine": 1, "endLine": 100, "pattern": "搜索词", "filter": "进程名关键词"}]}',
     ].join('\n');
+
+    const briefForPlanner = linkedCtx?.digestText || record.workspaceBrief || '(无)';
 
     try {
       const planRes = await streamRoleLlm(this.ctx, {
         route,
         system: plannerSystem,
-        userText: `议题：${record.topic}\n${role.task ? `负责任务：${role.task}\n` : ''}\n工作区概览：\n${record.workspaceBrief || '(无)'}\n\n当前关注点：\n${contextSummary}`,
+        userText: `议题：${record.topic}\n${role.task ? `负责任务：${role.task}\n` : ''}\n上下文与工作区概览：\n${briefForPlanner}\n\n当前关注点：\n${contextSummary}`,
         maxTokens: 360,
         timeoutMs: 35_000,
         signal: run.abortController.signal,
@@ -1461,10 +1644,15 @@ export class DebateEngine {
       const parsed = extractFirstJsonObject(planRes.text);
       const queries = Array.isArray(parsed?.queries) ? parsed.queries : [];
       if (queries.length === 0) return { traces: [], formattedBlock: '' };
-      const batch = await executeEvidenceBatch(record.cwd, queries, maxQueries);
+      const batch = await executeEvidenceBatch(effectiveCwd, queries, maxQueries);
       if (batch.traces.length > 0) {
+        if (run.hasMultipleWorkspaces && wsLabel) {
+          for (const tr of batch.traces) {
+            tr.summary = `[${wsLabel}] ${tr.summary}`;
+          }
+        }
         const paths = batch.traces.map(t => t.path || t.kind).filter(Boolean).slice(0, 2).join(', ');
-        this.#emitActivity(run, role.id, role.name, `已查阅 ${paths}`);
+        this.#emitActivity(run, role.id, role.name, `已查阅 ${wsLabel ? `[${wsLabel}] ` : ''}${paths}`);
       }
       return batch;
     } catch {
@@ -1490,7 +1678,7 @@ export class DebateEngine {
         if (now - lastEmit >= STREAM_EMIT_INTERVAL_MS) {
           lastEmit = now;
           const visibleText = typeof formatStreamText === 'function' ? formatStreamText(fullText) : fullText;
-          this.emit(record.sessionId, 'debate/stream', {
+          this.emitForRecord(record, 'debate/stream', {
             debateId: run.debateId,
             tempMessageId: tempId,
             roleId: role.id,
@@ -1541,14 +1729,25 @@ export class DebateEngine {
       ? transformSpeech(speech.text)
       : { text: speech.text, meta: null };
 
+    const wsTag = run.hasMultipleWorkspaces ? (role.workspaceLabel || '') : '';
+    const roleKnownPaths = run.hasMultipleWorkspaces
+      ? (run.verifiedByRole.get(role.id) || [])
+      : knownVerifiedPaths;
     const verified = verifyEvidenceCitations(
       transformed.text,
       evidence.traces,
-      knownVerifiedPaths,
+      roleKnownPaths,
+      { workspaceLabel: wsTag },
     );
+    if (run.hasMultipleWorkspaces) {
+      const prevRolePaths = new Set(roleKnownPaths);
+      for (const vp of verified.newlyVerifiedPaths) prevRolePaths.add(vp);
+      run.verifiedByRole.set(role.id, [...prevRolePaths]);
+    }
     for (const vp of verified.newlyVerifiedPaths) {
-      if (!record.verifiedPathRegistry.includes(vp)) {
-        record.verifiedPathRegistry.push(vp);
+      const regEntry = wsTag ? `${wsTag}:${vp}` : vp;
+      if (!record.verifiedPathRegistry.includes(regEntry)) {
+        record.verifiedPathRegistry.push(regEntry);
       }
     }
 
@@ -1560,6 +1759,7 @@ export class DebateEngine {
       roleName: role.name,
       roleAvatar: role.avatar || role.name.slice(0, 1),
       roleBadge: role.badge,
+      ...(role.linkedSessionId ? { linkedSessionId: role.linkedSessionId, workspaceLabel: role.workspaceLabel || '' } : {}),
       isBlindOpening,
       ...(routingReason ? { routingReason } : {}),
       ...(typeof mentionHop === 'number' ? { mentionHop } : {}),
@@ -1582,7 +1782,7 @@ export class DebateEngine {
       record.turnCount += 1;
     }
     record.messages.push(entry);
-    this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: entry });
+    this.emitForRecord(record, 'debate/message', { debateId: run.debateId, message: entry });
     await this.#enqueuePersist(run);
     return { entry, meta: transformed.meta };
   }
@@ -1876,9 +2076,13 @@ export class DebateEngine {
     const isSingle = participants.length === 1;
 
     await Promise.all(participants.map(async (role) => {
+      const linkedDigest = role.linkedSessionId
+        ? (run.sessionContexts?.get(role.linkedSessionId)?.digestText || '')
+        : '';
       const system = buildTopicFocusedSystemPrompt(role, {
         topic: record.topic,
-        workspaceBrief: record.workspaceBrief,
+        workspaceBrief: linkedDigest ? '' : record.workspaceBrief,
+        linkedSessionDigest: linkedDigest,
         lightweight: isSingle,
         antiSycophancyExtra: isSingle
           ? ''
@@ -1887,7 +2091,9 @@ export class DebateEngine {
 
       const userPrompt = isTaskMode
         ? [
-          `请完成分配给你的任务并汇报核心发现：\n**你的任务**：${role.task}`,
+          role.linkedSessionId
+            ? `请代表你所属的主会话汇报当前上下文进展与接口契约关注点：\n**本轮协同重点**：${role.task}`
+            : `请完成分配给你的任务并汇报核心发现：\n**你的任务**：${role.task}`,
           record.sharedGoal ? `**共享目标**：${record.sharedGoal}` : '',
           isSingle
             ? '\n请直奔主题简明输出核查结论与涉及的代码/文件依据（基于只读取证标注 `[Verified: path#Lx-Ly]`）。'
@@ -2117,9 +2323,13 @@ export class DebateEngine {
       }
 
       const speaker = decision.role;
+      const linkedDigest = speaker.linkedSessionId
+        ? (run.sessionContexts?.get(speaker.linkedSessionId)?.digestText || '')
+        : '';
       const system = buildTopicFocusedSystemPrompt(speaker, {
         topic: record.topic,
-        workspaceBrief: record.workspaceBrief,
+        workspaceBrief: linkedDigest ? '' : record.workspaceBrief,
+        linkedSessionDigest: linkedDigest,
         lightweight: isSingle,
       });
 
@@ -2143,6 +2353,7 @@ export class DebateEngine {
   async #runSynthesis(run) {
     const { record, roster } = run;
     const route = this.#resolveEffectiveRoute(run, roster.moderator.id);
+    const sessionSeats = (roster.participants || []).filter(p => Boolean(p.linkedSessionId));
 
     this.#emitActivity(run, 'moderator', roster.moderator.name, '正在生成群小结…');
 
@@ -2155,22 +2366,42 @@ export class DebateEngine {
       .join('\n\n---\n\n')
       .slice(-22_000);
 
+    const sessionSeatsSpec = sessionSeats.length > 0
+      ? [
+        '\n参会主会话席位清单（请在 `sessionActions` 中为每个席位分别提炼其所属主会话的专属下一步行动）：',
+        ...sessionSeats.map(s => `- roleId="${s.id}", sessionId="${s.linkedSessionId}", title="${s.name}"`),
+      ].join('\n')
+      : '';
+
+    const schemaExample = sessionSeats.length > 0
+      ? {
+        recommendedDirection: '用 2~4 条简明要点列出讨论达成的跨会话总体结论与协同契约',
+        preservedDissent: ['仅列出群内真实存在且尚未解决的分歧或关键边界风险（若全员一致或无实质冲突则输出空数组 []）'],
+        sessionActions: sessionSeats.map(s => ({
+          sessionId: s.linkedSessionId,
+          roleId: s.id,
+          summary: `针对「${s.name}」的清晰可执行下一步待办`,
+        })),
+      }
+      : {
+        recommendedDirection: '用 2~4 条简明要点列出讨论达成的核心结论与下一步建议',
+        preservedDissent: ['仅列出群内真实存在且尚未解决的分歧或关键边界风险（若全员一致或无实质冲突则输出空数组 []）'],
+      };
+
     const synthSystem = [
       roster.moderator.systemPrompt,
       '现在请对本轮群聊做【极简群小结】（不生成监督契约，不堆砌套话）。',
-      '请输出一个紧凑 JSON 对象（300 字以内），格式如下：',
-      JSON.stringify({
-        recommendedDirection: '用 2~4 条简明要点列出讨论达成的核心结论与下一步建议',
-        preservedDissent: ['仅列出群内真实存在且尚未解决的分歧或关键边界风险（若全员一致或无实质冲突则输出空数组 []）'],
-      }, null, 2),
-    ].join('\n');
+      sessionSeatsSpec,
+      `请输出一个紧凑 JSON 对象（${sessionSeats.length > 0 ? '450' : '300'} 字以内），格式如下：`,
+      JSON.stringify(schemaExample, null, 2),
+    ].filter(Boolean).join('\n');
 
     try {
       const res = await streamRoleLlm(this.ctx, {
         route,
         system: synthSystem,
         userText: `群聊主题：${record.topic}\n\n已核实工作区路径：${record.verifiedPathRegistry.join(', ') || '(无)'}\n\n群聊记录：\n${fullDigest}`,
-        maxTokens: 900,
+        maxTokens: sessionSeats.length > 0 ? 1200 : 900,
         timeoutMs: 60_000,
         signal: run.abortController.signal,
       });
@@ -2179,12 +2410,36 @@ export class DebateEngine {
       const preservedDissent = Array.isArray(parsed?.preservedDissent)
         ? parsed.preservedDissent.map(s => String(s).trim()).filter(Boolean)
         : [];
+      const recommendedDirection = typeof parsed?.recommendedDirection === 'string' && parsed.recommendedDirection.trim()
+        ? parsed.recommendedDirection.trim()
+        : res.text.trim();
+
+      let sessionActions = [];
+      if (sessionSeats.length > 0) {
+        const rawActions = Array.isArray(parsed?.sessionActions) ? parsed.sessionActions : [];
+        sessionActions = sessionSeats.map((seat) => {
+          const hit = rawActions.find(
+            a => a && (a.sessionId === seat.linkedSessionId || a.roleId === seat.id),
+          );
+          const fallbackMsg = [...(record.messages || [])]
+            .reverse()
+            .find(m => m.roleId === seat.id)?.text?.slice(0, 180) || recommendedDirection;
+          return {
+            sessionId: seat.linkedSessionId,
+            roleId: seat.id,
+            sessionTitle: seat.name,
+            workspaceLabel: seat.workspaceLabel || '',
+            summary: typeof hit?.summary === 'string' && hit.summary.trim()
+              ? hit.summary.trim()
+              : fallbackMsg,
+          };
+        });
+      }
 
       record.synthesis = {
-        recommendedDirection: typeof parsed?.recommendedDirection === 'string' && parsed.recommendedDirection.trim()
-          ? parsed.recommendedDirection.trim()
-          : res.text.trim(),
+        recommendedDirection,
         preservedDissent,
+        ...(sessionActions.length > 0 ? { sessionActions } : {}),
         synthesizedBy: res.route,
         completedAt: new Date().toISOString(),
       };
@@ -2194,7 +2449,7 @@ export class DebateEngine {
   }
 }
 
-export function buildHandoffExecutionPrompt(debateRecord) {
+export function buildHandoffExecutionPrompt(debateRecord, { targetSessionId = '' } = {}) {
   const syn = debateRecord?.synthesis;
   const fallbackBody = (debateRecord?.messages || [])
     .filter(m => m.roleId !== 'system' && m.roleId !== 'user')
@@ -2202,6 +2457,9 @@ export function buildHandoffExecutionPrompt(debateRecord) {
     .map(m => `- **${m.roleName}**：${m.text}`)
     .join('\n');
   const body = syn?.recommendedDirection || fallbackBody || debateRecord?.topic || '请结合上下文推进执行。';
+  const matchedAction = targetSessionId && Array.isArray(syn?.sessionActions)
+    ? syn.sessionActions.find(a => a?.sessionId === targetSessionId)
+    : null;
   const dissentLines = (syn?.preservedDissent || [])
     .map(d => `- ${d}`)
     .join('\n');
@@ -2209,7 +2467,10 @@ export function buildHandoffExecutionPrompt(debateRecord) {
   return [
     `<debate_execution_handoff debate_id="${debateRecord?.id || 'manual'}">`,
     `## 群聊讨论结论：${debateRecord?.topic || '执行任务'}`,
-    '',
+    matchedAction?.summary
+      ? `\n### 本主会话专属执行事项（${matchedAction.sessionTitle || '当前会话'}）\n${matchedAction.summary}`
+      : '',
+    `\n### ${matchedAction?.summary ? '跨会话协同共识与背景' : '核心结论与下一步'}`,
     body,
     dissentLines ? `\n### 待留意的分歧与边界风险\n${dissentLines}` : '',
     '</debate_execution_handoff>',

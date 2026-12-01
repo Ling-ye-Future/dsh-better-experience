@@ -129,9 +129,20 @@ export function summarizeDebateRecord(record, { debateEngine = null, prevItem = 
     name: p.name,
     badge: p.badge || '',
     isSkeptic: Boolean(p.isSkeptic),
+    linkedSessionId: p.linkedSessionId || '',
+    workspaceKey: p.workspaceKey || '',
+    workspaceLabel: p.workspaceLabel || '',
     task: String(p.task || p.description || '').replace(/\s+/g, ' ').trim().slice(0, 64),
     model: liveRec.taskModelOverrides?.[p.id]?.model || '',
   }));
+
+  const linkedSessionSet = new Set(Array.isArray(liveRec.linkedSessionIds) ? liveRec.linkedSessionIds : []);
+  for (const p of participants) {
+    if (p?.linkedSessionId) linkedSessionSet.add(p.linkedSessionId);
+  }
+  const hasSessionSeats = participants.some(p => Boolean(p?.linkedSessionId));
+  const ownerSid = liveRec.sessionId || record.sessionId || prevItem?.sessionId || '';
+  if (hasSessionSeats && ownerSid) linkedSessionSet.add(ownerSid);
 
   const phase = liveRec?.phase || record.phase;
   const running = debateEngine
@@ -140,7 +151,7 @@ export function summarizeDebateRecord(record, { debateEngine = null, prevItem = 
 
   return {
     id: record.id,
-    sessionId: liveRec.sessionId || record.sessionId || prevItem?.sessionId || '',
+    sessionId: ownerSid,
     mode: liveRec.mode || record.mode || 'template',
     topic: liveRec.topic ?? record.topic,
     phase,
@@ -159,6 +170,8 @@ export function summarizeDebateRecord(record, { debateEngine = null, prevItem = 
     lastVerdict: patrol?.lastVerdict || '',
     membersCount: participants.length + 1,
     participantsBrief,
+    linkedSessionIds: [...linkedSessionSet],
+    handoffReceipts: liveRec.handoffReceipts || record.handoffReceipts || {},
     linkedDebateIds: [...linkedSet],
     milestones: extractRecordMilestones(liveRec || record),
     messageCount: Array.isArray(liveRec.messages) ? liveRec.messages.filter(m => m.roleId !== 'system').length : 0,

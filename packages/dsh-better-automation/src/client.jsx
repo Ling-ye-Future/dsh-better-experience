@@ -443,9 +443,14 @@ export function DebateWorkbenchPanel({
   initialActiveDebate = null,
   initialSessionOrch = null,
   initialCustomNodePos = null,
+  initialCandidateMainSessions = null,
+  initialPendingHandoffs = null,
+  initialFocusedDomainId = '',
 }) {
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
   const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
+  const clientSessionsSvc = readClientService(rootCtx, 'sessions') ?? readClientService(scope, 'sessions');
+  const clientSidebarRight = readClientService(rootCtx, 'sidebarRight') ?? readClientService(scope, 'sidebarRight');
 
   useEffect(injectStyles, []);
 
@@ -527,8 +532,15 @@ export function DebateWorkbenchPanel({
   const [ledgerEntries, setLedgerEntries] = useState([]);
   const [activeContractMeta, setActiveContractMeta] = useState(null);
   const [sessionOrch, setSessionOrch] = useState(
-    () => initialSessionOrch || { main: null, sidechats: [], subagents: [], events: [] },
+    () => initialSessionOrch || { main: null, sidechats: [], subagents: [], peerMains: [], events: [] },
   );
+  const [candidateMainSessions, setCandidateMainSessions] = useState(
+    () => (Array.isArray(initialCandidateMainSessions) ? initialCandidateMainSessions : []),
+  );
+  const [pendingHandoffs, setPendingHandoffs] = useState(
+    () => (Array.isArray(initialPendingHandoffs) ? initialPendingHandoffs : []),
+  );
+  const [autoOpenSessionPicker, setAutoOpenSessionPicker] = useState(defaultSetupMode === 'multi-session');
 
   // Presets state
   const [draftBindings, setDraftBindings] = useState({});
@@ -580,13 +592,41 @@ export function DebateWorkbenchPanel({
     }
   }, []);
 
+  const collectClientSessionHints = useCallback(() => {
+    if (typeof clientSessionsSvc?.list?.getSnapshot !== 'function') return [];
+    try {
+      const byId = clientSessionsSvc.list.getSnapshot()?.byId;
+      if (!byId || typeof byId !== 'object') return [];
+      const out = [];
+      for (const row of Object.values(byId)) {
+        if (!row?.id || row.origin === 'subagent' || row.parentId) continue;
+        const title = String(row.displayTitle ?? row.title ?? '').trim();
+        if (SIDECHAT_TITLE_PREFIX_RE.test(title)) continue;
+        out.push({
+          id: String(row.id),
+          title,
+          cwd: String(row.cwd ?? '').trim(),
+          running: Boolean(row.running),
+          origin: String(row.origin ?? ''),
+          parentId: '',
+        });
+        if (out.length >= 50) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }, [clientSessionsSvc]);
+
   const loadOverview = useCallback(async (explicitDebateId = '') => {
     if (!sessionId || typeof fetch !== 'function') return;
     try {
+      const clientHints = collectClientSessionHints();
       const data = await callDebateRpc({
         action: 'overview',
         sessionId,
         ...(explicitDebateId ? { debateId: explicitDebateId } : {}),
+        ...(clientHints.length > 0 ? { clientHints } : {}),
       }, betterSidebar);
       if (!mountedRef.current) return;
       if (data.roles) setRoles(data.roles);
@@ -605,6 +645,8 @@ export function DebateWorkbenchPanel({
       }
       if (data.recentDebates) setRecentDebates(data.recentDebates);
       if (data.sessionOrchestration) setSessionOrch(data.sessionOrchestration);
+      if (Array.isArray(data.candidateMainSessions)) setCandidateMainSessions(data.candidateMainSessions);
+      if (Array.isArray(data.pendingHandoffs)) setPendingHandoffs(data.pendingHandoffs);
       if (data.supervise) setSuperviseState(data.supervise);
       if (data.activeContract !== undefined) {
         setActiveContractMeta(data.activeContract);
@@ -617,7 +659,24 @@ export function DebateWorkbenchPanel({
         setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
       }
     }
-  }, [sessionId, betterSidebar, ingestRecord, syncContractForm, t]);
+  }, [sessionId, betterSidebar, collectClientSessionHints, ingestRecord, syncContractForm, t]);
+
+  const handleRefreshCandidateSessions = useCallback(async () => {
+    if (!sessionId || typeof fetch !== 'function') return;
+    try {
+      const clientHints = collectClientSessionHints();
+      const data = await callDebateRpc({
+        action: 'sessions-list',
+        sessionId,
+        ...(clientHints.length > 0 ? { clientHints } : {}),
+      }, betterSidebar);
+      if (mountedRef.current && Array.isArray(data.candidateMainSessions)) {
+        setCandidateMainSessions(data.candidateMainSessions);
+      }
+    } catch {
+      // Keep cached session candidates on transient failure.
+    }
+  }, [sessionId, betterSidebar, collectClientSessionHints]);
 
   useEffect(() => {
     setBanner(null);
@@ -875,7 +934,56 @@ export function DebateWorkbenchPanel({
     });
   };
 
-  const validCollabRows = taskRows.filter(r => r.task.trim().length > 0);
+  const handleToggleLinkedSession = useCallback((candidate) => {
+    if (!candidate?.id) return;
+    setTaskRows((prev) => {
+      const existingIdx = prev.findIndex(r => r.linkedSessionId === candidate.id);
+      if (existingIdx !== -1) {
+        if (prev.length <= 1) {
+          return [{ id: `task_${Date.now()}`, task: '', showModel: false, route: '' }];
+        }
+        return prev.filter((_, i) => i !== existingIdx);
+      }
+      const nextSeat = {
+        id: `task_sess_${candidate.id}`,
+        linkedSessionId: candidate.id,
+        sessionTitle: candidate.title || candidate.id.slice(0, 8),
+        workspaceKey: candidate.workspaceKey || '',
+        workspaceLabel: candidate.workspaceLabel || '',
+        task: '',
+        showModel: false,
+        route: '',
+      };
+      const blankIdx = prev.findIndex(
+        r => !r.linkedSessionId && !r.isSkeptic && !r.task.trim() && !r.route,
+      );
+      if (blankIdx !== -1) {
+        const copy = [...prev];
+        copy[blankIdx] = nextSeat;
+        return copy;
+      }
+      if (prev.length >= 7) return prev;
+      return [...prev, nextSeat];
+    });
+  }, []);
+
+  const handleAddSkepticTaskRow = useCallback(() => {
+    setTaskRows((prev) => {
+      if (prev.length >= 7) return prev;
+      return [
+        ...prev,
+        {
+          id: `task_skep_${Date.now()}`,
+          isSkeptic: true,
+          task: '从反方红队视角审视跨会话接口兼容性、边界回归与并发隐患',
+          showModel: false,
+          route: '',
+        },
+      ];
+    });
+  }, []);
+
+  const validCollabRows = taskRows.filter(r => Boolean(r.linkedSessionId || r.task.trim().length > 0));
   const canStartCollabSetup = collabSetupMode === 'tasks'
     ? validCollabRows.length > 0
     : topicInput.trim().length > 0;
@@ -894,9 +1002,18 @@ export function DebateWorkbenchPanel({
           topic: sharedGoalInput.trim(),
           maxTurns: setupMaxTurns,
           agentTasks: validCollabRows.map((row, idx) => ({
-            name: t('agentLabel').replace('{num}', String(idx + 1)),
-            avatar: `A${idx + 1}`,
+            name: row.linkedSessionId
+              ? (row.sessionTitle || t('agentLabel').replace('{num}', String(idx + 1)))
+              : (row.isSkeptic ? t('skepticTag') : t('agentLabel').replace('{num}', String(idx + 1))),
+            avatar: row.linkedSessionId ? `S${idx + 1}` : (row.isSkeptic ? '红' : `A${idx + 1}`),
             task: row.task.trim(),
+            ...(row.linkedSessionId ? {
+              linkedSessionId: row.linkedSessionId,
+              sessionTitle: row.sessionTitle || '',
+              workspaceKey: row.workspaceKey || '',
+              workspaceLabel: row.workspaceLabel || '',
+            } : {}),
+            ...(row.isSkeptic ? { isSkeptic: true } : {}),
             route: decodeRouteValue(row.route),
           })),
         }
@@ -912,6 +1029,7 @@ export function DebateWorkbenchPanel({
       const data = await callDebateRpc(payload, betterSidebar);
       if (data.activeDebate) ingestRecord(data.activeDebate);
       if (data.recentDebates) setRecentDebates(data.recentDebates);
+      if (data.sessionOrchestration) setSessionOrch(data.sessionOrchestration);
       setCollabSetupOpen(false);
       if (mode === 'tasks') {
         setTaskRows(createInitialTaskRows(['', '']));
@@ -1116,26 +1234,76 @@ export function DebateWorkbenchPanel({
     }
   };
 
-  const handleHandoff = async (debateId = activeCollabId) => {
+  const handleHandoff = async (debateId = activeCollabId, targetSessionIds = null) => {
     if (!sessionId || busy) return;
     setBusy(true);
     setBanner(null);
     try {
+      const hasMultiTargets = Array.isArray(targetSessionIds) && targetSessionIds.length > 0;
       const data = await callDebateRpc({
         action: 'debate-handoff',
         sessionId,
         debateId: debateId || '',
+        ...(hasMultiTargets ? { targetSessionIds } : {}),
       }, betterSidebar);
-      setBanner({
-        error: false,
-        text: data.delivered ? t('handoffDeliveredBanner') : t('handoffFailedBanner'),
-      });
+      if (data.activeDebate) ingestRecord(data.activeDebate);
+      if (Array.isArray(data.pendingHandoffs)) setPendingHandoffs(data.pendingHandoffs);
+      if (hasMultiTargets && (data.queuedCount > 0 || targetSessionIds.length > 1)) {
+        setBanner({
+          error: false,
+          text: t('handoffMultiBanner')
+            .replace('{delivered}', String(data.deliveredCount || 0))
+            .replace('{queued}', String(data.queuedCount || 0)),
+        });
+      } else {
+        setBanner({
+          error: false,
+          text: data.delivered
+            ? t('handoffDeliveredBanner')
+            : (data.queued ? t('receiptQueuedTag') : t('handoffFailedBanner')),
+        });
+      }
     } catch (err) {
       setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
     } finally {
       setBusy(false);
     }
   };
+
+  const handleCancelPendingHandoff = useCallback(async ({ pendingId = '', targetSessionId = '', debateId = '' } = {}) => {
+    if (!sessionId || busy) return;
+    setBusy(true);
+    setBanner(null);
+    try {
+      const data = await callDebateRpc({
+        action: 'handoff-cancel-pending',
+        sessionId,
+        pendingId,
+        targetSessionId,
+        debateId,
+      }, betterSidebar);
+      if (data.activeDebate) ingestRecord(data.activeDebate);
+      if (Array.isArray(data.pendingHandoffs)) setPendingHandoffs(data.pendingHandoffs);
+      setBanner({ error: false, text: t('pendingCanceledBanner') });
+    } catch (err) {
+      setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
+    } finally {
+      setBusy(false);
+    }
+  }, [sessionId, busy, betterSidebar, ingestRecord, t]);
+
+  const handleCopyActionText = useCallback(async (text) => {
+    const clean = String(text ?? '').trim();
+    if (!clean) return;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+        await navigator.clipboard.writeText(clean);
+      }
+      setBanner({ error: false, text: t('copiedBanner') });
+    } catch {
+      // Ignore clipboard permission restrictions.
+    }
+  }, [t]);
 
   const handleToggleSupervise = async () => {
     if (!sessionId || busy) return;
@@ -1360,12 +1528,13 @@ export function DebateWorkbenchPanel({
     } else {
       setCollabSetupMode(mode === 'template' ? 'template' : 'tasks');
       setCollabSetupOpen(true);
+      if (mode === 'multi-session') {
+        setAutoOpenSessionPicker(true);
+        void handleRefreshCandidateSessions();
+      }
       navigateTab('debate');
     }
-  }, [navigateTab]);
-
-  const clientSessionsSvc = readClientService(rootCtx, 'sessions') ?? readClientService(scope, 'sessions');
-  const clientSidebarRight = readClientService(rootCtx, 'sidebarRight') ?? readClientService(scope, 'sidebarRight');
+  }, [navigateTab, handleRefreshCandidateSessions]);
 
   const canOpenSidechat = Boolean(
     typeof betterSidebar?.openTab === 'function' || typeof clientSidebarRight?.openTab === 'function',
@@ -1630,9 +1799,11 @@ export function DebateWorkbenchPanel({
       {subTab === 'orchestrate' && (
         <OrchestrationView
           t={t}
+          sessionId={sessionId}
           busy={busy}
           defaultOrchMode={defaultOrchMode}
           defaultColorful={defaultColorful}
+          initialFocusedDomainId={initialFocusedDomainId}
           customNodePos={customNodePos}
           setCustomNodePos={setCustomNodePos}
           activeCollabId={activeCollabId}
@@ -1655,6 +1826,9 @@ export function DebateWorkbenchPanel({
           onContinueDebate={handleContinueDebate}
           onToggleSupervise={handleToggleSupervise}
           onAuditNow={handleAuditNow}
+          pendingHandoffs={pendingHandoffs}
+          onCancelPendingHandoff={handleCancelPendingHandoff}
+          onCopyActionText={handleCopyActionText}
         />
       )}
 
@@ -1662,6 +1836,7 @@ export function DebateWorkbenchPanel({
         <CollaborationView
           t={t}
           busy={busy}
+          currentSessionId={sessionId}
           activeGroup={activeGroup}
           groupItems={groupItems}
           setupOpen={collabSetupOpen}
@@ -1670,8 +1845,18 @@ export function DebateWorkbenchPanel({
           onSwitchSetupMode={setCollabSetupMode}
           taskRows={taskRows}
           onUpdateTaskRow={(idx, patch) => setTaskRows(prev => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)))}
-          onAddTaskRow={() => setTaskRows(prev => (prev.length >= 6 ? prev : [...prev, { id: `task_${Date.now()}`, task: '', showModel: false, route: '' }]))}
-          onRemoveTaskRow={idx => setTaskRows(prev => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))}
+          onAddTaskRow={() => setTaskRows(prev => (prev.length >= 7 ? prev : [...prev, { id: `task_${Date.now()}`, task: '', showModel: false, route: '' }]))}
+          onAddSkepticTaskRow={handleAddSkepticTaskRow}
+          onRemoveTaskRow={idx => setTaskRows(prev => (
+            prev.length > 1
+              ? prev.filter((_, i) => i !== idx)
+              : [{ id: `task_${Date.now()}`, task: '', showModel: false, route: '' }]
+          ))}
+          candidateMainSessions={candidateMainSessions}
+          onToggleLinkedSession={handleToggleLinkedSession}
+          onRefreshCandidateSessions={handleRefreshCandidateSessions}
+          defaultOpenSessionPicker={autoOpenSessionPicker}
+          onConsumeAutoPicker={() => setAutoOpenSessionPicker(false)}
           sharedGoalInput={sharedGoalInput}
           setSharedGoalInput={setSharedGoalInput}
           setupMaxTurns={setupMaxTurns}
@@ -1698,6 +1883,9 @@ export function DebateWorkbenchPanel({
           setContinueSteps={setContinueSteps}
           onContinueDebate={handleContinueDebate}
           onHandoff={handleHandoff}
+          pendingHandoffs={pendingHandoffs}
+          onCancelPendingHandoff={handleCancelPendingHandoff}
+          onCopyActionText={handleCopyActionText}
           onReopenEmpirical={handleReopenEmpirical}
           interjectInput={collabInterjectInput}
           setInterjectInput={setCollabInterjectInput}

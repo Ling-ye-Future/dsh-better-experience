@@ -816,3 +816,362 @@ test('Scheduled Patrol records busy inject mainCheckpoint and extractRecordMiles
     await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('Multi-main-session orchestration discovers hot/cold cross-workspace sessions, isolates per-seat evidence & routes, mirrors records without path leaks, and flushes cold handoffs on wake', async () => {
+  const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-multisess-global-'));
+  const baseTmp = await mkdtemp(path.join(os.tmpdir(), 'dad-multisess-root-'));
+  const wsFrontend = path.join(baseTmp, 'ws-frontend');
+  const wsBackend = path.join(baseTmp, 'ws-backend');
+  await rm(wsFrontend, { recursive: true, force: true });
+  await rm(wsBackend, { recursive: true, force: true });
+  await writeFile(path.join(baseTmp, '.keep'), '', 'utf8');
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(path.join(wsFrontend, 'src'), { recursive: true });
+  await mkdir(path.join(wsBackend, 'api'), { recursive: true });
+  await writeFile(path.join(wsFrontend, 'src', 'ui.ts'), 'export const payloadVersion = "v2";\n', 'utf8');
+  await writeFile(path.join(wsBackend, 'api', 'routes.ts'), 'export const acceptVersion = "v2";\n', 'utf8');
+
+  const steeredFrontend = [];
+  const steeredBackend = [];
+  let backendAgentOnline = false;
+
+  const liveSessions = new Map([
+    ['sess-fe', {
+      header: { id: 'sess-fe', cwd: wsFrontend, origin: 'main', createdAt: '2026-11-30T08:00:00Z' },
+      title: '前端表单状态重构',
+      snapshotEvents: () => [
+        { type: 'turn/start', data: { turn: 1 } },
+        { type: 'user/message', data: { content: '请重构提交载荷为 v2 结构' } },
+        { type: 'request/header', data: { header: { config: { provider: 'openai', model: 'gpt-4.1' } } } },
+        {
+          type: 'response/message',
+          data: {
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: '已在 src/ui.ts 定义 payloadVersion = v2。' }],
+            },
+          },
+        },
+        { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
+      ],
+    }],
+    ['sub-fe-1', {
+      header: {
+        id: 'sub-fe-1',
+        cwd: wsFrontend,
+        origin: 'subagent',
+        parentSession: 'sess-fe',
+        agentPreset: 'explore',
+        delegationDepth: 1,
+      },
+      title: '扫描组件引用',
+      snapshotEvents: () => [{ type: 'turn/start', data: { turn: 1 } }],
+    }],
+  ]);
+
+  const coldBackendHeader = {
+    id: 'sess-be',
+    cwd: wsBackend,
+    origin: 'main',
+    title: '后端鉴权与路由升级',
+    createdAt: '2026-11-30T07:30:00Z',
+  };
+  const coldBackendEvents = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { content: '升级 /api/submit 兼容 v2 载荷并校验签名' } },
+    { type: 'request/header', data: { header: { config: { provider: 'anthropic', model: 'claude-sonnet-4' } } } },
+    {
+      type: 'response/message',
+      data: {
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: '已在 api/routes.ts 切换 acceptVersion = v2。' }],
+        },
+      },
+    },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
+  ];
+
+  const capturedRoutesAndPrompts = [];
+  let modStep = 0;
+
+  const mockCtx = {
+    sessions: {
+      get: id => liveSessions.get(id),
+      values: () => liveSessions.values(),
+    },
+    sessionPersistence: {
+      async stat(id) {
+        if (id === 'sess-be') return { header: coldBackendHeader };
+        if (id === 'side-ignored') return { header: { id: 'side-ignored', cwd: wsBackend, origin: 'subagent', parentSession: 'sess-be', title: 'Side: 临时旁路问答' } };
+        return null;
+      },
+      async open(id, mode) {
+        assert.equal(mode, 'read');
+        if (id !== 'sess-be') throw new Error('unknown cold session');
+        return {
+          header: coldBackendHeader,
+          async read() {
+            return { events: coldBackendEvents };
+          },
+          async close() {},
+        };
+      },
+    },
+    workspaceRegistry: {
+      list: () => [
+        { id: 'reg-fe', path: wsFrontend, name: 'ws-frontend', sessions: ['sess-fe'] },
+        { id: 'reg-be', path: wsBackend, name: 'ws-backend', sessions: ['sess-be', 'side-ignored'] },
+      ],
+    },
+    agents: {
+      get(id) {
+        if (id === 'sess-fe') {
+          return {
+            session: liveSessions.get('sess-fe'),
+            steer(msg) { steeredFrontend.push(msg); },
+          };
+        }
+        if (id === 'sess-be' && backendAgentOnline) {
+          return {
+            session: { header: coldBackendHeader },
+            steer(msg) { steeredBackend.push(msg); },
+          };
+        }
+        return null;
+      },
+    },
+    agentDefaultModel: {
+      currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+    },
+    llm: {
+      async *stream({ provider, model, system, messages }) {
+        const userText = messages[0]?.content?.[0]?.text || '';
+        capturedRoutesAndPrompts.push({ route: `${provider}/${model}`, system, userText });
+
+        if (system.includes('只读取证规划器')) {
+          if (system.includes('你是「[ws-frontend]')) {
+            yield { delta: '{"queries": [{"kind": "read", "path": "src/ui.ts", "startLine": 1, "endLine": 5}]}' };
+          } else {
+            yield { delta: '{"queries": [{"kind": "read", "path": "api/routes.ts", "startLine": 1, "endLine": 5}]}' };
+          }
+          return;
+        }
+
+        if (system.includes('物理盲审隔离锁')) {
+          if (system.includes('（@agent1）')) {
+            yield { delta: '前端已将提交协议升级为 v2 [Verified: src/ui.ts#L1-L1]，请后端确认路由兼容 @agent2' };
+          } else {
+            yield { delta: '后端路由已支持 v2 校验 [Verified: api/routes.ts#L1-L1]，建议补充错误码枚举 [Hypothesis]' };
+          }
+          return;
+        }
+
+        if (system.includes('你是群组交锋调度器')) {
+          modStep += 1;
+          if (modStep === 1) {
+            yield { delta: '{"action": "speak", "speakTo": "agent2", "focusQuestion": "请对齐 v2 错误码结构"}' };
+          } else {
+            yield { delta: '{"action": "converge", "reason": "前后端接口契约已对齐"}' };
+          }
+          return;
+        }
+
+        if (system.includes('极简群小结')) {
+          yield {
+            delta: JSON.stringify({
+              recommendedDirection: '前后端统一使用 payloadVersion=v2 并对齐 422 字段校验错误码',
+              preservedDissent: ['需在灰度阶段保留 v1 兜底解析 24 小时'],
+              sessionActions: [
+                { sessionId: 'sess-fe', roleId: 'agent1', summary: '在 src/ui.ts 补充 422 字段级错误提示映射' },
+                { sessionId: 'sess-be', roleId: 'agent2', summary: '在 api/routes.ts 输出标准 422 错误码并保留 v1 兼容分支' },
+              ],
+            }),
+          };
+          return;
+        }
+
+        yield { delta: '同意统一采用 422 错误结构 [Verified: api/routes.ts#L1-L1]。' };
+      },
+    },
+  };
+
+  const sseBySession = new Map();
+  const runtime = createHostRuntime(mockCtx, { globalDir });
+  const origPublish = runtime.sseHub.publish.bind(runtime.sseHub);
+  runtime.sseHub.publish = (sid, ev) => {
+    const arr = sseBySession.get(sid) || [];
+    arr.push(ev);
+    sseBySession.set(sid, arr);
+    origPublish(sid, ev);
+  };
+
+  try {
+    // Pre-create a companion scheduled patrol on cold backend session to verify companion discovery on peerMains!
+    await runtime.debateEngine.startDebate({
+      sessionId: 'sess-be',
+      cwd: wsBackend,
+      topic: '巡检后端压测日志',
+      patrol: { enabled: true, trigger: 'timer', intervalMinutes: 30, maxRuns: 8 },
+      runImmediately: false,
+    });
+
+    // 1. Candidate main session discovery: includes hot same-ws + cold cross-ws, excludes subagents & Side: chats, leaks zero paths
+    const candidates = await runtime.listSessionsForOrchestration({
+      sessionId: 'sess-fe',
+      cwd: wsFrontend,
+    });
+    assert.deepEqual(candidates.map(c => c.id), ['sess-fe', 'sess-be']);
+    assert.equal(candidates[0].isCurrent, true);
+    assert.equal(candidates[0].isSameWorkspace, true);
+    assert.equal(candidates[0].workspaceLabel, 'ws-frontend');
+    assert.equal(candidates[1].isSameWorkspace, false);
+    assert.equal(candidates[1].isLive, false);
+    assert.equal(candidates[1].workspaceLabel, 'ws-backend');
+    assert.match(candidates[0].workspaceKey, /^ws_[0-9a-f]{10}$/);
+    assert.equal(JSON.stringify(candidates).includes(wsFrontend), false);
+    assert.equal(JSON.stringify(candidates).includes(wsBackend), false);
+
+    // 2. Start multi-main-session group chat with blank optional task prompts
+    const started = await runtime.debateEngine.startDebate({
+      sessionId: 'sess-fe',
+      cwd: wsFrontend,
+      mode: 'tasks',
+      agentTasks: [
+        {
+          linkedSessionId: 'sess-fe',
+          sessionTitle: candidates[0].title,
+          workspaceKey: candidates[0].workspaceKey,
+          workspaceLabel: candidates[0].workspaceLabel,
+          task: '',
+        },
+        {
+          linkedSessionId: 'sess-be',
+          sessionTitle: candidates[1].title,
+          workspaceKey: candidates[1].workspaceKey,
+          workspaceLabel: candidates[1].workspaceLabel,
+          task: '',
+        },
+      ],
+      maxTurns: 4,
+    });
+    const finished = await started.completion;
+    assert.equal(finished.phase, 'completed');
+    assert.deepEqual(finished.linkedSessionIds, ['sess-fe', 'sess-be']);
+    assert.equal(finished.synthesis?.sessionActions?.length, 2);
+
+    // Verify per-seat linked session context injection & automatic model-route following
+    const blindSpeeches = capturedRoutesAndPrompts.filter(c => c.system.includes('物理盲审隔离锁'));
+    assert.equal(blindSpeeches.length, 2);
+    const feSpeech = blindSpeeches.find(c => c.system.includes('（@agent1）'));
+    const beSpeech = blindSpeeches.find(c => c.system.includes('（@agent2）'));
+    assert.ok(feSpeech && beSpeech);
+    assert.match(feSpeech.system, /<linked_session_context>[\s\S]*payloadVersion = v2/);
+    assert.match(beSpeech.system, /<linked_session_context>[\s\S]*acceptVersion = v2/);
+    assert.equal(feSpeech.route, 'openai/gpt-4.1');
+    assert.equal(beSpeech.route, 'anthropic/claude-sonnet-4');
+
+    // Verify cross-workspace citation tags & multi-session SSE fan-out
+    assert.ok(finished.verifiedPathRegistry.includes('ws-frontend:src/ui.ts'));
+    assert.ok(finished.verifiedPathRegistry.includes('ws-backend:api/routes.ts'));
+    assert.ok((sseBySession.get('sess-fe') || []).some(e => e.type === 'debate/message'));
+    assert.ok((sseBySession.get('sess-be') || []).some(e => e.type === 'debate/message'));
+
+    // Verify mirrored persistence across BOTH workspaces + global converged mirror & strict zero host path leakage!
+    const feJsonRaw = await readFile(path.join(wsFrontend, '.agents/debate/debates', `${started.debateId}.json`), 'utf8');
+    const beJsonRaw = await readFile(path.join(wsBackend, '.agents/debate/debates', `${started.debateId}.json`), 'utf8');
+    const globalMirrorRaw = await readFile(path.join(globalDir, 'converged-debates', `${started.debateId}.json`), 'utf8');
+    const feMdRaw = await readFile(path.join(wsFrontend, '.agents/debate/debates', `${started.debateId}.md`), 'utf8');
+    assert.equal(feJsonRaw, beJsonRaw);
+    assert.equal(feJsonRaw, globalMirrorRaw);
+    for (const rawContent of [feJsonRaw, globalMirrorRaw, feMdRaw]) {
+      assert.equal(rawContent.includes(wsFrontend), false, 'Persisted artifact must NEVER contain local workspace path');
+      assert.equal(rawContent.includes(wsBackend), false, 'Persisted artifact must NEVER contain peer workspace path');
+      assert.equal(rawContent.includes(baseTmp), false, 'Persisted artifact must NEVER contain parent temp path');
+      assert.equal(rawContent.includes(globalDir), false, 'Persisted artifact must NEVER contain globalDir path');
+    }
+    assert.match(feMdRaw, /各参会主会话专属执行事项/);
+
+    // Enable supervision on `sess-fe` so we can verify cross-session supervision state symmetry as well
+    await runtime.supervisorEngine.setSupervisionActive('sess-fe', true, {
+      cwd: wsFrontend,
+      contractPatch: { objective: '保持前端接口向后兼容' },
+    });
+
+    // 3. Multi-target handoff: live `sess-fe` steers immediately; cold `sess-be` queues into `pending-handoffs.json`
+    const handoffOut = await runtime.handoffDebateToSession({
+      sessionId: 'sess-fe',
+      cwd: wsFrontend,
+      debateId: started.debateId,
+      targetSessionIds: ['sess-fe', 'sess-be'],
+    });
+    assert.equal(handoffOut.deliveredCount, 1);
+    assert.equal(handoffOut.queuedCount, 1);
+    assert.equal(steeredFrontend.length, 1);
+    assert.equal(steeredBackend.length, 0);
+    assert.match(steeredFrontend[0].content[0].text, /本主会话专属执行事项[\s\S]*422 字段级错误提示映射/);
+    assert.equal(handoffOut.pendingHandoffs.length, 1);
+    assert.equal(handoffOut.pendingHandoffs[0].targetSessionId, 'sess-be');
+
+    // Verify canonical & symmetric `buildSessionOrchestration` across BOTH sessions (identical order & companion snapshots, zero paths!)
+    const orchFromFe = await runtime.buildSessionOrchestration('sess-fe', { cwd: wsFrontend });
+    const orchFromBe = await runtime.buildSessionOrchestration('sess-be', { cwd: wsBackend });
+
+    assert.deepEqual(orchFromFe.canonicalMainSessions.map(u => u.id), ['sess-fe', 'sess-be']);
+    assert.deepEqual(orchFromBe.canonicalMainSessions.map(u => u.id), ['sess-fe', 'sess-be']);
+    assert.deepEqual(orchFromFe.canonicalMainSessions.map(u => u.isCurrent), [true, false]);
+    assert.deepEqual(orchFromBe.canonicalMainSessions.map(u => u.isCurrent), [false, true]);
+    assert.deepEqual(
+      orchFromFe.canonicalMainSessions.map(u => u.workspaceLabel),
+      orchFromBe.canonicalMainSessions.map(u => u.workspaceLabel),
+    );
+    assert.equal(orchFromFe.peerMains.length, 1);
+    assert.equal(orchFromFe.peerMains[0].id, 'sess-be');
+    assert.equal(orchFromFe.peerMains[0].handoffReceipt?.status, 'queued');
+    assert.equal(orchFromFe.peerMains[0].companions?.triggers?.length, 1);
+    assert.equal(JSON.stringify(orchFromFe).includes(wsBackend), false);
+
+    assert.equal(orchFromBe.peerMains.length, 1);
+    assert.equal(orchFromBe.peerMains[0].id, 'sess-fe');
+    assert.equal(orchFromBe.peerMains[0].companions?.subagents?.length, 1);
+    assert.equal(orchFromBe.peerMains[0].companions?.supervise?.active, true);
+    assert.equal(orchFromBe.peerMains[0].companions?.supervise?.contractObjective, '保持前端接口向后兼容');
+    assert.equal(JSON.stringify(orchFromBe).includes(wsFrontend), false);
+
+    // 4. Cancel pending handoff, then re-queue and verify auto-flush when cold `sess-be` wakes up!
+    const canceled = await runtime.cancelPendingHandoff({
+      sessionId: 'sess-fe',
+      cwd: wsFrontend,
+      targetSessionId: 'sess-be',
+      debateId: started.debateId,
+    });
+    assert.equal(canceled.removed, true);
+    assert.equal(canceled.pendingHandoffs.length, 0);
+    assert.equal(canceled.activeDebate?.handoffReceipts?.['sess-be'], undefined);
+
+    // Re-dispatch to cold `sess-be`, then bring `sess-be` agent online and flush!
+    await runtime.handoffDebateToSession({
+      sessionId: 'sess-fe',
+      cwd: wsFrontend,
+      debateId: started.debateId,
+      targetSessionIds: ['sess-be'],
+    });
+    backendAgentOnline = true;
+    const flushed = await runtime.flushPendingHandoffsForSession('sess-be');
+    assert.equal(flushed.length, 1);
+    assert.equal(steeredBackend.length, 1);
+    assert.match(steeredBackend[0].content[0].text, /标准 422 错误码并保留 v1 兼容分支/);
+
+    const updatedInBe = JSON.parse(
+      await readFile(path.join(wsBackend, '.agents/debate/debates', `${started.debateId}.json`), 'utf8'),
+    );
+    assert.equal(updatedInBe.handoffReceipts?.['sess-be']?.status, 'delivered');
+    assert.equal(updatedInBe.handoffReceipts?.['sess-be']?.flushedFromQueue, true);
+  } finally {
+    runtime.debateEngine.disposeAll();
+    runtime.supervisorEngine.disposeAll();
+    runtime.sseHub.closeAll();
+    await rm(globalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(baseTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
