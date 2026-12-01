@@ -1675,14 +1675,31 @@ export function OrchestrationView({
     () => recentDebates.filter(d => d.isPatrol && (!d.sessionId || !effectiveSessionId || d.sessionId === effectiveSessionId)),
     [recentDebates, effectiveSessionId],
   );
+  const clusterSessionIds = useMemo(() => {
+    const ids = new Set();
+    if (effectiveSessionId) ids.add(effectiveSessionId);
+    for (const p of (sessionOrch?.peerMains || [])) {
+      if (p?.id) ids.add(p.id);
+    }
+    for (const c of (sessionOrch?.canonicalMainSessions || [])) {
+      if (c?.id) ids.add(c.id);
+    }
+    return ids;
+  }, [effectiveSessionId, sessionOrch?.peerMains, sessionOrch?.canonicalMainSessions]);
+
   const groupItems = useMemo(
     () => recentDebates.filter(d => !d.isPatrol && (
       !d.sessionId
       || !effectiveSessionId
       || d.sessionId === effectiveSessionId
       || (Array.isArray(d.linkedSessionIds) && d.linkedSessionIds.includes(effectiveSessionId))
+      || (
+        Array.isArray(d.linkedSessionIds)
+        && d.linkedSessionIds.length >= 2
+        && d.linkedSessionIds.some(sid => clusterSessionIds.has(sid))
+      )
     )),
-    [recentDebates, effectiveSessionId],
+    [recentDebates, effectiveSessionId, clusterSessionIds],
   );
   const contractSourceId = activeContractMeta?.sourceDebateId || '';
 

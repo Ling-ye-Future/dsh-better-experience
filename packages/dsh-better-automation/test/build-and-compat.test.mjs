@@ -968,7 +968,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     );
 
     // Verify archived subagents (> 2 completed) render clean `已完成` subtitle (NOT `已完成并合流 · #1`)
-    // AND multiple converged group hubs maintain >= 90px vertical clearance without overlapping pills!
+    // AND multiple converged group hubs place labels strictly to the RIGHT of rings with clean >= 64px vertical clearance!
     const secondConvergedDebate = {
       ...convergedDebateRecord,
       id: 'grp_converged_2',
@@ -993,10 +993,162 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     );
     assert.match(multiHubMetroHtml, /↳ 已归档 子代理 ×1/);
     assert.doesNotMatch(multiHubMetroHtml, /已归档 子代理 ×1<\/text><text[^>]*>已完成并合流/);
-    const hubCys = [...multiHubMetroHtml.matchAll(/data-kind="converged-hub"[\s\S]*?<circle cx="\d+(?:\.\d+)?" cy="(\d+(?:\.\d+)?)" r="14\.5"/g)]
+    const hubRingMatches = [...multiHubMetroHtml.matchAll(/data-kind="converged-hub"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)" cy="(\d+(?:\.\d+)?)" r="14\.5"[\s\S]*?<rect x="(\d+(?:\.\d+)?)"[^>]*class="dad-metro-hub-pill"/g)];
+    assert.equal(hubRingMatches.length, 2);
+    const hubCys = hubRingMatches.map(m => Number(m[2]));
+    assert.ok(Math.abs(hubCys[1] - hubCys[0]) >= 64, `Stacked right-labeled converged hubs must be >= 64px apart, got ${Math.abs(hubCys[1] - hubCys[0])}`);
+    for (const m of hubRingMatches) {
+      const ringCx = Number(m[1]);
+      const pillX = Number(m[3]);
+      assert.ok(pillX >= ringCx + 18, `Converged hub pill (x=${pillX}) must sit cleanly to the right of ring (cx=${ringCx})`);
+    }
+
+    // Verify Metro real-participant filtering + direct 45° diagonal entry (zero vertical bus) + cap-4 archive,
+    // AND Starfield uncollapsed multi-star layout with shared-session gravitational intersection!
+    const pairwiseDebateA = {
+      ...convergedDebateRecord,
+      id: 'grp_pair_ab',
+      sessionId: 'sess-e2e',
+      topic: '测试多会话主干汇聚功能',
+      linkedSessionIds: ['sess-e2e', 'sess-peer-be'],
+      participants: [
+        { id: 'agent1', name: '[ws-gateway] 重构支付网关', avatar: 'S1', linkedSessionId: 'sess-e2e', workspaceLabel: 'ws-gateway' },
+        { id: 'agent2', name: '[ws-OrderSvc] 订单清算服务', avatar: 'S2', linkedSessionId: 'sess-peer-be', workspaceLabel: 'ws-OrderSvc' },
+      ],
+    };
+    const pairwiseDebateB = {
+      ...convergedDebateRecord,
+      id: 'grp_pair_bc',
+      sessionId: 'sess-peer-be',
+      topic: '仅测试功能，无需做任务',
+      linkedSessionIds: ['sess-peer-be', 'sess-peer-ml'],
+      participants: [
+        { id: 'agent1', name: '[ws-OrderSvc] 订单清算服务', avatar: 'S1', linkedSessionId: 'sess-peer-be', workspaceLabel: 'ws-OrderSvc' },
+        { id: 'agent2', name: '[ws-risk] 风控评分模型', avatar: 'S2', linkedSessionId: 'sess-peer-ml', workspaceLabel: 'ws-risk' },
+      ],
+    };
+    const pairwiseOrch = {
+      ...multiSessionOrch,
+      peerMains: [
+        { ...multiSessionOrch.peerMains[0], linkedDebateIds: ['grp_pair_ab', 'grp_pair_bc'] },
+        { ...multiSessionOrch.peerMains[1], linkedDebateIds: ['grp_pair_bc'] },
+      ],
+    };
+    const pairwiseMetroHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'metro',
+        initialActiveDebate: pairwiseDebateA,
+        initialRecentDebates: [pairwiseDebateA, pairwiseDebateB],
+        initialSessionOrch: pairwiseOrch,
+      }),
+    );
+    const direct45Paths = [...pairwiseMetroHtml.matchAll(/<path[^>]*d="([^"]+)"[^>]*data-route="direct-45"[^>]*data-source-corridor="([^"]+)"[^>]*data-target-hub="([^"]+)"[^>]*data-bend-x="(\d+(?:\.\d+)?)"/g)];
+    assert.equal(direct45Paths.length, 4, `Expected exactly 4 real participant edges (2+2), got ${direct45Paths.length}`);
+    const edgePairs = new Set(direct45Paths.map(m => `${m[2]}->${m[3]}`));
+    assert.ok(edgePairs.has('sess-e2e->group:grp_pair_ab'));
+    assert.ok(edgePairs.has('sess-peer-be->group:grp_pair_ab'));
+    assert.ok(edgePairs.has('sess-peer-be->group:grp_pair_bc'));
+    assert.ok(edgePairs.has('sess-peer-ml->group:grp_pair_bc'));
+    assert.equal(edgePairs.has('sess-e2e->group:grp_pair_bc'), false, 'Non-participating corridor must NOT connect to unrelated hub');
+    assert.equal(edgePairs.has('sess-peer-ml->group:grp_pair_ab'), false, 'Non-participating corridor must NOT connect to unrelated hub');
+    const pairSupGateMatch = /data-kind="supervise-gate"[\s\S]*?<circle cx="(\d+(?:\.\d+)?)"/.exec(pairwiseMetroHtml);
+    assert.ok(pairSupGateMatch);
+    const pairSupX = Number(pairSupGateMatch[1]);
+    for (const m of direct45Paths) {
+      const dAttr = m[1];
+      const bendX = Number(m[4]);
+      const quadCount = (dAttr.match(/\bQ\b/g) || []).length;
+      assert.ok(quadCount <= 1, `Direct 45° route must have at most 1 corner (no vertical bus), got ${quadCount} in "${dAttr}"`);
+      if (quadCount === 1) {
+        assert.ok(bendX >= pairSupX + 54, `Diagonal bendX (${bendX}) must stay clear of supervisor label (supX=${pairSupX})`);
+      }
+    }
+
+    // Verify 5 completed converged groups: Metro caps at 4 + 1 bottom archive, while Starfield expands all 5 as Stars!
+    const fiveConvergedDebates = [
+      pairwiseDebateA,
+      pairwiseDebateB,
+      { ...convergedDebateRecord, id: 'grp_conv_3', topic: '跨仓契约联调三' },
+      { ...convergedDebateRecord, id: 'grp_conv_4', topic: '鉴权压测复盘四' },
+      { ...convergedDebateRecord, id: 'grp_conv_5', topic: '缓存失效排查五' },
+    ];
+    const fiveMetroHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'metro',
+        initialActiveDebate: pairwiseDebateA,
+        initialRecentDebates: fiveConvergedDebates,
+        initialSessionOrch: pairwiseOrch,
+      }),
+    );
+    const activeHubCountInFive = [...fiveMetroHtml.matchAll(/data-kind="converged-hub"(?![^>]*data-archived="true")/g)].length;
+    const archivedHubMatches = [...fiveMetroHtml.matchAll(/data-kind="converged-hub"[^>]*data-archived="true"[\s\S]*?<circle cx="\d+(?:\.\d+)?" cy="(\d+(?:\.\d+)?)"/g)];
+    assert.equal(activeHubCountInFive, 4, 'Metro must show at most 4 completed converged hubs');
+    assert.equal(archivedHubMatches.length, 1, 'Metro must fold the 5th completed converged hub into 1 archive hub');
+    assert.match(fiveMetroHtml, /已归档 汇聚 ×1/);
+    const nonArchHubYs = [...fiveMetroHtml.matchAll(/data-kind="converged-hub"(?![^>]*data-archived="true")[\s\S]*?<circle cx="\d+(?:\.\d+)?" cy="(\d+(?:\.\d+)?)" r="14\.5"/g)]
       .map(m => Number(m[1]));
-    assert.equal(hubCys.length, 2);
-    assert.ok(Math.abs(hubCys[1] - hubCys[0]) >= 90, `Stacked converged hubs must be >= 90px apart, got ${Math.abs(hubCys[1] - hubCys[0])}`);
+    assert.ok(Number(archivedHubMatches[0][1]) > Math.max(...nonArchHubYs), 'Archived convergence hub must sit at the bottom');
+
+    const fiveSynHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'synapse',
+        initialActiveDebate: pairwiseDebateA,
+        initialRecentDebates: fiveConvergedDebates,
+        initialSessionOrch: pairwiseOrch,
+      }),
+    );
+    assert.match(fiveSynHtml, /data-star-count="5"/);
+    assert.equal([...fiveSynHtml.matchAll(/data-sun="true"/g)].length, 5, 'Starfield must expand all 5 converged groups into 5 Stars without collapsing');
+    assert.doesNotMatch(fiveSynHtml, /已归档 汇聚/);
+
+    // Verify Starfield dual-star layout + shared-session gravitational intersection planet + drilled-in multi-group view
+    const pairwiseSynHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'synapse',
+        initialActiveDebate: pairwiseDebateA,
+        initialRecentDebates: [pairwiseDebateA, pairwiseDebateB],
+        initialSessionOrch: pairwiseOrch,
+      }),
+    );
+    assert.match(pairwiseSynHtml, /data-star-count="2"/);
+    assert.equal([...pairwiseSynHtml.matchAll(/data-sun="true"/g)].length, 2, 'Two converged groups must form 2 distinct Stars');
+    assert.equal([...pairwiseSynHtml.matchAll(/data-planet="true"/g)].length, 3, 'Each participating main session must render once as a shared single planet');
+    assert.match(pairwiseSynHtml, /data-session-id="sess-peer-be"[^>]*data-shared-stars="2"/);
+    const planetSunArcs = [...pairwiseSynHtml.matchAll(/data-tier="planet"[^>]*data-owner-planet="([^"]+)"[^>]*data-target-sun="([^"]+)"/g)];
+    assert.equal(planetSunArcs.length, 4, `Expected 4 planet->sun gravitational arcs (2+2), got ${planetSunArcs.length}`);
+    const sunCoords = [...pairwiseSynHtml.matchAll(/data-tier="sun"[^>]*style="left:(\d+)px;top:(\d+)px"/g)]
+      .map(m => ({ x: Number(m[1]), y: Number(m[2]) }));
+    const planetCoords = [...pairwiseSynHtml.matchAll(/data-tier="planet"[^>]*style="left:(\d+)px;top:(\d+)px"/g)]
+      .map(m => ({ x: Number(m[1]), y: Number(m[2]) }));
+    assert.equal(sunCoords.length, 2);
+    assert.equal(planetCoords.length, 3);
+    for (let i = 0; i < planetCoords.length; i += 1) {
+      for (let j = i + 1; j < planetCoords.length; j += 1) {
+        const d = Math.hypot(planetCoords[i].x - planetCoords[j].x, planetCoords[i].y - planetCoords[j].y);
+        assert.ok(d >= 120, `Planets must stay separated without overlap (got ${d.toFixed(1)}px)`);
+      }
+      for (const s of sunCoords) {
+        const d = Math.hypot(planetCoords[i].x - s.x, planetCoords[i].y - s.y);
+        assert.ok(d >= 110, `Planets must stay separated from stars (got ${d.toFixed(1)}px)`);
+      }
+    }
+
+    const drilledSharedSynHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'synapse',
+        initialFocusedDomainId: 'sess-peer-be',
+        initialActiveDebate: pairwiseDebateA,
+        initialRecentDebates: [pairwiseDebateA, pairwiseDebateB],
+        initialSessionOrch: pairwiseOrch,
+      }),
+    );
+    assert.match(drilledSharedSynHtml, /测试多会话主干汇聚功能/);
+    assert.match(drilledSharedSynHtml, /仅测试功能，无需做任务/);
 
     // Verify double-click subagent sidebar opening prioritizes native `subagentchat` right-sidebar tab over `onSubagentJump`!
     const openedResources = [];

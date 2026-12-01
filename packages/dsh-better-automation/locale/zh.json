@@ -340,6 +340,7 @@
     "orchMetroZoneSupervise": "独立督导",
     "orchMetroZoneConverge": "群聊汇聚",
     "orchMetroZoneLocalGroups": "会话群聊",
+    "orchUnitConverged": "汇聚",
     "orchGroupsCount": "群聊 ×{count}"
   }
 }

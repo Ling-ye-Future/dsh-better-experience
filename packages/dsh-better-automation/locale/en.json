@@ -340,6 +340,7 @@
     "orchMetroZoneSupervise": "Supervise",
     "orchMetroZoneConverge": "Converge",
     "orchMetroZoneLocalGroups": "Session Groups",
+    "orchUnitConverged": "Converged",
     "orchGroupsCount": "Groups ×{count}"
   }
 }
