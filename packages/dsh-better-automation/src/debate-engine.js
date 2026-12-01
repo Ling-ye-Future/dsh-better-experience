@@ -1788,12 +1788,16 @@ export class DebateEngine {
     }
 
     let notifiedMain = false;
+    let mainDelivery = null;
     let groupDispatch = null;
     if (effectiveTarget === 'main' && this.onPatrolAnomaly) {
       const res = await Promise.resolve(
         this.onPatrolAnomaly(record, { ...meta, notifyMain: true, messageToMain: rawTaskText }),
       ).catch(() => ({ delivered: false }));
       notifiedMain = res === undefined || res === true || Boolean(res?.delivered);
+      if (notifiedMain && res && typeof res === 'object') {
+        mainDelivery = res;
+      }
     } else if (effectiveTarget === 'group') {
       groupDispatch = await this.#dispatchTaskToGroupChat(record, rawTaskText).catch(() => null);
     }
@@ -1824,6 +1828,25 @@ export class DebateEngine {
       }
 
       if (statusParts.length > 0) {
+        const nowSummaryIso = new Date().toISOString();
+        const mainCheckpoint = notifiedMain
+          ? {
+            sessionId: record.sessionId || '',
+            round: roundNo,
+            isBot: isBotMode,
+            mode: mainDelivery?.mode || 'steer',
+            messageId: mainDelivery?.messageId || '',
+            anchorMessageId: mainDelivery?.anchorMessageId || '',
+            header: mainDelivery?.header || (
+              isBotMode
+                ? `[自动推进 Bot · 第 ${roundNo} 步任务安排]`
+                : `[定时巡检 · 第 ${roundNo} 次巡检跟进提醒]`
+            ),
+            excerpt: String(mainDelivery?.excerpt || rawTaskText || '').slice(0, 120),
+            turnBefore: typeof mainDelivery?.turnBefore === 'number' ? mainDelivery.turnBefore : null,
+            deliveredAt: mainDelivery?.deliveredAt || nowSummaryIso,
+          }
+          : null;
         const summaryTip = {
           id: nextMsgId(`msg_patrol_sum_${roundNo}`),
           roleId: 'system',
@@ -1831,8 +1854,9 @@ export class DebateEngine {
           patrolRound: roundNo,
           ...(milestoneKind ? { milestoneKind } : {}),
           ...(groupDispatch?.debateId ? { linkedDebateId: groupDispatch.debateId } : {}),
+          ...(mainCheckpoint ? { mainCheckpoint } : {}),
           text: `${isTick ? `第 ${roundNo} 次${actionLabel}：` : `${actionLabel}跟进：`}${statusParts.join(' · ')}`,
-          createdAt: new Date().toISOString(),
+          createdAt: nowSummaryIso,
         };
         record.messages.push(summaryTip);
         this.emit(record.sessionId, 'debate/message', { debateId: run.debateId, message: summaryTip });

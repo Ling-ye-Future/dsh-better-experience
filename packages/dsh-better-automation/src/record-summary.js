@@ -1,13 +1,46 @@
 export const ACTIVE_DEBATE_PHASES = Object.freeze(['blind_round', 'free_debate', 'synthesizing']);
 
+const DISPATCH_MAIN_TEXT_RE = /派发下一步任务|向主对话发送提醒|自动提醒主对话/;
+
 export function isDebatePhaseRunning(phase) {
   return ACTIVE_DEBATE_PHASES.includes(phase);
+}
+
+export function isDispatchMainMessage(msg) {
+  if (!msg || msg.roleId !== 'system') return false;
+  if (msg.mainCheckpoint && typeof msg.mainCheckpoint === 'object') return true;
+  if (msg.milestoneKind === 'dispatch-main') return true;
+  return DISPATCH_MAIN_TEXT_RE.test(String(msg.text ?? ''));
+}
+
+export function resolveDispatchMainCheckpoint(msg, { isBot = false, sessionId = '' } = {}) {
+  if (!isDispatchMainMessage(msg)) return null;
+  const raw = msg.mainCheckpoint && typeof msg.mainCheckpoint === 'object' ? msg.mainCheckpoint : null;
+  const round = Number(raw?.round || msg.patrolRound) || 0;
+  const botFlag = typeof raw?.isBot === 'boolean' ? raw.isBot : Boolean(isBot);
+  const defaultHeader = botFlag
+    ? `[自动推进 Bot · ${round ? `第 ${round} 步` : '下一步'}任务安排]`
+    : `[定时巡检 · ${round ? `第 ${round} 次巡检` : '巡检'}跟进提醒]`;
+  return {
+    sessionId: raw?.sessionId || sessionId || '',
+    round,
+    isBot: botFlag,
+    mode: raw?.mode || 'steer',
+    messageId: raw?.messageId || '',
+    anchorMessageId: raw?.anchorMessageId || '',
+    header: raw?.header || defaultHeader,
+    excerpt: typeof raw?.excerpt === 'string' ? raw.excerpt : '',
+    turnBefore: typeof raw?.turnBefore === 'number' ? raw.turnBefore : null,
+    deliveredAt: raw?.deliveredAt || msg.createdAt || '',
+  };
 }
 
 export function extractRecordMilestones(record) {
   if (!record || typeof record !== 'object') return [];
   const milestones = [];
   const messages = Array.isArray(record.messages) ? record.messages : [];
+  const isBot = record.patrol?.trigger === 'turn_end';
+  const sessionId = record.sessionId || '';
 
   for (const m of messages) {
     if (!m || !m.text) continue;
@@ -21,7 +54,7 @@ export function extractRecordMilestones(record) {
       } else if (m.roleId === 'system') {
         if (m.linkedDebateId || /向群聊.*派发|派发协作任务/.test(text)) {
           kind = 'dispatch-group';
-        } else if (/派发下一步任务|向主对话发送提醒|自动提醒主对话/.test(text)) {
+        } else if (DISPATCH_MAIN_TEXT_RE.test(text) || m.mainCheckpoint) {
           kind = 'dispatch-main';
         } else if (/自动避让/.test(text)) {
           kind = 'yield';
@@ -36,15 +69,19 @@ export function extractRecordMilestones(record) {
     }
 
     if (kind) {
+      const mainCheckpoint = kind === 'dispatch-main'
+        ? resolveDispatchMainCheckpoint(m, { isBot, sessionId })
+        : null;
       milestones.push({
         id: m.id || `${record.id}_${milestones.length}`,
         debateId: record.id,
         topic: record.topic || '',
-        isBot: record.patrol?.trigger === 'turn_end',
+        isBot,
         isPatrol: Boolean(record.patrol),
         kind,
         text: m.roleId === 'empirical-feedback' ? '执行结果回流会诊' : text,
         linkedDebateId: m.linkedDebateId || '',
+        ...(mainCheckpoint ? { mainCheckpoint } : {}),
         createdAt: m.createdAt || record.updatedAt || '',
       });
     }

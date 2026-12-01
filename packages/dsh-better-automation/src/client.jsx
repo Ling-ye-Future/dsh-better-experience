@@ -3,6 +3,7 @@ import {
   buildRemoteCommandExecutor,
   ensureStyles,
   getComposerHubActive,
+  readClientService,
   resolveComposerSessionId,
   resolveHostApiUrl,
   subscribeComposerHubActive,
@@ -93,6 +94,182 @@ function parseLineList(raw) {
     .split(/\r?\n/)
     .map(s => s.trim())
     .filter(Boolean);
+}
+
+const SIDECHAT_LAST_THREAD_STORAGE_KEY = 'dsh-sidebar:v1:last-sidechat-thread';
+const SIDECHAT_TITLE_PREFIX_RE = /^\s*Side:\s*/i;
+const SIDECHAT_NEW_THREAD_RE = /^\s*Side:\s*New thread\s*$/i;
+
+function normalizeInlineSpace(raw) {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function cleanClientSidechatTitle(rawTitle = '') {
+  const str = String(rawTitle ?? '').trim();
+  if (!str || SIDECHAT_NEW_THREAD_RE.test(str)) return '';
+  return str.replace(SIDECHAT_TITLE_PREFIX_RE, '').trim();
+}
+
+const activeCheckpointFlash = { el: null, timer: 0 };
+
+export function clearLocatedCheckpointFlash() {
+  if (activeCheckpointFlash.timer) {
+    clearTimeout(activeCheckpointFlash.timer);
+    activeCheckpointFlash.timer = 0;
+  }
+  if (activeCheckpointFlash.el) {
+    activeCheckpointFlash.el.removeAttribute?.('data-dad-checkpoint-located');
+    activeCheckpointFlash.el = null;
+  }
+}
+
+function isInsideSidebarChrome(el) {
+  return Boolean(el?.closest?.('.dad-panel, [data-sidebar-right-panel], [data-dsh-better-sidebar]'));
+}
+
+function findConversationScrollContainer(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+  const scoped = [
+    ...(doc.querySelectorAll('#root [data-slot="main.conversation"] [data-conversation-scroll], #root [data-slot="conversation"] [data-conversation-scroll]') || []),
+    ...(doc.querySelectorAll('[data-conversation-scroll]') || []),
+  ];
+  const hit = scoped.find(el => !isInsideSidebarChrome(el));
+  if (hit) return hit;
+  const fallbacks = [...(doc.querySelectorAll('#root [data-slot="main.conversation"], #root [data-slot="conversation"]') || [])];
+  return fallbacks.find(el => !isInsideSidebarChrome(el)) || null;
+}
+
+function collectMessageBlocks(scroller) {
+  if (!scroller) return [];
+  const tagged = typeof scroller.querySelectorAll === 'function'
+    ? [...(scroller.querySelectorAll('[data-message-box], [data-message-id]') || [])]
+      .filter(el => !isInsideSidebarChrome(el) && !el.closest?.('[data-composer-seat]'))
+    : [];
+  if (tagged.length > 0) return tagged;
+  const children = Array.isArray(scroller.children)
+    ? scroller.children
+    : (scroller.children ? [...scroller.children] : []);
+  return children.filter(el => el?.nodeType === 1 && !el.closest?.('[data-composer-seat]'));
+}
+
+function matchesElementMessageId(el, targetId) {
+  if (!el || !targetId) return false;
+  if (el.getAttribute?.('data-message-id') === targetId || el.id === targetId) return true;
+  if (typeof el.querySelectorAll === 'function') {
+    const inner = [...(el.querySelectorAll('[data-message-id], [id]') || [])];
+    return inner.some(child => child.getAttribute?.('data-message-id') === targetId || child.id === targetId);
+  }
+  return false;
+}
+
+export function locateConversationCheckpoint(checkpoint, {
+  doc = typeof document !== 'undefined' ? document : null,
+  win = typeof window !== 'undefined' ? window : null,
+  flashMs = 2200,
+  onNotFound,
+} = {}) {
+  if (!doc || !checkpoint) {
+    onNotFound?.();
+    return false;
+  }
+
+  let switchedChatViewTab = false;
+  if (typeof doc.querySelectorAll === 'function') {
+    const convHost = [...(doc.querySelectorAll('#root [data-slot="main.conversation"], #root [data-slot="conversation"]') || [])]
+      .find(el => !isInsideSidebarChrome(el)) || doc;
+    const tabs = [...(convHost.querySelectorAll?.('button[role="tab"]') || [])]
+      .filter(btn => !isInsideSidebarChrome(btn));
+    if (tabs.length >= 2 && tabs[0]?.getAttribute?.('aria-selected') === 'false') {
+      tabs[0].click?.();
+      switchedChatViewTab = true;
+    }
+  }
+
+  const runLocatePass = () => {
+    const scroller = findConversationScrollContainer(doc);
+    if (!scroller) return false;
+    const boxes = collectMessageBlocks(scroller);
+    if (boxes.length === 0) return false;
+
+    const msgId = String(checkpoint.messageId || '').trim();
+    const anchorId = String(checkpoint.anchorMessageId || '').trim();
+    const header = normalizeInlineSpace(checkpoint.header);
+    const excerpt = normalizeInlineSpace(checkpoint.excerpt).slice(0, 48);
+
+    let target = null;
+    if (msgId) {
+      target = boxes.find(el => matchesElementMessageId(el, msgId)) || null;
+    }
+    if (!target && header) {
+      if (excerpt) {
+        target = boxes.find((el) => {
+          const txt = normalizeInlineSpace(el.textContent);
+          return txt.includes(header) && txt.includes(excerpt);
+        }) || null;
+      }
+      if (!target) {
+        target = boxes.find(el => normalizeInlineSpace(el.textContent).includes(header)) || null;
+      }
+    }
+    if (!target && excerpt && checkpoint.mode !== 'inject') {
+      target = boxes.find(el => normalizeInlineSpace(el.textContent).includes(excerpt)) || null;
+    }
+    if (!target && anchorId) {
+      target = boxes.find(el => matchesElementMessageId(el, anchorId)) || null;
+    }
+    if (!target && checkpoint.mode === 'inject' && boxes.length > 0) {
+      const turnIdx = Number.isFinite(checkpoint.turnBefore) && checkpoint.turnBefore > 0
+        ? Math.min(boxes.length - 1, checkpoint.turnBefore * 2 - 1)
+        : boxes.length - 1;
+      target = boxes[Math.max(0, turnIdx)] || null;
+    }
+
+    if (!target) return false;
+
+    const reducedMotion = Boolean(
+      win && typeof win.matchMedia === 'function' && win.matchMedia('(prefers-reduced-motion: reduce)')?.matches,
+    );
+    const behavior = reducedMotion ? 'instant' : 'smooth';
+
+    if (typeof target.getBoundingClientRect === 'function' && typeof scroller.getBoundingClientRect === 'function') {
+      const nextTop = Math.max(
+        0,
+        (Number(scroller.scrollTop) || 0)
+          + target.getBoundingClientRect().top
+          - scroller.getBoundingClientRect().top
+          - 16,
+      );
+      if (typeof scroller.scrollTo === 'function') {
+        scroller.scrollTo({ top: nextTop, behavior });
+      } else {
+        scroller.scrollTop = nextTop;
+      }
+    } else if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior, block: 'start' });
+    }
+
+    clearLocatedCheckpointFlash();
+    target.setAttribute?.('data-dad-checkpoint-located', 'true');
+    activeCheckpointFlash.el = target;
+    if (flashMs > 0) {
+      activeCheckpointFlash.timer = setTimeout(() => {
+        target.removeAttribute?.('data-dad-checkpoint-located');
+        if (activeCheckpointFlash.el === target) activeCheckpointFlash.el = null;
+        activeCheckpointFlash.timer = 0;
+      }, flashMs);
+    }
+    return true;
+  };
+
+  if (runLocatePass()) return true;
+  if (switchedChatViewTab && win && typeof win.requestAnimationFrame === 'function') {
+    win.requestAnimationFrame(() => {
+      if (!runLocatePass()) onNotFound?.();
+    });
+    return true;
+  }
+  onNotFound?.();
+  return false;
 }
 
 export function SuperviseCapsuleControl(props) {
@@ -253,14 +430,17 @@ function resolveInitialSubTab(defaultSubTab, defaultCollabView, defaultSetupMode
 
 export function DebateWorkbenchPanel({
   scope,
+  rootCtx,
   sessionId: propSessionId,
   betterSidebar,
+  onSubagentJump,
   t: rawT,
   defaultSubTab = 'orchestrate',
   defaultOrchMode = 'graph',
   defaultCollabView = 'room',
   defaultSetupMode = 'tasks',
   initialActiveDebate = null,
+  initialSessionOrch = null,
   initialCustomNodePos = null,
 }) {
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
@@ -345,7 +525,9 @@ export function DebateWorkbenchPanel({
   const [recentAudits, setRecentAudits] = useState([]);
   const [ledgerEntries, setLedgerEntries] = useState([]);
   const [activeContractMeta, setActiveContractMeta] = useState(null);
-  const [sessionOrch, setSessionOrch] = useState({ main: null, subagents: [], events: [] });
+  const [sessionOrch, setSessionOrch] = useState(
+    () => initialSessionOrch || { main: null, sidechats: [], subagents: [], events: [] },
+  );
 
   // Presets state
   const [draftBindings, setDraftBindings] = useState({});
@@ -1181,6 +1363,126 @@ export function DebateWorkbenchPanel({
     }
   }, [navigateTab]);
 
+  const clientSessionsSvc = readClientService(rootCtx, 'sessions') ?? readClientService(scope, 'sessions');
+  const clientSidebarRight = readClientService(rootCtx, 'sidebarRight') ?? readClientService(scope, 'sidebarRight');
+
+  const canOpenSidechat = Boolean(
+    typeof betterSidebar?.openTab === 'function' || typeof clientSidebarRight?.openTab === 'function',
+  );
+  const canOpenSubagent = Boolean(
+    typeof onSubagentJump === 'function'
+    || typeof clientSessionsSvc?.openSubagent === 'function'
+    || typeof clientSidebarRight?.openResource === 'function',
+  );
+
+  const handleOpenSidechat = useCallback((sidechatId, title = '') => {
+    if (!sidechatId) return;
+    try {
+      if (typeof localStorage !== 'undefined' && sessionId) {
+        const raw = localStorage.getItem(SIDECHAT_LAST_THREAD_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        const map = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        map[sessionId] = sidechatId;
+        localStorage.setItem(SIDECHAT_LAST_THREAD_STORAGE_KEY, JSON.stringify(map));
+      }
+    } catch {
+      // Ignore storage quota / sandbox restrictions.
+    }
+    try {
+      if (typeof betterSidebar?.openTab === 'function') {
+        betterSidebar.openTab({
+          type: 'sidechat',
+          id: `sidechat:${sidechatId}`,
+          title: title || t('orchUnitSidechat'),
+          meta: { threadId: sidechatId },
+        }, sessionId ? { sessionId } : undefined);
+        return;
+      }
+      clientSidebarRight?.openTab?.('sidechat');
+    } catch {
+      // Optional sidebar surface unavailable.
+    }
+  }, [sessionId, betterSidebar, clientSidebarRight, t]);
+
+  const handleOpenSubagent = useCallback((subagentId, parentSessionId = '') => {
+    if (!subagentId) return;
+    try {
+      if (typeof onSubagentJump === 'function') {
+        onSubagentJump(subagentId);
+        return;
+      }
+      const addr = clientSessionsSvc?.subagentAddress?.(subagentId) || {
+        parentSessionId: parentSessionId || sessionId,
+        childSessionId: subagentId,
+        mode: 'unknown',
+      };
+      if (typeof clientSessionsSvc?.openSubagent === 'function') {
+        clientSessionsSvc.openSubagent(addr);
+        return;
+      }
+      if (typeof clientSidebarRight?.openResource === 'function' && addr.parentSessionId) {
+        clientSidebarRight.openResource(
+          `dsh-resource://subagent/${addr.parentSessionId}/${subagentId}`,
+          { kind: 'subagent-chat' },
+        );
+      }
+    } catch {
+      // Optional subagent jump surface unavailable.
+    }
+  }, [onSubagentJump, clientSessionsSvc, clientSidebarRight, sessionId]);
+
+  const handleLocateMainCheckpoint = useCallback((checkpoint) => {
+    locateConversationCheckpoint(checkpoint, {
+      onNotFound: () => {
+        setBanner({ error: false, text: t('locateCheckpointNotFound') });
+      },
+    });
+  }, [t]);
+
+  const effectiveSessionOrch = useMemo(() => {
+    const baseSidechats = Array.isArray(sessionOrch?.sidechats) ? sessionOrch.sidechats : [];
+    if (!sessionId || typeof clientSessionsSvc?.list?.getSnapshot !== 'function') {
+      return sessionOrch;
+    }
+    try {
+      const byId = clientSessionsSvc.list.getSnapshot()?.byId;
+      if (!byId || typeof byId !== 'object') return sessionOrch;
+      const seen = new Set(baseSidechats.map(sc => sc.id));
+      const coldExtras = [];
+      for (const row of Object.values(byId)) {
+        if (
+          row
+          && row.origin === 'subagent'
+          && row.parentId === sessionId
+          && SIDECHAT_TITLE_PREFIX_RE.test(String(row.displayTitle || ''))
+          && !seen.has(row.id)
+        ) {
+          seen.add(row.id);
+          coldExtras.push({
+            id: row.id,
+            parentSession: sessionId,
+            agentPreset: 'sidechat',
+            delegationDepth: 1,
+            title: cleanClientSidechatTitle(row.displayTitle),
+            isTurnActive: Boolean(row.running),
+            turnCount: 0,
+            lastEndReason: '',
+            recentTools: [],
+            updatedAt: '',
+          });
+        }
+      }
+      if (coldExtras.length === 0) return sessionOrch;
+      return {
+        ...sessionOrch,
+        sidechats: [...baseSidechats, ...coldExtras].slice(0, 12),
+        subagents: (sessionOrch?.subagents || []).filter(sub => !seen.has(sub.id)),
+      };
+    } catch {
+      return sessionOrch;
+    }
+  }, [sessionOrch, sessionId, clientSessionsSvc]);
+
   const toggleMsgFold = useCallback((msgId, explicitFolded) => {
     setFoldedMsgIds(prev => ({
       ...prev,
@@ -1334,7 +1636,7 @@ export function DebateWorkbenchPanel({
           activeCollabId={activeCollabId}
           activeAutoId={activeAutoId}
           recentDebates={recentDebates}
-          sessionOrch={sessionOrch}
+          sessionOrch={effectiveSessionOrch}
           superviseState={superviseState}
           activeVerdict={activeVerdict}
           contractObjective={contractDraft.objective.trim()}
@@ -1342,6 +1644,9 @@ export function DebateWorkbenchPanel({
           recentAudits={recentAudits}
           onOpenCollab={openCollabSession}
           onOpenAuto={openAutoSession}
+          onOpenSidechat={canOpenSidechat ? handleOpenSidechat : undefined}
+          onOpenSubagent={canOpenSubagent ? handleOpenSubagent : undefined}
+          onLocateMainCheckpoint={handleLocateMainCheckpoint}
           onOpenQuickSetup={openQuickSetup}
           onOpenSupervise={() => navigateTab('supervise')}
           onPatchPatrol={handlePatchPatrol}
@@ -1454,6 +1759,7 @@ export function DebateWorkbenchPanel({
           onToggleMsgFold={toggleMsgFold}
           openWorkspaceFile={openWorkspaceFile}
           onOpenCollab={openCollabSession}
+          onLocateMainCheckpoint={handleLocateMainCheckpoint}
           hasFileOpener={Boolean(betterSidebar?.openFile)}
         />
       )}
@@ -1568,8 +1874,10 @@ export function apply(ctx) {
       component: (tabProps) => (
         <DebateWorkbenchPanel
           scope={tabProps?.scope}
+          rootCtx={tabProps?.ctx ?? ctx}
           sessionId={tabProps?.scope?.sessionId}
           betterSidebar={betterSidebar}
+          onSubagentJump={tabProps?.onSubagentJump}
           t={t}
         />
       ),

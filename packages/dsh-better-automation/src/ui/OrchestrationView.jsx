@@ -7,7 +7,13 @@ import {
   useDismissiblePopover,
 } from './shared.jsx';
 
-const ACTIONABLE_NODE_KINDS = new Set(['bot', 'patrol', 'group', 'supervise']);
+const BASE_ACTIONABLE_KINDS = new Set(['bot', 'patrol', 'group', 'supervise']);
+
+function isNodeActionable(node) {
+  if (!node) return false;
+  if (BASE_ACTIONABLE_KINDS.has(node.kind)) return true;
+  return Boolean(node.actionable);
+}
 
 function buildWorkflowGraph({
   t,
@@ -20,7 +26,10 @@ function buildWorkflowGraph({
   mainInfo,
   mainVerdict,
   mainStatusLabel,
-  subagents,
+  sidechats = [],
+  subagents = [],
+  canOpenSidechat = false,
+  canOpenSubagent = false,
   superviseState,
   activeVerdict,
   contractObjective,
@@ -37,8 +46,6 @@ function buildWorkflowGraph({
       title: t('orchEmptyTriggerNode'),
       sub: t('orchEmptyTriggerSub'),
       detail: t('orchEmptyTriggerSub'),
-      hasIn: false,
-      hasOut: true,
     });
   } else {
     for (const item of triggerItems) {
@@ -66,11 +73,32 @@ function buildWorkflowGraph({
         countdownAt: hasCountdown ? (item.nextRunAt || null) : null,
         countdownSuffix: hasCountdown ? ` · ${runRatio}` : '',
         detail: `${item.isBot ? t('modeBot') : t('modePatrol')} · ${subText}`,
-        hasIn: Boolean(item.isBot),
-        hasOut: true,
         item,
       });
     }
+  }
+
+  const sidechatNodes = [];
+  for (const sc of sidechats.slice(0, 6)) {
+    const isSideErr = !sc.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sc.lastEndReason);
+    const scStatus = sc.isTurnActive
+      ? t('orchSubRunning')
+      : isSideErr
+        ? t('orchSubError').replace('{reason}', sc.lastEndReason)
+        : t('orchSubDone');
+    const displayTitle = sc.title || t('orchSidechatUntitled');
+    sidechatNodes.push({
+      id: `side:${sc.id}`,
+      kind: 'sidechat',
+      tone: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'idle',
+      dotTone: sc.isTurnActive ? 'pass' : isSideErr ? 'critical' : 'accent',
+      title: `${t('orchUnitSidechat')} · ${displayTitle}`,
+      sub: `${scStatus}${sc.turnCount > 0 ? ` · #${sc.turnCount}` : ''}`,
+      detail: `${t('orchUnitSidechat')} ${displayTitle} · ${scStatus}`,
+      sidechat: sc,
+      isSideErr,
+      actionable: Boolean(canOpenSidechat),
+    });
   }
 
   const toolsSummary = mainInfo?.recentTools?.length > 0
@@ -84,13 +112,11 @@ function buildWorkflowGraph({
     title: mainInfo?.title ? `${t('orchMainLabel')} · ${mainInfo.title}` : t('orchMainLabel'),
     sub: `${mainStatusLabel}${toolsSummary}`,
     detail: `${mainStatusLabel}${mainInfo?.recentTools?.length ? ` · ${mainInfo.recentTools.join(', ')}` : ''}`,
-    hasIn: true,
-    hasOut: true,
     mainInfo,
   };
 
-  const downstreamNodes = [];
-  const subIdSet = new Set(subagents.map(s => s.id));
+  const subagentNodes = [];
+  const subIdSet = new Set(subagents.slice(0, 6).map(s => s.id));
   for (const sub of subagents.slice(0, 6)) {
     const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
     const subStatus = sub.isTurnActive
@@ -98,7 +124,7 @@ function buildWorkflowGraph({
       : isSubErr
         ? t('orchSubError').replace('{reason}', sub.lastEndReason)
         : t('orchSubDone');
-    downstreamNodes.push({
+    subagentNodes.push({
       id: `sub:${sub.id}`,
       kind: 'subagent',
       tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
@@ -106,19 +132,19 @@ function buildWorkflowGraph({
       title: `${sub.agentPreset || 'subagent'} · ${sub.title || sub.id.slice(0, 8)}`,
       sub: `${subStatus}${sub.turnCount > 0 ? ` · #${sub.turnCount}` : ''}`,
       detail: `${t('orchUnitSub')} ${sub.title || sub.id} · ${subStatus}`,
-      hasIn: true,
-      hasOut: subagents.some(c => c.parentSession === sub.id),
       subagent: sub,
       isSubErr,
+      actionable: Boolean(canOpenSubagent),
     });
   }
 
+  const collabSuperviseNodes = [];
   const visibleGroups = groupItems.slice(0, 5);
   for (const g of visibleGroups) {
     const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
     const gPaused = g.phase === 'paused';
     const phaseShort = getDebatePhaseLabel(g.phase, t);
-    downstreamNodes.push({
+    collabSuperviseNodes.push({
       id: `group:${g.id}`,
       kind: 'group',
       tone: gLive ? 'live' : gPaused ? 'warn' : 'idle',
@@ -127,8 +153,6 @@ function buildWorkflowGraph({
       title: g.topic,
       sub: `${g.turnCount ?? 0}/${g.maxTurns ?? 6} · ${phaseShort}`,
       detail: `${g.topic} (${g.membersCount || 2}) · ${phaseShort}`,
-      hasIn: true,
-      hasOut: Boolean(contractSourceId === g.id || mainInfo?.lastHandoff?.debateId === g.id),
       group: g,
       gLive,
       gPaused,
@@ -149,7 +173,7 @@ function buildWorkflowGraph({
       : superviseState.active
         ? 'pass'
         : 'idle';
-  downstreamNodes.push({
+  collabSuperviseNodes.push({
     id: 'supervise:hub',
     kind: 'supervise',
     tone: supTone,
@@ -159,8 +183,6 @@ function buildWorkflowGraph({
       ? `${activeVerdict} · ${contractObjective || t('guardEval')}`
       : t('supStatusOff'),
     detail: contractObjective || t('defaultRuleSummary'),
-    hasIn: true,
-    hasOut: false,
   });
 
   const nodes = [];
@@ -173,6 +195,7 @@ function buildWorkflowGraph({
     let cursorY = 16;
 
     const placeGridTier = (items) => {
+      if (items.length === 0) return;
       if (items.length === 1) {
         const single = { ...items[0], x: padX, y: cursorY, w: usableW, h: NODE_H };
         nodes.push(single);
@@ -197,33 +220,52 @@ function buildWorkflowGraph({
     };
 
     placeGridTier(triggerNodes);
+    placeGridTier(sidechatNodes);
     nodes.push({ ...mainNode, x: padX, y: cursorY, w: usableW, h: 58 });
     cursorY += 58 + rowGapY;
-    placeGridTier(downstreamNodes);
+    placeGridTier(subagentNodes);
+    placeGridTier(collabSuperviseNodes);
   } else {
     const COL_X = [22, 248, 486];
     const NODE_W = 192;
+    const CENTER_W = 202;
     const NODE_H = 54;
+    const MAIN_H = 58;
     const GAP_Y = 14;
+    const TIER_GAP_Y = 28;
     const PAD_TOP = 24;
 
     const stackH = list => (list.length === 0 ? 0 : list.length * NODE_H + (list.length - 1) * GAP_Y);
     const h0 = stackH(triggerNodes);
-    const h1 = 58;
-    const h2 = stackH(downstreamNodes);
-    const maxH = Math.max(180, h0, h1, h2);
+    const sideH = stackH(sidechatNodes);
+    const subH = stackH(subagentNodes);
+    const h2 = stackH(collabSuperviseNodes);
 
-    const placeCol = (list, colIdx, totalH, cardW = NODE_W, cardH = NODE_H) => {
-      let y = PAD_TOP + Math.round((maxH - totalH) / 2);
+    const aboveMainH = sidechatNodes.length > 0 ? sideH + TIER_GAP_Y : 0;
+    const belowMainH = subagentNodes.length > 0 ? subH + TIER_GAP_Y : 0;
+    const halfMain = MAIN_H / 2;
+    const topHalf = Math.max(90, Math.ceil(h0 / 2), Math.ceil(h2 / 2), aboveMainH + halfMain);
+    const mainMidY = PAD_TOP + topHalf;
+    const mainY = Math.round(mainMidY - halfMain);
+
+    const placeStackAt = (list, x, startY, cardW = NODE_W, cardH = NODE_H) => {
+      let y = startY;
       for (const item of list) {
-        nodes.push({ ...item, x: COL_X[colIdx], y, w: cardW, h: cardH });
+        nodes.push({ ...item, x, y, w: cardW, h: cardH });
         y += cardH + GAP_Y;
       }
     };
 
-    placeCol(triggerNodes, 0, h0);
-    placeCol([mainNode], 1, h1, 202, 58);
-    placeCol(downstreamNodes, 2, h2);
+    placeStackAt(triggerNodes, COL_X[0], Math.max(PAD_TOP, Math.round(mainMidY - h0 / 2)));
+    if (sidechatNodes.length > 0) {
+      placeStackAt(sidechatNodes, COL_X[1], mainY - TIER_GAP_Y - sideH, CENTER_W);
+    }
+    nodes.push({ ...mainNode, x: COL_X[1], y: mainY, w: CENTER_W, h: MAIN_H });
+    if (subagentNodes.length > 0) {
+      placeStackAt(subagentNodes, COL_X[1], mainY + MAIN_H + TIER_GAP_Y, CENTER_W);
+    }
+    placeStackAt(collabSuperviseNodes, COL_X[2], Math.max(PAD_TOP, Math.round(mainMidY - h2 / 2)));
+    void belowMainH;
   }
 
   const groupNodeIdSet = new Set(visibleGroups.map(g => `group:${g.id}`));
@@ -283,6 +325,19 @@ function buildWorkflowGraph({
     }
   }
 
+  for (const sc of sidechats.slice(0, 6)) {
+    const isSideErr = !sc.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sc.lastEndReason);
+    edges.push({
+      id: `e_side_${sc.id}`,
+      from: `side:${sc.id}`,
+      to: 'main:hub',
+      verticalFlow: true,
+      dashed: !sc.isTurnActive,
+      tone: sc.isTurnActive ? 'accent' : isSideErr ? 'critical' : 'idle',
+      animated: Boolean(sc.isTurnActive),
+    });
+  }
+
   for (const sub of subagents.slice(0, 6)) {
     const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
     const fromId = sub.parentSession && subIdSet.has(sub.parentSession)
@@ -292,6 +347,7 @@ function buildWorkflowGraph({
       id: `e_sub_${sub.id}`,
       from: fromId,
       to: `sub:${sub.id}`,
+      verticalFlow: true,
       tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
       animated: Boolean(sub.isTurnActive),
     });
@@ -327,6 +383,31 @@ function buildWorkflowGraph({
     tone: supTone,
     animated: Boolean(superviseState.active && (superviseState.auditing || mainInfo?.isTurnActive)),
   });
+
+  const portsByNode = new Map(nodes.map(n => [n.id, { top: false, bottom: false, left: false, right: false }]));
+  for (const edge of edges) {
+    const srcPorts = portsByNode.get(edge.from);
+    const dstPorts = portsByNode.get(edge.to);
+    if (!srcPorts || !dstPorts) continue;
+    if (vertical || edge.verticalFlow) {
+      if (vertical && edge.sameTier) {
+        srcPorts.bottom = true;
+        dstPorts.bottom = true;
+      } else {
+        srcPorts.bottom = true;
+        dstPorts.top = true;
+      }
+    } else if (edge.sameTier) {
+      srcPorts.right = true;
+      dstPorts.right = true;
+    } else {
+      srcPorts.right = true;
+      dstPorts.left = true;
+    }
+  }
+  for (const n of nodes) {
+    n.ports = portsByNode.get(n.id) || { top: false, bottom: false, left: false, right: false };
+  }
 
   return { nodes, edges };
 }
@@ -371,10 +452,13 @@ function roundedOrthogonalPath(points, radius = 6) {
   return d;
 }
 
-function hasVerticalObstacleBetween(edge, sy, ty, rectMap) {
+function hasVerticalObstacleBetween(edge, sx, sy, tx, ty, rectMap) {
   if (ty <= sy) return true;
+  const minSegX = Math.min(sx, tx) - 10;
+  const maxSegX = Math.max(sx, tx) + 10;
   for (const [id, r] of rectMap.entries()) {
     if (id === edge.from || id === edge.to) continue;
+    if (r.x + r.w < minSegX || r.x > maxSegX) continue;
     if (r.y >= sy - 2 && r.y + r.h <= ty + 2) {
       return true;
     }
@@ -388,8 +472,13 @@ function computeEdgePath(edge, resolvedRects, vertical) {
   const dst = rectMap.get(edge.to);
   if (!src || !dst) return '';
 
-  if (vertical) {
-    if (edge.sameTier && Math.abs(src.y - dst.y) < 28) {
+  const sameColumnVertical = Boolean(
+    edge.verticalFlow
+    || (!vertical && !edge.sameTier && Math.abs((src.x + src.w / 2) - (dst.x + dst.w / 2)) < 48),
+  );
+
+  if (vertical || sameColumnVertical) {
+    if (vertical && edge.sameTier && Math.abs(src.y - dst.y) < 28) {
       const sy = src.y + src.h;
       const sx = Math.round(src.x + src.w / 2);
       const ty = dst.y + dst.h;
@@ -403,11 +492,15 @@ function computeEdgePath(edge, resolvedRects, vertical) {
     const tx = Math.round(dst.x + dst.w / 2);
     const ty = dst.y;
 
-    if (hasVerticalObstacleBetween(edge, sy, ty, rectMap)) {
+    if (hasVerticalObstacleBetween(edge, sx, sy, tx, ty, rectMap)) {
       const useLeftGutter = (sx + tx) / 2 <= centerX;
-      const gutterX = useLeftGutter
-        ? Math.min(railLeft, src.x, dst.x) - 8
-        : Math.max(railRight, src.x + src.w, dst.x + dst.w) + 8;
+      const gutterX = vertical
+        ? (useLeftGutter
+          ? Math.min(railLeft, src.x, dst.x) - 8
+          : Math.max(railRight, src.x + src.w, dst.x + dst.w) + 8)
+        : (useLeftGutter
+          ? Math.min(src.x, dst.x) - 10
+          : Math.max(src.x + src.w, dst.x + dst.w) + 10);
       const exitY = sy + 10;
       const enterY = ty - 10;
       return roundedOrthogonalPath([
@@ -456,6 +549,7 @@ function WorkflowCanvas({
   mainInfo,
   mainVerdict,
   mainStatusLabel,
+  sidechats,
   subagents,
   superviseState,
   activeVerdict,
@@ -463,6 +557,8 @@ function WorkflowCanvas({
   contractSourceId,
   onOpenCollab,
   onOpenAuto,
+  onOpenSidechat,
+  onOpenSubagent,
   onOpenQuickSetup,
   onOpenSupervise,
   onPatchPatrol,
@@ -484,6 +580,8 @@ function WorkflowCanvas({
 
   const vertical = shellWidth < 600;
   const orientPrefix = vertical ? 'v:' : 'h:';
+  const canOpenSidechat = typeof onOpenSidechat === 'function';
+  const canOpenSubagent = typeof onOpenSubagent === 'function';
 
   const hasCustomInOrient = useMemo(
     () => Object.keys(customNodePos).some(k => k.startsWith(orientPrefix)),
@@ -506,7 +604,10 @@ function WorkflowCanvas({
     mainInfo,
     mainVerdict,
     mainStatusLabel,
+    sidechats,
     subagents,
+    canOpenSidechat,
+    canOpenSubagent,
     superviseState,
     activeVerdict,
     contractObjective,
@@ -522,7 +623,10 @@ function WorkflowCanvas({
     mainInfo,
     mainVerdict,
     mainStatusLabel,
+    sidechats,
     subagents,
+    canOpenSidechat,
+    canOpenSubagent,
     superviseState,
     activeVerdict,
     contractObjective,
@@ -777,11 +881,10 @@ function WorkflowCanvas({
     if (node.kind === 'bot' || node.kind === 'patrol') onOpenAuto(node.item.id);
     else if (node.kind === 'group') onOpenCollab(node.group.id);
     else if (node.kind === 'supervise') onOpenSupervise();
+    else if (node.kind === 'sidechat' && node.sidechat) onOpenSidechat?.(node.sidechat.id, node.sidechat.title);
+    else if (node.kind === 'subagent' && node.subagent) onOpenSubagent?.(node.subagent.id, node.subagent.parentSession);
     else if (node.kind === 'placeholder') onOpenQuickSetup('bot');
   };
-
-  const inPortClass = vertical ? 'dad-wf-port dad-wf-port-top' : 'dad-wf-port dad-wf-port-in';
-  const outPortClass = vertical ? 'dad-wf-port dad-wf-port-bottom' : 'dad-wf-port dad-wf-port-out';
 
   return (
     <div
@@ -847,7 +950,8 @@ function WorkflowCanvas({
 
         {graph.nodes.map((node) => {
           const rect = resolvedRects.map.get(node.id) || node;
-          const actionable = ACTIONABLE_NODE_KINDS.has(node.kind);
+          const actionable = isNodeActionable(node);
+          const ports = node.ports || {};
           return (
             <div
               key={node.id}
@@ -862,8 +966,10 @@ function WorkflowCanvas({
               onPointerDown={ev => startNodeInteraction(ev, node, rect)}
               onDoubleClick={() => openNodeTarget(node)}
             >
-              {node.hasIn && <span className={inPortClass} />}
-              {node.hasOut && <span className={outPortClass} />}
+              {ports.top && <span className="dad-wf-port dad-wf-port-top" />}
+              {ports.bottom && <span className="dad-wf-port dad-wf-port-bottom" />}
+              {ports.left && <span className="dad-wf-port dad-wf-port-in" />}
+              {ports.right && <span className="dad-wf-port dad-wf-port-out" />}
 
               <div className="dad-wf-node-head">
                 {!node.placeholder && <span className="dad-sdot" data-tone={node.dotTone} />}
@@ -948,7 +1054,7 @@ function WorkflowCanvas({
                   </button>
                 </>
               )}
-              {ACTIONABLE_NODE_KINDS.has(selectedNode.kind) && (
+              {isNodeActionable(selectedNode) && (
                 <button
                   type="button"
                   className="dad-btn-link"
@@ -1000,6 +1106,9 @@ export function OrchestrationView({
   recentAudits,
   onOpenCollab,
   onOpenAuto,
+  onOpenSidechat,
+  onOpenSubagent,
+  onLocateMainCheckpoint,
   onOpenQuickSetup,
   onOpenSupervise,
   onPatchPatrol,
@@ -1018,6 +1127,7 @@ export function OrchestrationView({
   const contractSourceId = activeContractMeta?.sourceDebateId || '';
 
   const mainInfo = sessionOrch?.main || null;
+  const sidechats = sessionOrch?.sidechats || [];
   const subagents = sessionOrch?.subagents || [];
   const mainVerdict = mainInfo?.isTurnActive
     ? 'PASS'
@@ -1039,10 +1149,12 @@ export function OrchestrationView({
     for (const ev of sessionOrch?.events || []) {
       merged.push({
         id: ev.id,
-        unit: ev.unit === 'subagent' ? 'subagent' : 'main',
+        unit: ev.unit === 'sidechat' ? 'sidechat' : ev.unit === 'subagent' ? 'subagent' : 'main',
         text: ev.text,
         createdAt: ev.createdAt || '',
         debateId: ev.debateId || '',
+        sidechatId: ev.sidechatId || '',
+        subagentId: ev.subagentId || '',
         isAuto: false,
       });
     }
@@ -1054,6 +1166,7 @@ export function OrchestrationView({
           text: m.text,
           createdAt: m.createdAt || d.updatedAt || '',
           debateId: m.linkedDebateId || m.debateId || d.id,
+          mainCheckpoint: m.mainCheckpoint || null,
           isAuto: Boolean(d.isPatrol && !m.linkedDebateId),
         });
       }
@@ -1075,6 +1188,7 @@ export function OrchestrationView({
   const unitLabelOf = (unit) => {
     if (unit === 'bot') return t('orchUnitBot');
     if (unit === 'patrol') return t('orchUnitPatrol');
+    if (unit === 'sidechat') return t('orchUnitSidechat');
     if (unit === 'subagent') return t('orchUnitSub');
     if (unit === 'group') return t('orchUnitGroup');
     if (unit === 'supervise') return t('orchUnitSupervise');
@@ -1155,6 +1269,7 @@ export function OrchestrationView({
           mainInfo={mainInfo}
           mainVerdict={mainVerdict}
           mainStatusLabel={mainStatusLabel}
+          sidechats={sidechats}
           subagents={subagents}
           superviseState={superviseState}
           activeVerdict={activeVerdict}
@@ -1162,6 +1277,8 @@ export function OrchestrationView({
           contractSourceId={contractSourceId}
           onOpenCollab={onOpenCollab}
           onOpenAuto={onOpenAuto}
+          onOpenSidechat={onOpenSidechat}
+          onOpenSubagent={onOpenSubagent}
           onOpenQuickSetup={onOpenQuickSetup}
           onOpenSupervise={onOpenSupervise}
           onPatchPatrol={onPatchPatrol}
@@ -1207,9 +1324,28 @@ export function OrchestrationView({
           <div>
             <div className="dad-section-head">
               <span>{t('orchMainHubTitle')}</span>
-              <span>{t('orchSubagentsTitle').replace('{count}', String(subagents.length))}</span>
+              <span>
+                {sidechats.length > 0
+                  ? `${t('orchSidechatsTitle').replace('{count}', String(sidechats.length))} · ${t('orchSubagentsTitle').replace('{count}', String(subagents.length))}`
+                  : t('orchSubagentsTitle').replace('{count}', String(subagents.length))}
+              </span>
             </div>
             <div className="dad-flat-row">
+              {sidechats.map((sc) => {
+                const scLabel = sc.title || t('orchSidechatUntitled');
+                return (
+                  <div
+                    key={sc.id}
+                    className={onOpenSidechat ? 'dad-space-between dad-subtle dad-flat-row-interactive' : 'dad-space-between dad-subtle'}
+                    style={{ paddingInlineStart: 11 }}
+                    onClick={onOpenSidechat ? () => onOpenSidechat(sc.id, sc.title) : undefined}
+                  >
+                    <span className="dad-truncate">↖ {t('orchUnitSidechat')} · {scLabel}</span>
+                    <span>{sc.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}</span>
+                  </div>
+                );
+              })}
+
               <div className="dad-space-between">
                 <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
                   <span className="dad-sdot" data-verdict={mainVerdict} />
@@ -1222,8 +1358,14 @@ export function OrchestrationView({
               {mainInfo?.recentTools?.length > 0 && (
                 <div className="dad-subtle dad-code">{mainInfo.recentTools.join(', ')}</div>
               )}
+
               {subagents.map(sub => (
-                <div key={sub.id} className="dad-space-between dad-subtle" style={{ paddingInlineStart: 11 }}>
+                <div
+                  key={sub.id}
+                  className={onOpenSubagent ? 'dad-space-between dad-subtle dad-flat-row-interactive' : 'dad-space-between dad-subtle'}
+                  style={{ paddingInlineStart: 11 }}
+                  onClick={onOpenSubagent ? () => onOpenSubagent(sub.id, sub.parentSession) : undefined}
+                >
                   <span className="dad-truncate">↳ {sub.agentPreset || 'subagent'} · {sub.title || sub.id.slice(0, 8)}</span>
                   <span>{sub.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}</span>
                 </div>
@@ -1289,19 +1431,33 @@ export function OrchestrationView({
                       <span className="dad-subtle">{unitLabelOf(ev.unit)}</span>
                       <span className="dad-meta dad-truncate">{ev.text}</span>
                     </div>
-                    {(ev.debateId || ev.isSupervise) && (
-                      <button
-                        type="button"
-                        className="dad-btn-link"
-                        onClick={() => {
-                          if (ev.isSupervise) onOpenSupervise();
-                          else if (ev.isAuto) onOpenAuto(ev.debateId);
-                          else if (ev.debateId) onOpenCollab(ev.debateId);
-                        }}
-                      >
-                        {t('orchJumpBtn')}
-                      </button>
-                    )}
+                    <div className="dad-row-nowrap" style={{ flex: 'none' }}>
+                      {ev.mainCheckpoint && typeof onLocateMainCheckpoint === 'function' && (
+                        <button
+                          type="button"
+                          className="dad-btn-link dad-checkpoint-locate-btn"
+                          title={t('locateInMainTitle')}
+                          onClick={() => onLocateMainCheckpoint(ev.mainCheckpoint)}
+                        >
+                          {t('orchLocateMainBtn')}
+                        </button>
+                      )}
+                      {(ev.debateId || ev.isSupervise || (ev.sidechatId && onOpenSidechat) || (ev.subagentId && onOpenSubagent)) && (
+                        <button
+                          type="button"
+                          className="dad-btn-link"
+                          onClick={() => {
+                            if (ev.isSupervise) onOpenSupervise();
+                            else if (ev.sidechatId && onOpenSidechat) onOpenSidechat(ev.sidechatId);
+                            else if (ev.subagentId && onOpenSubagent) onOpenSubagent(ev.subagentId);
+                            else if (ev.isAuto) onOpenAuto(ev.debateId);
+                            else if (ev.debateId) onOpenCollab(ev.debateId);
+                          }}
+                        >
+                          {t('orchJumpBtn')}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))

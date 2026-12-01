@@ -51,6 +51,7 @@ export function AutomationConsoleView({
   onToggleMsgFold,
   openWorkspaceFile,
   onOpenCollab,
+  onLocateMainCheckpoint,
   hasFileOpener,
 }) {
   const showSetup = !activeAuto || setupOpen;
@@ -391,6 +392,7 @@ export function AutomationConsoleView({
 
       <MessageThreadFeed
         t={t}
+        sessionId={activeAuto.sessionId || ''}
         introText={t(isBot ? 'sysBotCreated' : 'sysPatrolCreated').replace('{goal}', goalTitle)}
         messages={activeAuto.messages || []}
         participants={activeAuto.participants || []}
@@ -401,6 +403,7 @@ export function AutomationConsoleView({
         foldedMsgIds={foldedMsgIds}
         onToggleMsgFold={onToggleMsgFold}
         onOpenLinkedDebate={onOpenCollab}
+        onLocateMainCheckpoint={onLocateMainCheckpoint}
         openWorkspaceFile={openWorkspaceFile}
       />
 

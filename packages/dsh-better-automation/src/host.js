@@ -128,6 +128,57 @@ function extractTitleFromEvents(events = []) {
   return '';
 }
 
+const SIDECHAT_TITLE_PREFIX_RE = /^\s*Side:\s*/i;
+const SIDECHAT_NEW_THREAD_RE = /^\s*Side:\s*New thread\s*$/i;
+const SIDECHAT_BOUNDARY_PREFIX = 'Side conversation boundary';
+const SIDECHAT_SOURCE_KIND = 'plugin:dsh-better-sidebar';
+
+export function stripSidechatPrefix(rawTitle = '') {
+  const str = String(rawTitle ?? '').trim();
+  if (!str || SIDECHAT_NEW_THREAD_RE.test(str)) return '';
+  return str.replace(SIDECHAT_TITLE_PREFIX_RE, '').trim();
+}
+
+function extractEventLeadText(data) {
+  if (!data || typeof data !== 'object') return '';
+  if (typeof data.text === 'string') return data.text;
+  const content = data.content ?? data.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    for (const blk of content) {
+      if (blk?.type === 'text' && typeof blk.text === 'string' && blk.text.trim()) {
+        return blk.text;
+      }
+    }
+  }
+  return '';
+}
+
+export function detectSidechatEvents(events = []) {
+  if (!Array.isArray(events)) return false;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!ev || typeof ev.type !== 'string') continue;
+    if (ev.type === 'session/end-seed' && ev.data?.inherited === true) return true;
+    if (ev.type === 'user/message') {
+      const kind = ev.data?.source?.kind ?? ev.data?.message?.source?.kind;
+      if (kind === SIDECHAT_SOURCE_KIND) return true;
+      if (extractEventLeadText(ev.data).startsWith(SIDECHAT_BOUNDARY_PREFIX)) return true;
+    }
+  }
+  return false;
+}
+
+function sliceSidechatOwnEvents(events = []) {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (ev?.type === 'session/end-seed' && ev.data?.inherited === true) {
+      return events.slice(i + 1);
+    }
+  }
+  return events;
+}
+
 let lineageEventSeq = 0;
 
 function nextLineageEventId(prefix) {
@@ -148,6 +199,11 @@ class SessionLineageTracker {
     const id = isObj ? header?.id : String(sessionOrId || '');
     if (!id) return null;
 
+    const rawTitle = (isObj && typeof sessionOrId.title === 'string' ? sessionOrId.title.trim() : '')
+      || (typeof header?.title === 'string' ? header.title.trim() : '');
+    const originHint = header?.origin || 'main';
+    const sideHint = originHint === 'subagent' && SIDECHAT_TITLE_PREFIX_RE.test(rawTitle);
+
     let node = this.nodes.get(id);
     if (!node) {
       if (this.nodes.size >= this.maxEntries) {
@@ -156,13 +212,13 @@ class SessionLineageTracker {
       }
       node = {
         id,
-        origin: header?.origin || 'main',
+        origin: originHint,
+        isSidechat: sideHint,
         parentSession: header?.parentSession || '',
         agentPreset: header?.agentPreset || '',
         delegationDepth: Number(header?.delegationDepth) || 0,
         cwd: header?.cwd || '',
-        title: (isObj && typeof sessionOrId.title === 'string' ? sessionOrId.title.trim() : '')
-          || (typeof header?.title === 'string' ? header.title.trim() : ''),
+        title: sideHint ? stripSidechatPrefix(rawTitle) : rawTitle,
         isTurnActive: false,
         turnCount: 0,
         lastEndReason: '',
@@ -173,15 +229,19 @@ class SessionLineageTracker {
         updatedAt: header?.createdAt || new Date().toISOString(),
       };
       this.nodes.set(id, node);
-    } else if (header) {
-      if (header.origin) node.origin = header.origin;
-      if (header.parentSession) node.parentSession = header.parentSession;
-      if (header.agentPreset) node.agentPreset = header.agentPreset;
-      if (header.delegationDepth !== undefined) node.delegationDepth = Number(header.delegationDepth) || 0;
-      if (header.cwd) node.cwd = header.cwd;
-      const directTitle = (isObj && typeof sessionOrId.title === 'string' ? sessionOrId.title.trim() : '')
-        || (typeof header.title === 'string' ? header.title.trim() : '');
-      if (directTitle) node.title = directTitle;
+    } else if (header || rawTitle) {
+      if (header?.origin) node.origin = header.origin;
+      if (header?.parentSession) node.parentSession = header.parentSession;
+      if (header?.agentPreset) node.agentPreset = header.agentPreset;
+      if (header?.delegationDepth !== undefined) node.delegationDepth = Number(header.delegationDepth) || 0;
+      if (header?.cwd) node.cwd = header.cwd;
+      if (node.origin === 'subagent' && SIDECHAT_TITLE_PREFIX_RE.test(rawTitle)) {
+        node.isSidechat = true;
+      }
+      if (rawTitle) {
+        const cleanTitle = node.isSidechat ? stripSidechatPrefix(rawTitle) : rawTitle;
+        if (cleanTitle || !node.title) node.title = cleanTitle;
+      }
     }
     return node;
   }
@@ -190,6 +250,19 @@ class SessionLineageTracker {
     const root = this.#ensureNode(rootId);
     if (!root) return;
     root.events = [entry, ...root.events.filter(e => e.id !== entry.id)].slice(0, 18);
+  }
+
+  #hasSidechatAncestor(node, sessionsService = null) {
+    let cur = node;
+    const visited = new Set();
+    for (let depth = 0; depth < 8 && cur && !visited.has(cur.id); depth += 1) {
+      visited.add(cur.id);
+      if (cur.isSidechat) return true;
+      if (cur.origin !== 'subagent' || !cur.parentSession) return false;
+      const liveParent = sessionsService?.get?.(cur.parentSession);
+      cur = liveParent ? this.#ensureNode(liveParent) : this.nodes.get(cur.parentSession);
+    }
+    return false;
   }
 
   resolveRootSessionId(sessionId, sessionsService = null) {
@@ -217,9 +290,20 @@ class SessionLineageTracker {
     const rootSessionId = this.resolveRootSessionId(node.id, sessionsService);
     const isSub = node.origin === 'subagent';
 
+    if (isSub && !node.isSidechat && detectSidechatEvents([event])) {
+      node.isSidechat = true;
+      node.title = stripSidechatPrefix(node.title);
+      return { rootSessionId, shouldPublish: true };
+    }
+
     if (event.type === 'session/title') {
-      const nextTitle = typeof event.data?.title === 'string' ? event.data.title.trim() : '';
-      if (nextTitle && nextTitle !== node.title) {
+      const rawNext = typeof event.data?.title === 'string' ? event.data.title.trim() : '';
+      const wasSide = Boolean(node.isSidechat);
+      if (isSub && SIDECHAT_TITLE_PREFIX_RE.test(rawNext)) {
+        node.isSidechat = true;
+      }
+      const nextTitle = node.isSidechat ? stripSidechatPrefix(rawNext) : rawNext;
+      if ((rawNext && nextTitle !== node.title) || wasSide !== Boolean(node.isSidechat)) {
         node.title = nextTitle;
         return { rootSessionId, shouldPublish: true };
       }
@@ -230,16 +314,28 @@ class SessionLineageTracker {
       node.isTurnActive = true;
       node.turnCount = Number.isSafeInteger(event.data?.turn) ? event.data.turn : node.turnCount + 1;
       if (isSub && rootSessionId) {
-        const label = node.title || node.agentPreset || node.id.slice(0, 8);
-        this.#pushRootEvent(rootSessionId, {
-          id: nextLineageEventId(`sub_start_${node.id}_${node.turnCount}`),
-          kind: 'subagent-start',
-          unit: 'subagent',
-          subagentId: node.id,
-          preset: node.agentPreset || 'subagent',
-          text: `派生子代理「${label}」开始执行（第 ${node.turnCount} 轮）`,
-          createdAt: nowIso,
-        });
+        if (node.isSidechat) {
+          const label = node.title || node.id.slice(0, 8);
+          this.#pushRootEvent(rootSessionId, {
+            id: nextLineageEventId(`side_start_${node.id}_${node.turnCount}`),
+            kind: 'sidechat-start',
+            unit: 'sidechat',
+            sidechatId: node.id,
+            text: `侧边对话「${label}」开始回复（第 ${node.turnCount} 轮）`,
+            createdAt: nowIso,
+          });
+        } else {
+          const label = node.title || node.agentPreset || node.id.slice(0, 8);
+          this.#pushRootEvent(rootSessionId, {
+            id: nextLineageEventId(`sub_start_${node.id}_${node.turnCount}`),
+            kind: 'subagent-start',
+            unit: 'subagent',
+            subagentId: node.id,
+            preset: node.agentPreset || 'subagent',
+            text: `派生子代理「${label}」开始执行（第 ${node.turnCount} 轮）`,
+            createdAt: nowIso,
+          });
+        }
       }
       return { rootSessionId, shouldPublish: true };
     }
@@ -248,19 +344,33 @@ class SessionLineageTracker {
       node.isTurnActive = false;
       node.lastEndReason = event.data?.reason?.kind || 'normal';
       if (isSub && rootSessionId) {
-        const label = node.title || node.agentPreset || node.id.slice(0, 8);
         const abnormal = ['error', 'blocked', 'max-tokens', 'aborted'].includes(node.lastEndReason);
-        this.#pushRootEvent(rootSessionId, {
-          id: nextLineageEventId(`sub_end_${node.id}_${node.turnCount}`),
-          kind: abnormal ? 'subagent-error' : 'subagent-end',
-          unit: 'subagent',
-          subagentId: node.id,
-          preset: node.agentPreset || 'subagent',
-          text: abnormal
-            ? `子代理「${label}」回合中止（${node.lastEndReason}）`
-            : `子代理「${label}」完成第 ${node.turnCount || 1} 轮任务`,
-          createdAt: nowIso,
-        });
+        if (node.isSidechat) {
+          const label = node.title || node.id.slice(0, 8);
+          this.#pushRootEvent(rootSessionId, {
+            id: nextLineageEventId(`side_end_${node.id}_${node.turnCount}`),
+            kind: abnormal ? 'sidechat-error' : 'sidechat-end',
+            unit: 'sidechat',
+            sidechatId: node.id,
+            text: abnormal
+              ? `侧边对话「${label}」回合中止（${node.lastEndReason}）`
+              : `侧边对话「${label}」完成第 ${node.turnCount || 1} 轮回复`,
+            createdAt: nowIso,
+          });
+        } else {
+          const label = node.title || node.agentPreset || node.id.slice(0, 8);
+          this.#pushRootEvent(rootSessionId, {
+            id: nextLineageEventId(`sub_end_${node.id}_${node.turnCount}`),
+            kind: abnormal ? 'subagent-error' : 'subagent-end',
+            unit: 'subagent',
+            subagentId: node.id,
+            preset: node.agentPreset || 'subagent',
+            text: abnormal
+              ? `子代理「${label}」回合中止（${node.lastEndReason}）`
+              : `子代理「${label}」完成第 ${node.turnCount || 1} 轮任务`,
+            createdAt: nowIso,
+          });
+        }
       }
       return { rootSessionId, shouldPublish: true };
     }
@@ -304,13 +414,23 @@ class SessionLineageTracker {
     if (!node || !liveSession) return;
     const events = typeof liveSession.snapshotEvents === 'function' ? liveSession.snapshotEvents() : [];
     if (events.length > 0) {
-      const summary = summarizeMainSessionEvents(events);
+      if (node.origin === 'subagent' && !node.isSidechat && detectSidechatEvents(events)) {
+        node.isSidechat = true;
+        node.title = stripSidechatPrefix(node.title);
+      }
+      const ownEvents = node.isSidechat ? sliceSidechatOwnEvents(events) : events;
+      const summary = summarizeMainSessionEvents(ownEvents);
       node.isTurnActive = summary.isTurnActive;
-      if (summary.turnCount > 0) node.turnCount = summary.turnCount;
+      node.turnCount = summary.turnCount > 0 ? summary.turnCount : (node.isSidechat ? 0 : node.turnCount);
       if (summary.recentTools?.length > 0) node.recentTools = summary.recentTools.slice(-5);
       if (!node.title) {
-        const evTitle = extractTitleFromEvents(events);
-        if (evTitle) node.title = evTitle;
+        const evTitle = extractTitleFromEvents(ownEvents);
+        if (evTitle) {
+          if (node.origin === 'subagent' && SIDECHAT_TITLE_PREFIX_RE.test(evTitle)) {
+            node.isSidechat = true;
+          }
+          node.title = node.isSidechat ? stripSidechatPrefix(evTitle) : evTitle;
+        }
       }
     }
   }
@@ -342,7 +462,7 @@ class SessionLineageTracker {
 
   getSnapshot(sessionId, { ctx, debateEngine } = {}) {
     if (!sessionId) {
-      return { main: null, subagents: [], events: [] };
+      return { main: null, sidechats: [], subagents: [], events: [] };
     }
     const sessionsService = readService(ctx, 'sessions');
     const liveMain = sessionsService?.get?.(sessionId);
@@ -363,13 +483,15 @@ class SessionLineageTracker {
       botPending: false,
     };
 
+    const sidechats = [];
     const subagents = [];
     for (const node of this.nodes.values()) {
       if (node.origin !== 'subagent' || node.id === sessionId) continue;
       if (this.resolveRootSessionId(node.id, sessionsService) !== sessionId) continue;
       const liveSub = sessionsService?.get?.(node.id);
       if (liveSub) this.#hydrateFromLiveSession(node, liveSub);
-      subagents.push({
+
+      const serialized = {
         id: node.id,
         parentSession: node.parentSession,
         agentPreset: node.agentPreset || 'subagent',
@@ -380,12 +502,19 @@ class SessionLineageTracker {
         lastEndReason: node.lastEndReason || '',
         recentTools: node.recentTools || [],
         updatedAt: node.updatedAt,
-      });
+      };
+      if (node.isSidechat) {
+        sidechats.push(serialized);
+      } else if (!this.#hasSidechatAncestor(node, sessionsService)) {
+        subagents.push(serialized);
+      }
     }
-    subagents.sort((a, b) => {
+    const byActivityAndTime = (a, b) => {
       if (a.isTurnActive !== b.isTurnActive) return a.isTurnActive ? -1 : 1;
       return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
-    });
+    };
+    sidechats.sort(byActivityAndTime);
+    subagents.sort(byActivityAndTime);
 
     return {
       main: {
@@ -402,6 +531,7 @@ class SessionLineageTracker {
         lastHandoff: mainNode?.lastHandoff || null,
         updatedAt: mainNode?.updatedAt || null,
       },
+      sidechats: sidechats.slice(0, 12),
       subagents: subagents.slice(0, 12),
       events: (mainNode?.events || []).slice(0, 15),
     };
@@ -470,10 +600,30 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     }
   };
 
-  const isSessionTurnBusy = (sessionId) => {
-    if (!sessionId) return false;
+  const snapshotSessionDeliveryAnchor = (sessionId) => {
+    if (!sessionId) return { isTurnActive: false, turnBefore: 0, anchorMessageId: '' };
     const events = readService(ctx, 'sessions')?.get?.(sessionId)?.snapshotEvents?.() ?? [];
-    return summarizeMainSessionEvents(events).isTurnActive;
+    const summary = summarizeMainSessionEvents(events);
+    let anchorMessageId = '';
+    let latestExplicitTurn = 0;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i];
+      if (!latestExplicitTurn && ev?.type === 'turn/start' && Number.isSafeInteger(ev.data?.turn) && ev.data.turn > 0) {
+        latestExplicitTurn = ev.data.turn;
+      }
+      if (!anchorMessageId && (ev?.type === 'assistant/message' || ev?.type === 'user/message')) {
+        const mid = ev.data?.id ?? ev.data?.messageId ?? ev.data?.message?.id;
+        if (typeof mid === 'string' && mid.trim()) {
+          anchorMessageId = mid.trim();
+        }
+      }
+      if (latestExplicitTurn && anchorMessageId) break;
+    }
+    return {
+      isTurnActive: Boolean(summary.isTurnActive),
+      turnBefore: latestExplicitTurn || summary.turnCount || 0,
+      anchorMessageId,
+    };
   };
 
   const deliverMessageToSession = async (sessionId, text, { allowInjectWhenBusy = false } = {}) => {
@@ -485,19 +635,32 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     if (!agent) {
       return { delivered: false, mode: 'no-agent' };
     }
-    if (isSessionTurnBusy(sessionId)) {
+    const anchor = snapshotSessionDeliveryAnchor(sessionId);
+    if (anchor.isTurnActive) {
       if (!allowInjectWhenBusy) {
         return { delivered: false, mode: 'busy-skipped' };
       }
       if (typeof agent.inject === 'function') {
         const quietMsg = await buildSessionDeliveryMessage(cleanText, { wake: false });
         agent.inject(quietMsg);
-        return { delivered: true, mode: 'inject' };
+        return {
+          delivered: true,
+          mode: 'inject',
+          messageId: quietMsg?.id || '',
+          anchorMessageId: anchor.anchorMessageId,
+          turnBefore: anchor.turnBefore,
+        };
       }
       if (typeof agent.followup === 'function') {
         const followMsg = await buildSessionDeliveryMessage(cleanText, { wake: true });
         agent.followup(followMsg);
-        return { delivered: true, mode: 'followup' };
+        return {
+          delivered: true,
+          mode: 'followup',
+          messageId: followMsg?.id || '',
+          anchorMessageId: anchor.anchorMessageId,
+          turnBefore: anchor.turnBefore,
+        };
       }
       return { delivered: false, mode: 'busy-unsupported' };
     }
@@ -505,11 +668,23 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     const wakeMsg = await buildSessionDeliveryMessage(cleanText, { wake: true });
     if (typeof agent.steer === 'function') {
       agent.steer(wakeMsg);
-      return { delivered: true, mode: 'steer' };
+      return {
+        delivered: true,
+        mode: 'steer',
+        messageId: wakeMsg?.id || '',
+        anchorMessageId: anchor.anchorMessageId,
+        turnBefore: anchor.turnBefore,
+      };
     }
     if (typeof agent.followup === 'function') {
       agent.followup(wakeMsg);
-      return { delivered: true, mode: 'followup' };
+      return {
+        delivered: true,
+        mode: 'followup',
+        messageId: wakeMsg?.id || '',
+        anchorMessageId: anchor.anchorMessageId,
+        turnBefore: anchor.turnBefore,
+      };
     }
     return { delivered: false, mode: 'unsupported' };
   };
@@ -534,7 +709,13 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
         '',
         msgBody,
       ].filter(Boolean).join('\n');
-      return deliverMessageToSession(record.sessionId, prompt, { allowInjectWhenBusy: true });
+      const delivery = await deliverMessageToSession(record.sessionId, prompt, { allowInjectWhenBusy: true });
+      return {
+        ...delivery,
+        header,
+        excerpt: msgBody.slice(0, 120),
+        deliveredAt: new Date().toISOString(),
+      };
     },
   });
 

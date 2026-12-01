@@ -586,6 +586,15 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
     assert.match(capturedBotPrompts[0], /为 api\.js 编写边界单元测试/);
     assert.match(steeredMain[0].content[0].text, /\[自动推进 Bot · 第 1 步任务安排\]/);
     assert.match(steeredMain[0].content[0].text, /编写边界单元测试/);
+    const botDispatchMsg = botStarted.record.messages.find(m => m.milestoneKind === 'dispatch-main');
+    assert.ok(botDispatchMsg?.mainCheckpoint, 'dispatch-main checkpoint metadata must be persisted on summary message');
+    assert.equal(botDispatchMsg.mainCheckpoint.round, 1);
+    assert.equal(botDispatchMsg.mainCheckpoint.isBot, true);
+    assert.equal(botDispatchMsg.mainCheckpoint.mode, 'steer');
+    assert.equal(botDispatchMsg.mainCheckpoint.messageId, steeredMain[0].id);
+    assert.equal(botDispatchMsg.mainCheckpoint.header, '[自动推进 Bot · 第 1 步任务安排]');
+    assert.match(botDispatchMsg.mainCheckpoint.excerpt, /编写边界单元测试/);
+    assert.equal(botDispatchMsg.mainCheckpoint.turnBefore, 3);
 
     // 4. Switch Bot targetChannel to `group` -> next turn/end dispatches task to the Group Chat (with BOT sender badge) and does NOT steer Main Session!
     await engine.updatePatrol({
@@ -736,6 +745,73 @@ test('DebateEngine guards synchronous re-entrancy, re-hydrates overdue timer pat
     assert.equal(engine.patrolTimers.has(persisted.debateId), true);
   } finally {
     engine.disposeAll();
+    await rm(globalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('Scheduled Patrol records busy inject mainCheckpoint and extractRecordMilestones exposes checkpoint for timeline', async () => {
+  const { extractRecordMilestones } = await import('../src/record-summary.js');
+  const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-patrol-ckpt-global-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'dad-patrol-ckpt-ws-'));
+  const injected = [];
+
+  const mockCtx = {
+    sessions: {
+      get: () => ({
+        header: { id: 'sess-patrol-ckpt', cwd },
+        snapshotEvents: () => [
+          { type: 'turn/start', data: { turn: 2 } },
+          { type: 'assistant/message', data: { id: 'msg_asst_anchor_2' } },
+        ],
+      }),
+    },
+    agents: {
+      get: () => ({
+        inject(msg) { injected.push(msg); },
+      }),
+    },
+    agentDefaultModel: {
+      currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+    },
+    llm: {
+      async *stream({ system }) {
+        if (system.includes('只读取证规划器')) {
+          yield { delta: '{"queries": []}' };
+          return;
+        }
+        yield {
+          delta: '检测到测试进程卡住，提醒主对话检查超时配置。\n```json\n{"verdict":"ANOMALY","notifyMain":true,"messageToMain":"请检查 worker 超时参数并重启卡住的子任务。"}\n```',
+        };
+      },
+    },
+  };
+
+  const runtime = createHostRuntime(mockCtx, { globalDir });
+  try {
+    const started = await runtime.debateEngine.startDebate({
+      sessionId: 'sess-patrol-ckpt',
+      cwd,
+      topic: '巡检后台构建进度',
+      patrol: { enabled: true, trigger: 'timer', intervalMinutes: 10, maxRuns: 4 },
+      runImmediately: true,
+    });
+    const rec = await started.completion;
+    assert.equal(injected.length, 1);
+    const ckptMsg = rec.messages.find(m => m.milestoneKind === 'dispatch-main');
+    assert.ok(ckptMsg?.mainCheckpoint);
+    assert.equal(ckptMsg.mainCheckpoint.isBot, false);
+    assert.equal(ckptMsg.mainCheckpoint.mode, 'inject');
+    assert.equal(ckptMsg.mainCheckpoint.anchorMessageId, 'msg_asst_anchor_2');
+    assert.equal(ckptMsg.mainCheckpoint.turnBefore, 2);
+    assert.equal(ckptMsg.mainCheckpoint.header, '[定时巡检 · 第 1 次巡检跟进提醒]');
+
+    const milestones = extractRecordMilestones(rec);
+    const dispatchMilestone = milestones.find(m => m.kind === 'dispatch-main');
+    assert.ok(dispatchMilestone?.mainCheckpoint);
+    assert.equal(dispatchMilestone.mainCheckpoint.anchorMessageId, 'msg_asst_anchor_2');
+  } finally {
+    runtime.debateEngine.disposeAll();
     await rm(globalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

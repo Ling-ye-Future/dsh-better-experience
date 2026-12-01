@@ -1383,3 +1383,29 @@
   min-block-size: 0;
   overflow-y: auto;
 }
+
+/* ==================== 4. MAIN CONVERSATION CHECKPOINT LOCATE FLASH ==================== */
+@keyframes dad-checkpoint-flash {
+  0%, 28% {
+    outline-color: color-mix(in srgb, var(--dsh-dot-active, #3b82f6) 72%, transparent);
+    background-color: color-mix(in srgb, var(--dsh-dot-active, #3b82f6) 13%, transparent);
+  }
+  100% {
+    outline-color: transparent;
+    background-color: transparent;
+  }
+}
+
+[data-dad-checkpoint-located="true"] {
+  border-radius: 8px;
+  outline: 1.5px solid color-mix(in srgb, var(--dsh-dot-active, #3b82f6) 65%, transparent);
+  outline-offset: 3px;
+  background-color: color-mix(in srgb, var(--dsh-dot-active, #3b82f6) 10%, transparent);
+  animation: dad-checkpoint-flash 2.2s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-dad-checkpoint-located="true"] {
+    animation: none;
+  }
+}

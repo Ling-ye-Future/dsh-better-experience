@@ -161,6 +161,25 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
           { type: 'turn/start', data: { turn: 1 } },
         ],
       }],
+      ['side-qa-1', {
+        header: {
+          id: 'side-qa-1',
+          cwd: tmpCwd,
+          origin: 'subagent',
+          parentSession: 'sess-e2e',
+          delegationDepth: 1,
+        },
+        title: 'Side: 核对幂等重试边界',
+        snapshotEvents: () => [
+          { type: 'turn/start', data: { turn: 1 } },
+          { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
+          { type: 'turn/start', data: { turn: 2 } },
+          { type: 'turn/end', data: { turn: 2, reason: { kind: 'normal' } } },
+          { type: 'session/end-seed', data: { inherited: true } },
+          { type: 'turn/start', data: { turn: 1 } },
+          { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } },
+        ],
+      }],
     ]);
     const sessionListeners = [];
 
@@ -345,8 +364,157 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(autoLiveHtml, /dad-msg-folded">首轮核对日志与待办</);
     assert.match(autoLiveHtml, /dad-msg-folded">次轮继续跟进冒烟状态</);
     assert.match(autoLiveHtml, /dad-msg-text">末轮展开显示完整结论与建议</);
+    assert.match(autoLiveHtml, /第 1 次推进：已向主对话派发下一步任务/);
+    assert.match(autoLiveHtml, /dad-checkpoint-locate-btn[^>]*>定位到会话 →</);
     assert.doesNotMatch(autoLiveHtml, /── 第 1 次自动推进/);
     assert.doesNotMatch(autoLiveHtml, /已完成核查/);
+
+    // Verify Orchestration graph & list place Side Chats ABOVE Main Session and delegated Subagents BELOW Main Session (empty state renders neither)
+    assert.doesNotMatch(defaultPanelHtml, /data-kind="sidechat"/);
+    assert.doesNotMatch(defaultPanelHtml, /data-kind="subagent"/);
+
+    const sampleSessionOrch = {
+      main: { id: 'sess-e2e', title: '重构支付网关', isTurnActive: false, turnCount: 2, recentTools: ['read_file'] },
+      sidechats: [{ id: 'side-qa-1', parentSession: 'sess-e2e', title: '核对幂等重试边界', isTurnActive: false, turnCount: 1 }],
+      subagents: [{ id: 'sub-exp-1', parentSession: 'sess-e2e', agentPreset: 'explore', title: '扫描路由引用', isTurnActive: true, turnCount: 1 }],
+      events: [],
+    };
+    const populatedGraphHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        betterSidebar: { openTab() {} },
+        onSubagentJump: () => {},
+        initialSessionOrch: sampleSessionOrch,
+      }),
+    );
+    const extractNodeTop = (html, kind) => {
+      const m = new RegExp(`data-kind="${kind}"[^>]*style="[^"]*top:(-?\\d+)px`).exec(html);
+      return m ? Number(m[1]) : NaN;
+    };
+    const sideTop = extractNodeTop(populatedGraphHtml, 'sidechat');
+    const mainTop = extractNodeTop(populatedGraphHtml, 'main');
+    const subTop = extractNodeTop(populatedGraphHtml, 'subagent');
+    assert.ok(Number.isFinite(sideTop) && Number.isFinite(mainTop) && Number.isFinite(subTop));
+    assert.ok(sideTop < mainTop, `sidechat (${sideTop}) must sit above main (${mainTop})`);
+    assert.ok(mainTop < subTop, `subagent (${subTop}) must sit below main (${mainTop})`);
+    assert.match(populatedGraphHtml, /侧边对话 · 核对幂等重试边界/);
+    assert.match(populatedGraphHtml, /aria-label="查看 侧边对话 · 核对幂等重试边界"/);
+    assert.match(populatedGraphHtml, /aria-label="查看 explore · 扫描路由引用"/);
+
+    const populatedListHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'list',
+        betterSidebar: { openTab() {} },
+        onSubagentJump: () => {},
+        initialSessionOrch: sampleSessionOrch,
+      }),
+    );
+    const idxSideList = populatedListHtml.indexOf('↖ 侧边对话 · 核对幂等重试边界');
+    const idxMainList = populatedListHtml.indexOf('主对话 · 重构支付网关');
+    const idxSubList = populatedListHtml.indexOf('↳ explore · 扫描路由引用');
+    assert.ok(idxSideList !== -1 && idxMainList !== -1 && idxSubList !== -1);
+    assert.ok(idxSideList < idxMainList && idxMainList < idxSubList, 'List mode must order Side Chat -> Main -> Subagent');
+
+    // Verify locateConversationCheckpoint scrolls main conversation container, flashes target message, handles busy inject fallback, and reports missing target
+    const makeMockBox = ({ id = '', msgId = '', text = '', top = 0 }) => {
+      const attrs = new Map();
+      if (msgId) attrs.set('data-message-id', msgId);
+      return {
+        nodeType: 1,
+        id,
+        textContent: text,
+        getAttribute: k => attrs.get(k) ?? null,
+        setAttribute: (k, v) => { attrs.set(k, String(v)); },
+        removeAttribute: k => { attrs.delete(k); },
+        hasAttribute: k => attrs.has(k),
+        closest: () => null,
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({ top }),
+      };
+    };
+    const box1 = makeMockBox({ msgId: 'm-user-1', text: '请先梳理接口契约', top: 40 });
+    const box2 = makeMockBox({ msgId: 'm-asst-1', text: '已梳理接口契约', top: 180 });
+    const box3 = makeMockBox({
+      msgId: 'm-bot-step-1',
+      text: '[自动推进 Bot · 第 1 步任务安排]\n推进目标：重构路由\n\n请为 api.js 编写边界单元测试',
+      top: 520,
+    });
+    let switchedTabClicked = false;
+    const chatTabBtn = {
+      getAttribute: k => (k === 'aria-selected' ? 'false' : null),
+      click: () => { switchedTabClicked = true; },
+      closest: () => null,
+    };
+    const ctxTabBtn = {
+      getAttribute: k => (k === 'aria-selected' ? 'true' : null),
+      click: () => {},
+      closest: () => null,
+    };
+    let scrolledTo = null;
+    const mockScroller = {
+      scrollTop: 100,
+      closest: () => null,
+      getBoundingClientRect: () => ({ top: 20 }),
+      scrollTo(opts) { scrolledTo = opts; this.scrollTop = opts.top; },
+      querySelectorAll(sel) {
+        if (sel.includes('[data-message-box]')) return [box1, box2, box3];
+        return [];
+      },
+    };
+    const mockDoc = {
+      querySelectorAll(sel) {
+        if (sel.includes('[data-conversation-scroll]')) return [mockScroller];
+        if (sel.includes('button[role="tab"]')) return [chatTabBtn, ctxTabBtn];
+        if (sel.includes('main.conversation')) {
+          return [{
+            closest: () => null,
+            querySelectorAll: s => (s.includes('button[role="tab"]') ? [chatTabBtn, ctxTabBtn] : []),
+          }];
+        }
+        return [];
+      },
+    };
+
+    const locatedOk = loadedClientModule.locateConversationCheckpoint(
+      {
+        round: 1,
+        isBot: true,
+        mode: 'steer',
+        header: '[自动推进 Bot · 第 1 步任务安排]',
+        excerpt: '请为 api.js 编写边界单元测试',
+      },
+      { doc: mockDoc, flashMs: 30 },
+    );
+    assert.equal(locatedOk, true);
+    assert.equal(switchedTabClicked, true);
+    assert.equal(scrolledTo?.top, 100 + 520 - 20 - 16);
+    assert.equal(box3.getAttribute('data-dad-checkpoint-located'), 'true');
+    await new Promise(r => setTimeout(r, 55));
+    assert.equal(box3.hasAttribute('data-dad-checkpoint-located'), false);
+
+    // Busy silent inject fallback locates anchorMessageId cleanly
+    const injectOk = loadedClientModule.locateConversationCheckpoint(
+      {
+        round: 2,
+        isBot: false,
+        mode: 'inject',
+        anchorMessageId: 'm-asst-1',
+        header: '[定时巡检 · 第 2 次巡检跟进提醒]',
+      },
+      { doc: mockDoc, flashMs: 0 },
+    );
+    assert.equal(injectOk, true);
+    assert.equal(box2.getAttribute('data-dad-checkpoint-located'), 'true');
+    loadedClientModule.clearLocatedCheckpointFlash();
+
+    let notFoundCalled = false;
+    const missingOk = loadedClientModule.locateConversationCheckpoint(
+      { round: 9, isBot: true, mode: 'steer', header: '[自动推进 Bot · 第 9 步任务安排]' },
+      { doc: mockDoc, onNotFound: () => { notFoundCalled = true; } },
+    );
+    assert.equal(missingOk, false);
+    assert.equal(notFoundCalled, true);
 
     // Verify top-level "督导" tab renders 4-dot guardrail strip, default-open aligned rule fields & bottom collapsible drawer
     const supHtml = renderToStaticMarkup(
@@ -456,9 +624,10 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.equal(steered.length, 1);
     assert.match(steered[0].content[0].text, /<debate_execution_handoff/);
 
-    // Emit subagent event and verify `/agents-debate/api/rpc` `overview` returns full-link sessionOrchestration
+    // Emit subagent & sidechat events and verify `/agents-debate/api/rpc` `overview` separates sidechats from subagents
     for (const fn of sessionListeners) {
       fn(sessionMap.get('sub-exp-1'), { type: 'turn/start', data: { turn: 1 } });
+      fn(sessionMap.get('side-qa-1'), { type: 'turn/start', data: { turn: 1 } });
     }
     const rpcRoute = registeredRoutes.get('/agents-debate/api/rpc');
     let overviewStatus = 0;
@@ -481,12 +650,17 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.equal(overviewJson.sessionOrchestration?.main?.id, 'sess-e2e');
     assert.equal(overviewJson.sessionOrchestration?.main?.title, '重构支付网关');
     assert.ok(overviewJson.sessionOrchestration?.main?.recentTools?.includes('read_file'));
+    assert.equal(overviewJson.sessionOrchestration?.sidechats?.length, 1);
+    assert.equal(overviewJson.sessionOrchestration?.sidechats?.[0]?.id, 'side-qa-1');
+    assert.equal(overviewJson.sessionOrchestration?.sidechats?.[0]?.title, '核对幂等重试边界');
+    assert.equal(overviewJson.sessionOrchestration?.sidechats?.[0]?.turnCount, 1);
     assert.equal(overviewJson.sessionOrchestration?.subagents?.length, 1);
     assert.equal(overviewJson.sessionOrchestration?.subagents?.[0]?.id, 'sub-exp-1');
     assert.equal(overviewJson.sessionOrchestration?.subagents?.[0]?.agentPreset, 'explore');
     assert.equal(overviewJson.sessionOrchestration?.subagents?.[0]?.isTurnActive, true);
     assert.ok(overviewJson.sessionOrchestration?.events?.some(e => e.kind === 'handoff'));
     assert.ok(overviewJson.sessionOrchestration?.events?.some(e => e.kind === 'subagent-start'));
+    assert.ok(overviewJson.sessionOrchestration?.events?.some(e => e.kind === 'sidechat-start' && e.unit === 'sidechat'));
   } finally {
     await rm(tmpCwd, { recursive: true, force: true });
   }

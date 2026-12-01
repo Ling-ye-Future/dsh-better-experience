@@ -3,6 +3,8 @@ import {
   ACTIVE_DEBATE_PHASES,
   extractRecordMilestones,
   isDebatePhaseRunning,
+  isDispatchMainMessage,
+  resolveDispatchMainCheckpoint,
   summarizeDebateRecord,
 } from '../record-summary.js';
 
@@ -10,6 +12,8 @@ export {
   ACTIVE_DEBATE_PHASES,
   extractRecordMilestones,
   isDebatePhaseRunning,
+  isDispatchMainMessage,
+  resolveDispatchMainCheckpoint,
 };
 
 export const GUARDRAIL_ORDER = [
@@ -609,6 +613,7 @@ export function renderStructuredMessageText(rawText) {
  */
 export function MessageThreadFeed({
   t,
+  sessionId = '',
   introText = '',
   messages = [],
   participants = [],
@@ -619,6 +624,7 @@ export function MessageThreadFeed({
   foldedMsgIds = {},
   onToggleMsgFold,
   onOpenLinkedDebate,
+  onLocateMainCheckpoint,
   openWorkspaceFile,
 }) {
   const feedRef = useRef(null);
@@ -660,6 +666,7 @@ export function MessageThreadFeed({
         m.patrolRound
         && m.patrolRound < latestAutoRound
         && !m.linkedDebateId
+        && !isDispatchMainMessage(m)
         && !/自动避让|异常/.test(txt)
       ) {
         const ownerMsg = messages.find(
@@ -690,6 +697,9 @@ export function MessageThreadFeed({
 
       {visibleMessages.map((msg) => {
         if (msg.roleId === 'system') {
+          const mainCheckpoint = isAutoThread && typeof onLocateMainCheckpoint === 'function'
+            ? resolveDispatchMainCheckpoint(msg, { isBot: !isTimerPatrol, sessionId })
+            : null;
           return (
             <div key={msg.id} className="dad-sys-line">
               <span>{msg.text}</span>
@@ -700,6 +710,16 @@ export function MessageThreadFeed({
                   onClick={() => onOpenLinkedDebate(msg.linkedDebateId)}
                 >
                   {t('viewGroupChatBtn')}
+                </button>
+              )}
+              {mainCheckpoint && (
+                <button
+                  type="button"
+                  className="dad-btn-link dad-checkpoint-locate-btn"
+                  title={t('locateInMainTitle')}
+                  onClick={() => onLocateMainCheckpoint(mainCheckpoint)}
+                >
+                  {t('locateInMainBtn')}
                 </button>
               )}
             </div>
