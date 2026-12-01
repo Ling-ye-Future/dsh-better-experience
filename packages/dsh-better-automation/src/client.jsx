@@ -436,7 +436,7 @@ export function DebateWorkbenchPanel({
   onSubagentJump,
   t: rawT,
   defaultSubTab = 'orchestrate',
-  defaultOrchMode = 'graph',
+  defaultOrchMode,
   defaultCollabView = 'room',
   defaultSetupMode = 'tasks',
   initialActiveDebate = null,

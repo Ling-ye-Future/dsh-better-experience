@@ -264,6 +264,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(assembly.sections[0].text, /重构路由模块/);
 
     // Verify minimalist 4-tab hierarchy ("编排 | 协作 | 自动 | 督导" + icon-only Gear Presets button)
+    // and 5-mode Orchestration switcher ("干线 | 音序 | 星场 | 流图 | 列表") defaulting to Metro ("干线")
     const defaultPanelHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
@@ -275,16 +276,44 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     const idxSup = defaultPanelHtml.indexOf('>督导<');
     assert.ok(idxOrch !== -1 && idxCollab !== -1 && idxAuto !== -1 && idxSup !== -1);
     assert.ok(idxOrch < idxCollab && idxCollab < idxAuto && idxAuto < idxSup, 'Top bar must order 编排 -> 协作 -> 自动 -> 督导');
+
+    const idxMetro = defaultPanelHtml.indexOf('>干线<');
+    const idxSeq = defaultPanelHtml.indexOf('>音序<');
+    const idxSyn = defaultPanelHtml.indexOf('>星场<');
+    const idxGraph = defaultPanelHtml.indexOf('>流图<');
+    const idxList = defaultPanelHtml.indexOf('>列表<');
+    assert.ok(idxMetro !== -1 && idxSeq !== -1 && idxSyn !== -1 && idxGraph !== -1 && idxList !== -1);
+    assert.ok(
+      idxMetro < idxSeq && idxSeq < idxSyn && idxSyn < idxGraph && idxGraph < idxList,
+      'Orchestration subbar must order 干线 -> 音序 -> 星场 -> 流图 -> 列表',
+    );
     assert.match(defaultPanelHtml, /title="角色与模型预设"/);
     assert.match(defaultPanelHtml, /dad-orch-shell/);
-    assert.match(defaultPanelHtml, /dad-wf-shell/);
-    assert.match(defaultPanelHtml, /dad-wf-edges/);
-    assert.match(defaultPanelHtml, /dad-wf-node/);
-    assert.match(defaultPanelHtml, />流图</);
-    assert.match(defaultPanelHtml, />列表</);
+    assert.match(defaultPanelHtml, /data-orch-mode="metro"/);
+    assert.match(defaultPanelHtml, /dad-metro-svg/);
+    assert.match(defaultPanelHtml, /dad-hud-bar/);
+    assert.match(defaultPanelHtml, /rotate\(45 /);
     assert.match(defaultPanelHtml, /主对话/);
     assert.match(defaultPanelHtml, /独立执行督导/);
     assert.match(defaultPanelHtml, />事件流</);
+
+    // Verify saved localStorage preference restores last selected orchestration mode when defaultOrchMode is omitted
+    sandbox.window.localStorage = {
+      getItem: k => (k === 'dsh-automation:v1:orch-view-mode' ? 'sequencer' : null),
+      setItem: () => {},
+    };
+    try {
+      const rememberedSeqHtml = renderToStaticMarkup(
+        React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+          sessionId: 'sess-e2e',
+        }),
+      );
+      assert.match(rememberedSeqHtml, /data-orch-mode="sequencer"/);
+      assert.match(rememberedSeqHtml, /dad-seq-wrap/);
+      assert.match(rememberedSeqHtml, /dad-seq-now-pill[^>]*>NOW</);
+    } finally {
+      delete sandbox.window.localStorage;
+    }
 
     // Verify "协作" tab hosts pure multi-agent setup ("自由分工 | 预设阵容") without single-agent Patrol clutter
     const collabHtml = renderToStaticMarkup(
@@ -321,9 +350,11 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     const draggedOrchHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
+        defaultOrchMode: 'graph',
         initialCustomNodePos: { 'v:main:hub': { x: 48, y: 164 } },
       }),
     );
+    assert.match(draggedOrchHtml, /dad-wf-shell/);
     assert.match(draggedOrchHtml, /left:48px;top:164px/);
     assert.match(draggedOrchHtml, />重排</);
     assert.match(draggedOrchHtml, /dad-wf-node-open/);
@@ -331,6 +362,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     const negOrchHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
+        defaultOrchMode: 'graph',
         initialCustomNodePos: { 'v:main:hub': { x: -80, y: -40 } },
       }),
     );
@@ -370,18 +402,25 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.doesNotMatch(autoLiveHtml, /已完成核查/);
 
     // Verify Orchestration graph & list place Side Chats ABOVE Main Session and delegated Subagents BELOW Main Session (empty state renders neither)
-    assert.doesNotMatch(defaultPanelHtml, /data-kind="sidechat"/);
-    assert.doesNotMatch(defaultPanelHtml, /data-kind="subagent"/);
+    const emptyGraphHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'graph',
+      }),
+    );
+    assert.doesNotMatch(emptyGraphHtml, /data-kind="sidechat"/);
+    assert.doesNotMatch(emptyGraphHtml, /data-kind="subagent"/);
 
     const sampleSessionOrch = {
-      main: { id: 'sess-e2e', title: '重构支付网关', isTurnActive: false, turnCount: 2, recentTools: ['read_file'] },
+      main: { id: 'sess-e2e', title: '重构支付网关', isTurnActive: false, turnCount: 2, recentTools: ['read_file', 'run_code', 'run_code', 'run_code'] },
       sidechats: [{ id: 'side-qa-1', parentSession: 'sess-e2e', title: '核对幂等重试边界', isTurnActive: false, turnCount: 1 }],
-      subagents: [{ id: 'sub-exp-1', parentSession: 'sess-e2e', agentPreset: 'explore', title: '扫描路由引用', isTurnActive: true, turnCount: 1 }],
+      subagents: [{ id: 'sub-exp-1', parentSession: 'sess-e2e', agentPreset: 'explore', title: '``扫描路由引用``', isTurnActive: true, turnCount: 1 }],
       events: [],
     };
     const populatedGraphHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {
         sessionId: 'sess-e2e',
+        defaultOrchMode: 'graph',
         betterSidebar: { openTab() {} },
         onSubagentJump: () => {},
         initialSessionOrch: sampleSessionOrch,
@@ -398,8 +437,60 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.ok(sideTop < mainTop, `sidechat (${sideTop}) must sit above main (${mainTop})`);
     assert.ok(mainTop < subTop, `subagent (${subTop}) must sit below main (${mainTop})`);
     assert.match(populatedGraphHtml, /侧边对话 · 核对幂等重试边界/);
+    assert.match(populatedGraphHtml, /run_code ×3/);
+    assert.doesNotMatch(populatedGraphHtml, /``扫描路由引用``/);
+    assert.match(populatedGraphHtml, /dad-filter-chip[^>]*>仅活跃</);
     assert.match(populatedGraphHtml, /aria-label="查看 侧边对话 · 核对幂等重试边界"/);
     assert.match(populatedGraphHtml, /aria-label="查看 explore · 扫描路由引用"/);
+
+    // Verify Metro, Sequencer, and Synapse views + automatic >2 completed history archiving
+    const archiveRichOrch = {
+      main: { id: 'sess-e2e', title: '测试更好的自动化插件', isTurnActive: false, turnCount: 4, recentTools: ['run_code', 'run_code', 'run_code'] },
+      sidechats: [{ id: 'side-1', parentSession: 'sess-e2e', title: '主会话这是能正常工作的吗', isTurnActive: false, turnCount: 1 }],
+      subagents: [
+        { id: 'sub-done-1', parentSession: 'sess-e2e', agentPreset: 'collaboration-prompt', title: '``协同审阅一``', isTurnActive: false, turnCount: 1 },
+        { id: 'sub-done-2', parentSession: 'sess-e2e', agentPreset: 'explore', title: '扫描二', isTurnActive: false, turnCount: 1 },
+        { id: 'sub-done-3', parentSession: 'sess-e2e', agentPreset: 'explore', title: '扫描三', isTurnActive: false, turnCount: 1 },
+        { id: 'sub-done-4', parentSession: 'sess-e2e', agentPreset: 'explore', title: '扫描四', isTurnActive: false, turnCount: 1 },
+      ],
+      events: [],
+    };
+    const metroArchiveHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'metro',
+        initialSessionOrch: archiveRichOrch,
+      }),
+    );
+    assert.match(metroArchiveHtml, /dad-metro-svg/);
+    assert.match(metroArchiveHtml, /已完成并合流/);
+    assert.match(metroArchiveHtml, /已归档 子代理 ×2/);
+    assert.match(metroArchiveHtml, /run_code ×3/);
+
+    const seqModeHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'sequencer',
+        initialSessionOrch: archiveRichOrch,
+      }),
+    );
+    assert.match(seqModeHtml, /dad-seq-wrap/);
+    assert.match(seqModeHtml, />自动驱动</);
+    assert.match(seqModeHtml, />派生分支</);
+    assert.match(seqModeHtml, />群聊与督导</);
+    assert.match(seqModeHtml, />候场与护栏</);
+
+    const synModeHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'synapse',
+        initialSessionOrch: archiveRichOrch,
+      }),
+    );
+    assert.match(synModeHtml, /dad-syn-stage/);
+    assert.match(synModeHtml, /dad-syn-arc/);
+    assert.match(synModeHtml, /dad-syn-orb/);
+    assert.match(synModeHtml, /已归档 子代理 ×2/);
 
     const populatedListHtml = renderToStaticMarkup(
       React.createElement(loadedClientModule.DebateWorkbenchPanel, {

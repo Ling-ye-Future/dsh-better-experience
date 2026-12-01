@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  NovelOrchestrationSurface,
+  OrchNodeActions,
+  buildOrchestrationModel,
+  cleanDisplayTitle,
+  isNodeActionable,
+  openOrchestrationNode,
+  summarizeToolTrail,
+} from './orch-views.jsx';
+import {
   CountdownBadge,
   formatShortTime,
   getDebatePhaseLabel,
@@ -7,17 +16,36 @@ import {
   useDismissiblePopover,
 } from './shared.jsx';
 
-const BASE_ACTIONABLE_KINDS = new Set(['bot', 'patrol', 'group', 'supervise']);
+const ORCH_MODE_STORAGE_KEY = 'dsh-automation:v1:orch-view-mode';
+const VALID_ORCH_MODES = new Set(['metro', 'sequencer', 'synapse', 'graph', 'list']);
 
-function isNodeActionable(node) {
-  if (!node) return false;
-  if (BASE_ACTIONABLE_KINDS.has(node.kind)) return true;
-  return Boolean(node.actionable);
+function readInitialOrchMode(explicitMode) {
+  if (explicitMode && VALID_ORCH_MODES.has(explicitMode)) return explicitMode;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(ORCH_MODE_STORAGE_KEY);
+      if (saved && VALID_ORCH_MODES.has(saved)) return saved;
+    }
+  } catch {
+    // Ignore storage read restrictions.
+  }
+  return 'metro';
+}
+
+function persistOrchMode(mode) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage && VALID_ORCH_MODES.has(mode)) {
+      window.localStorage.setItem(ORCH_MODE_STORAGE_KEY, mode);
+    }
+  } catch {
+    // Ignore storage write restrictions.
+  }
 }
 
 function buildWorkflowGraph({
   t,
   vertical,
+  activeOnly = false,
   containerWidth,
   activeCollabId,
   activeAutoId,
@@ -36,7 +64,15 @@ function buildWorkflowGraph({
   contractSourceId,
 }) {
   const triggerNodes = [];
-  if (triggerItems.length === 0) {
+  const filteredTriggers = activeOnly
+    ? triggerItems.filter((it) => {
+      const isLive = Boolean(it.running || it.patrolEnabled);
+      const isDone = !isLive && (it.lastVerdict === 'DONE' || (it.patrolMaxRuns > 0 && (it.patrolRunCount ?? 0) >= it.patrolMaxRuns));
+      return !isDone;
+    })
+    : triggerItems;
+
+  if (filteredTriggers.length === 0) {
     triggerNodes.push({
       id: 'trigger:empty',
       kind: 'placeholder',
@@ -48,19 +84,21 @@ function buildWorkflowGraph({
       detail: t('orchEmptyTriggerSub'),
     });
   } else {
-    for (const item of triggerItems) {
+    for (const item of filteredTriggers) {
       const isLive = Boolean(item.running || item.patrolEnabled);
-      const hasCountdown = !item.running && item.lastVerdict !== 'DONE' && !item.isBot && item.patrolEnabled;
+      const isDone = !isLive && (item.lastVerdict === 'DONE' || (item.patrolMaxRuns > 0 && (item.patrolRunCount ?? 0) >= item.patrolMaxRuns));
+      const hasCountdown = !item.running && !isDone && !item.isBot && item.patrolEnabled;
       const runRatio = `${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || (item.isBot ? 10 : 15)}`;
       const subText = item.running
         ? t(item.isBot ? 'phaseBotRunning' : 'phasePatrolRunning')
-        : item.lastVerdict === 'DONE'
+        : isDone
           ? `${t('orchDoneTag')} · ${item.patrolRunCount ?? 0}/${item.patrolMaxRuns || 10}`
           : item.isBot
             ? `${t('orchUnitBot')} · ${runRatio}`
             : item.patrolEnabled
               ? runRatio
               : t('phasePatrolIdle');
+      const cleanTopic = cleanDisplayTitle(item.topic) || t(item.isBot ? 'botAgentName' : 'patrolAgentName');
 
       triggerNodes.push({
         id: `trigger:${item.id}`,
@@ -68,7 +106,7 @@ function buildWorkflowGraph({
         tone: isLive ? 'live' : 'idle',
         dotTone: isLive ? 'pass' : 'idle',
         current: item.id === activeAutoId,
-        title: item.topic || t(item.isBot ? 'botAgentName' : 'patrolAgentName'),
+        title: cleanTopic,
         sub: subText,
         countdownAt: hasCountdown ? (item.nextRunAt || null) : null,
         countdownSuffix: hasCountdown ? ` · ${runRatio}` : '',
@@ -81,17 +119,18 @@ function buildWorkflowGraph({
   const sidechatNodes = [];
   for (const sc of sidechats.slice(0, 6)) {
     const isSideErr = !sc.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sc.lastEndReason);
+    if (activeOnly && !sc.isTurnActive && !isSideErr) continue;
     const scStatus = sc.isTurnActive
       ? t('orchSubRunning')
       : isSideErr
         ? t('orchSubError').replace('{reason}', sc.lastEndReason)
         : t('orchSubDone');
-    const displayTitle = sc.title || t('orchSidechatUntitled');
+    const displayTitle = cleanDisplayTitle(sc.title) || t('orchSidechatUntitled');
     sidechatNodes.push({
       id: `side:${sc.id}`,
       kind: 'sidechat',
       tone: sc.isTurnActive ? 'live' : isSideErr ? 'critical' : 'idle',
-      dotTone: sc.isTurnActive ? 'pass' : isSideErr ? 'critical' : 'accent',
+      dotTone: sc.isTurnActive ? 'pass' : isSideErr ? 'critical' : 'idle',
       title: `${t('orchUnitSidechat')} · ${displayTitle}`,
       sub: `${scStatus}${sc.turnCount > 0 ? ` · #${sc.turnCount}` : ''}`,
       detail: `${t('orchUnitSidechat')} ${displayTitle} · ${scStatus}`,
@@ -101,37 +140,47 @@ function buildWorkflowGraph({
     });
   }
 
-  const toolsSummary = mainInfo?.recentTools?.length > 0
-    ? ` · ${mainInfo.recentTools.slice(-3).join(', ')}`
-    : '';
+  const dedupTools = summarizeToolTrail(mainInfo?.recentTools, 3);
+  const fullDedupTools = summarizeToolTrail(mainInfo?.recentTools, 6);
+  const toolsSummary = dedupTools.length > 0 ? ` · ${dedupTools.join(', ')}` : '';
+  const cleanMainTitle = cleanDisplayTitle(mainInfo?.title);
   const mainNode = {
     id: 'main:hub',
     kind: 'main',
     tone: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'live' : 'idle',
     dotTone: mainVerdict === 'WARN' ? 'warn' : mainVerdict === 'PASS' ? 'pass' : 'idle',
-    title: mainInfo?.title ? `${t('orchMainLabel')} · ${mainInfo.title}` : t('orchMainLabel'),
+    title: cleanMainTitle ? `${t('orchMainLabel')} · ${cleanMainTitle}` : t('orchMainLabel'),
     sub: `${mainStatusLabel}${toolsSummary}`,
-    detail: `${mainStatusLabel}${mainInfo?.recentTools?.length ? ` · ${mainInfo.recentTools.join(', ')}` : ''}`,
+    detail: `${mainStatusLabel}${fullDedupTools.length > 0 ? ` · ${fullDedupTools.join(', ')}` : ''}`,
     mainInfo,
   };
 
   const subagentNodes = [];
-  const subIdSet = new Set(subagents.slice(0, 6).map(s => s.id));
-  for (const sub of subagents.slice(0, 6)) {
+  const visibleSubs = subagents.slice(0, 6).filter((sub) => {
+    const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
+    return !activeOnly || sub.isTurnActive || isSubErr;
+  });
+  const subIdSet = new Set(visibleSubs.map(s => s.id));
+  for (const sub of visibleSubs) {
     const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
     const subStatus = sub.isTurnActive
       ? t('orchSubRunning')
       : isSubErr
         ? t('orchSubError').replace('{reason}', sub.lastEndReason)
         : t('orchSubDone');
+    const presetLabel = cleanDisplayTitle(sub.agentPreset) || 'subagent';
+    const cleanSubTitle = cleanDisplayTitle(sub.title) || sub.id.slice(0, 8);
+    const combinedTitle = cleanSubTitle.toLowerCase() === presetLabel.toLowerCase()
+      ? presetLabel
+      : `${presetLabel} · ${cleanSubTitle}`;
     subagentNodes.push({
       id: `sub:${sub.id}`,
       kind: 'subagent',
       tone: sub.isTurnActive ? 'live' : isSubErr ? 'critical' : 'idle',
       dotTone: sub.isTurnActive ? 'pass' : isSubErr ? 'critical' : 'idle',
-      title: `${sub.agentPreset || 'subagent'} · ${sub.title || sub.id.slice(0, 8)}`,
+      title: combinedTitle,
       sub: `${subStatus}${sub.turnCount > 0 ? ` · #${sub.turnCount}` : ''}`,
-      detail: `${t('orchUnitSub')} ${sub.title || sub.id} · ${subStatus}`,
+      detail: `${t('orchUnitSub')} ${combinedTitle} · ${subStatus}`,
       subagent: sub,
       isSubErr,
       actionable: Boolean(canOpenSubagent),
@@ -139,20 +188,27 @@ function buildWorkflowGraph({
   }
 
   const collabSuperviseNodes = [];
-  const visibleGroups = groupItems.slice(0, 5);
+  const visibleGroups = groupItems.slice(0, 5).filter((g) => {
+    const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
+    const gPaused = g.phase === 'paused';
+    const isDone = !gLive && !gPaused && ['completed', 'aborted'].includes(g.phase);
+    return !activeOnly || !isDone;
+  });
   for (const g of visibleGroups) {
     const gLive = Boolean(g.running || isDebatePhaseRunning(g.phase));
     const gPaused = g.phase === 'paused';
     const phaseShort = getDebatePhaseLabel(g.phase, t);
+    const cleanGroupTopic = cleanDisplayTitle(g.topic) || t('orchUnitGroup');
+    const isContractSrc = Boolean(contractSourceId && contractSourceId === g.id);
     collabSuperviseNodes.push({
       id: `group:${g.id}`,
       kind: 'group',
-      tone: gLive ? 'live' : gPaused ? 'warn' : 'idle',
-      dotTone: gLive ? 'pass' : gPaused ? 'warn' : 'accent',
+      tone: gLive ? 'live' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
+      dotTone: gLive ? 'pass' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
       current: g.id === activeCollabId,
-      title: g.topic,
+      title: cleanGroupTopic,
       sub: `${g.turnCount ?? 0}/${g.maxTurns ?? 6} · ${phaseShort}`,
-      detail: `${g.topic} (${g.membersCount || 2}) · ${phaseShort}`,
+      detail: `${cleanGroupTopic} (${g.membersCount || 2}) · ${phaseShort}`,
       group: g,
       gLive,
       gPaused,
@@ -271,7 +327,7 @@ function buildWorkflowGraph({
   const groupNodeIdSet = new Set(visibleGroups.map(g => `group:${g.id}`));
   const edges = [];
 
-  if (triggerItems.length === 0) {
+  if (filteredTriggers.length === 0) {
     edges.push({
       id: 'e_empty_main',
       from: 'trigger:empty',
@@ -281,7 +337,7 @@ function buildWorkflowGraph({
       animated: false,
     });
   } else {
-    for (const item of triggerItems) {
+    for (const item of filteredTriggers) {
       const srcId = `trigger:${item.id}`;
       const isLive = Boolean(item.running || item.patrolEnabled);
       if (item.isBot) {
@@ -327,6 +383,7 @@ function buildWorkflowGraph({
 
   for (const sc of sidechats.slice(0, 6)) {
     const isSideErr = !sc.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sc.lastEndReason);
+    if (activeOnly && !sc.isTurnActive && !isSideErr) continue;
     edges.push({
       id: `e_side_${sc.id}`,
       from: `side:${sc.id}`,
@@ -338,7 +395,7 @@ function buildWorkflowGraph({
     });
   }
 
-  for (const sub of subagents.slice(0, 6)) {
+  for (const sub of visibleSubs) {
     const isSubErr = !sub.isTurnActive && ['error', 'blocked', 'max-tokens', 'aborted'].includes(sub.lastEndReason);
     const fromId = sub.parentSession && subIdSet.has(sub.parentSession)
       ? `sub:${sub.parentSession}`
@@ -540,6 +597,7 @@ function computeEdgePath(edge, resolvedRects, vertical) {
 function WorkflowCanvas({
   t,
   busy,
+  activeOnly = false,
   customNodePos = {},
   setCustomNodePos,
   activeCollabId,
@@ -596,6 +654,7 @@ function WorkflowCanvas({
   const graph = useMemo(() => buildWorkflowGraph({
     t,
     vertical,
+    activeOnly,
     containerWidth: shellWidth,
     activeCollabId,
     activeAutoId,
@@ -615,6 +674,7 @@ function WorkflowCanvas({
   }), [
     t,
     vertical,
+    activeOnly,
     shellWidth,
     activeCollabId,
     activeAutoId,
@@ -876,15 +936,14 @@ function WorkflowCanvas({
     [graph.nodes, selectedNodeId],
   );
 
-  const openNodeTarget = (node) => {
-    if (!node) return;
-    if (node.kind === 'bot' || node.kind === 'patrol') onOpenAuto(node.item.id);
-    else if (node.kind === 'group') onOpenCollab(node.group.id);
-    else if (node.kind === 'supervise') onOpenSupervise();
-    else if (node.kind === 'sidechat' && node.sidechat) onOpenSidechat?.(node.sidechat.id, node.sidechat.title);
-    else if (node.kind === 'subagent' && node.subagent) onOpenSubagent?.(node.subagent.id, node.subagent.parentSession);
-    else if (node.kind === 'placeholder') onOpenQuickSetup('bot');
-  };
+  const openNodeTarget = node => openOrchestrationNode(node, {
+    onOpenAuto,
+    onOpenCollab,
+    onOpenSupervise,
+    onOpenSidechat,
+    onOpenSubagent,
+    onOpenQuickSetup,
+  });
 
   return (
     <div
@@ -1013,65 +1072,18 @@ function WorkflowCanvas({
               <span className="dad-label dad-truncate">{selectedNode.title}</span>
             </div>
 
-            <div className="dad-row-nowrap">
-              {(selectedNode.kind === 'bot' || selectedNode.kind === 'patrol') && (
-                <>
-                  <button
-                    type="button"
-                    className="dad-btn-ghost dad-btn-xs"
-                    disabled={busy}
-                    onClick={() => void onPatchPatrol({ enabled: !selectedNode.item.patrolEnabled }, selectedNode.item.id)}
-                  >
-                    {selectedNode.item.patrolEnabled ? t('botPauseBtn') : t('botEnableBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    className="dad-btn-ghost dad-btn-xs"
-                    disabled={busy || selectedNode.item.running}
-                    onClick={() => void onContinueDebate(1, true, selectedNode.item.id)}
-                  >
-                    {t(selectedNode.item.isBot ? 'botNowBtn' : 'patrolNowBtn')}
-                  </button>
-                </>
-              )}
-              {selectedNode.kind === 'supervise' && (
-                <>
-                  <button
-                    type="button"
-                    className="dad-btn-ghost dad-btn-xs"
-                    disabled={busy}
-                    onClick={() => void onToggleSupervise()}
-                  >
-                    {superviseState.active ? t('superviseToggleOn') : t('superviseToggleOff')}
-                  </button>
-                  <button
-                    type="button"
-                    className="dad-btn-ghost dad-btn-xs"
-                    disabled={busy || superviseState.auditing}
-                    onClick={() => void onAuditNow()}
-                  >
-                    {t('auditNowBtn')}
-                  </button>
-                </>
-              )}
-              {isNodeActionable(selectedNode) && (
-                <button
-                  type="button"
-                  className="dad-btn-link"
-                  onClick={() => openNodeTarget(selectedNode)}
-                >
-                  {t('orchOpenDetail')}
-                </button>
-              )}
-              <button
-                type="button"
-                className="dad-btn-ghost dad-btn-xs"
-                onClick={() => setSelectedNodeId('')}
-                aria-label="close"
-              >
-                ×
-              </button>
-            </div>
+            <OrchNodeActions
+              t={t}
+              busy={busy}
+              node={selectedNode}
+              superviseState={superviseState}
+              onPatchPatrol={onPatchPatrol}
+              onContinueDebate={onContinueDebate}
+              onToggleSupervise={onToggleSupervise}
+              onAuditNow={onAuditNow}
+              onOpenNode={openNodeTarget}
+              onClose={() => setSelectedNodeId('')}
+            />
           </div>
           <div className="dad-subtle">
             {selectedNode.countdownAt ? (
@@ -1092,7 +1104,7 @@ function WorkflowCanvas({
 export function OrchestrationView({
   t,
   busy,
-  defaultOrchMode = 'graph',
+  defaultOrchMode,
   customNodePos = {},
   setCustomNodePos,
   activeCollabId,
@@ -1116,11 +1128,17 @@ export function OrchestrationView({
   onToggleSupervise,
   onAuditNow,
 }) {
-  const [viewMode, setViewMode] = useState(defaultOrchMode);
+  const [viewMode, setViewMode] = useState(() => readInitialOrchMode(defaultOrchMode));
+  const [activeOnly, setActiveOnly] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const subbarRef = useRef(null);
   useDismissiblePopover(quickAddOpen, setQuickAddOpen, subbarRef);
+
+  const selectViewMode = useCallback((nextMode) => {
+    setViewMode(nextMode);
+    persistOrchMode(nextMode);
+  }, []);
 
   const triggerItems = useMemo(() => recentDebates.filter(d => d.isPatrol), [recentDebates]);
   const groupItems = useMemo(() => recentDebates.filter(d => !d.isPatrol), [recentDebates]);
@@ -1185,6 +1203,74 @@ export function OrchestrationView({
       .slice(0, 24);
   }, [sessionOrch?.events, recentDebates, recentAudits]);
 
+  const latestMainCheckpoint = useMemo(
+    () => timelineEvents.find(ev => ev.mainCheckpoint)?.mainCheckpoint || null,
+    [timelineEvents],
+  );
+
+  const orchModel = useMemo(() => buildOrchestrationModel({
+    t,
+    activeOnly,
+    maxDonePerKind: 2,
+    activeCollabId,
+    activeAutoId,
+    triggerItems,
+    groupItems,
+    mainInfo,
+    mainVerdict,
+    mainStatusLabel,
+    sidechats,
+    subagents,
+    canOpenSidechat: typeof onOpenSidechat === 'function',
+    canOpenSubagent: typeof onOpenSubagent === 'function',
+    canLocateCheckpoint: typeof onLocateMainCheckpoint === 'function',
+    latestMainCheckpoint,
+    superviseState,
+    activeVerdict,
+    contractObjective,
+    contractSourceId,
+    recentAudits,
+  }), [
+    t,
+    activeOnly,
+    activeCollabId,
+    activeAutoId,
+    triggerItems,
+    groupItems,
+    mainInfo,
+    mainVerdict,
+    mainStatusLabel,
+    sidechats,
+    subagents,
+    onOpenSidechat,
+    onOpenSubagent,
+    onLocateMainCheckpoint,
+    latestMainCheckpoint,
+    superviseState,
+    activeVerdict,
+    contractObjective,
+    contractSourceId,
+    recentAudits,
+  ]);
+
+  const handleOpenOrchNode = useCallback(node => openOrchestrationNode(node, {
+    onOpenAuto,
+    onOpenCollab,
+    onOpenSupervise,
+    onOpenSidechat,
+    onOpenSubagent,
+    onOpenQuickSetup,
+    onLocateMainCheckpoint,
+  }), [
+    onOpenAuto,
+    onOpenCollab,
+    onOpenSupervise,
+    onOpenSidechat,
+    onOpenSubagent,
+    onOpenQuickSetup,
+    onLocateMainCheckpoint,
+  ]);
+
   const unitLabelOf = (unit) => {
     if (unit === 'bot') return t('orchUnitBot');
     if (unit === 'patrol') return t('orchUnitPatrol');
@@ -1196,37 +1282,56 @@ export function OrchestrationView({
   };
 
   const latestEvent = timelineEvents[0] || null;
+  const isNovelMode = viewMode === 'metro' || viewMode === 'sequencer' || viewMode === 'synapse';
+  const mainDedupTools = useMemo(() => summarizeToolTrail(mainInfo?.recentTools, 6), [mainInfo?.recentTools]);
 
   return (
     <div className="dad-orch-shell">
       <div ref={subbarRef} className="dad-subbar">
         <div className="dad-text-switch" role="tablist">
-          <button
-            type="button"
-            className="dad-switch-btn"
-            data-active={String(viewMode === 'graph')}
-            onClick={() => setViewMode('graph')}
-          >
-            {t('orchViewGraph')}
-          </button>
-          <button
-            type="button"
-            className="dad-switch-btn"
-            data-active={String(viewMode === 'list')}
-            onClick={() => setViewMode('list')}
-          >
-            {t('orchViewList')}
-          </button>
+          {[
+            ['metro', 'orchViewMetro'],
+            ['sequencer', 'orchViewSequencer'],
+            ['synapse', 'orchViewSynapse'],
+            ['graph', 'orchViewGraph'],
+            ['list', 'orchViewList'],
+          ].map(([modeId, labelKey]) => (
+            <button
+              key={modeId}
+              type="button"
+              role="tab"
+              aria-selected={viewMode === modeId}
+              className="dad-switch-btn"
+              data-active={String(viewMode === modeId)}
+              onClick={() => selectViewMode(modeId)}
+            >
+              {t(labelKey)}
+            </button>
+          ))}
         </div>
 
-        <button
-          type="button"
-          className="dad-btn-ghost dad-btn-xs"
-          data-active={String(quickAddOpen)}
-          onClick={() => setQuickAddOpen(v => !v)}
-        >
-          {t('newQuickMenu')}
-        </button>
+        <div className="dad-row-nowrap" style={{ flex: 'none' }}>
+          {viewMode !== 'list' && (orchModel.hasAnyCompleted || activeOnly) && (
+            <button
+              type="button"
+              className="dad-filter-chip"
+              title={t('orchActiveOnlyTitle')}
+              data-active={String(activeOnly)}
+              onClick={() => setActiveOnly(v => !v)}
+            >
+              {t('orchActiveOnlyBtn')}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="dad-btn-ghost dad-btn-xs"
+            data-active={String(quickAddOpen)}
+            onClick={() => setQuickAddOpen(v => !v)}
+          >
+            {t('newQuickMenu')}
+          </button>
+        </div>
 
         {quickAddOpen && (
           <div className="dad-popover dad-popover-right" role="menu">
@@ -1256,10 +1361,24 @@ export function OrchestrationView({
         )}
       </div>
 
-      {viewMode === 'graph' ? (
+      {isNovelMode ? (
+        <NovelOrchestrationSurface
+          mode={viewMode}
+          t={t}
+          busy={busy}
+          model={orchModel}
+          superviseState={superviseState}
+          onPatchPatrol={onPatchPatrol}
+          onContinueDebate={onContinueDebate}
+          onToggleSupervise={onToggleSupervise}
+          onAuditNow={onAuditNow}
+          onOpenNode={handleOpenOrchNode}
+        />
+      ) : viewMode === 'graph' ? (
         <WorkflowCanvas
           t={t}
           busy={busy}
+          activeOnly={activeOnly}
           customNodePos={customNodePos}
           setCustomNodePos={setCustomNodePos}
           activeCollabId={activeCollabId}
@@ -1307,7 +1426,7 @@ export function OrchestrationView({
                     <div className="dad-space-between">
                       <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
                         <span className="dad-sdot" data-tone={isLive ? 'pass' : 'idle'} />
-                        <span className="dad-truncate">{item.topic}</span>
+                        <span className="dad-truncate">{cleanDisplayTitle(item.topic) || item.topic}</span>
                       </div>
                       <span className="dad-subtle dad-code">
                         {item.isBot
@@ -1332,7 +1451,7 @@ export function OrchestrationView({
             </div>
             <div className="dad-flat-row">
               {sidechats.map((sc) => {
-                const scLabel = sc.title || t('orchSidechatUntitled');
+                const scLabel = cleanDisplayTitle(sc.title) || t('orchSidechatUntitled');
                 return (
                   <div
                     key={sc.id}
@@ -1350,26 +1469,30 @@ export function OrchestrationView({
                 <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
                   <span className="dad-sdot" data-verdict={mainVerdict} />
                   <span className="dad-label dad-truncate">
-                    {t('orchMainLabel')}{mainInfo?.title ? ` · ${mainInfo.title}` : ''}
+                    {t('orchMainLabel')}{mainInfo?.title ? ` · ${cleanDisplayTitle(mainInfo.title)}` : ''}
                   </span>
                 </div>
                 <span className="dad-subtle">{mainStatusLabel}</span>
               </div>
-              {mainInfo?.recentTools?.length > 0 && (
-                <div className="dad-subtle dad-code">{mainInfo.recentTools.join(', ')}</div>
+              {mainDedupTools.length > 0 && (
+                <div className="dad-subtle dad-code">{mainDedupTools.join(', ')}</div>
               )}
 
-              {subagents.map(sub => (
-                <div
-                  key={sub.id}
-                  className={onOpenSubagent ? 'dad-space-between dad-subtle dad-flat-row-interactive' : 'dad-space-between dad-subtle'}
-                  style={{ paddingInlineStart: 11 }}
-                  onClick={onOpenSubagent ? () => onOpenSubagent(sub.id, sub.parentSession) : undefined}
-                >
-                  <span className="dad-truncate">↳ {sub.agentPreset || 'subagent'} · {sub.title || sub.id.slice(0, 8)}</span>
-                  <span>{sub.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}</span>
-                </div>
-              ))}
+              {subagents.map((sub) => {
+                const preset = cleanDisplayTitle(sub.agentPreset) || 'subagent';
+                const subTitle = cleanDisplayTitle(sub.title) || sub.id.slice(0, 8);
+                return (
+                  <div
+                    key={sub.id}
+                    className={onOpenSubagent ? 'dad-space-between dad-subtle dad-flat-row-interactive' : 'dad-space-between dad-subtle'}
+                    style={{ paddingInlineStart: 11 }}
+                    onClick={onOpenSubagent ? () => onOpenSubagent(sub.id, sub.parentSession) : undefined}
+                  >
+                    <span className="dad-truncate">↳ {preset} · {subTitle}</span>
+                    <span>{sub.isTurnActive ? t('orchSubRunning') : t('orchSubDone')}</span>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
