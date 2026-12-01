@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-automation",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "private": true,
   "description": "Better Automation: interactive Workflow orchestration canvas, Auto-Advance Bot / Patrol, multi-agent collaboration, and execution supervisor for DeepSeek Harness.",
   "type": "module",
