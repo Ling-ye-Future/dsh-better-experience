@@ -710,7 +710,7 @@ export function apply(ctx: any, rawConfig: any = {}): void {
                   column: Number(body.column) || 1,
                 });
                 if (!box) return sendJson(res, 404, { ok: false, error: 'synctex-not-found' });
-                ctrl.broadcast({ type: 'synctex-forward', box });
+                if (body.broadcast !== false) ctrl.broadcast({ type: 'synctex-forward', box });
                 return sendJson(res, 200, { ok: true, box });
               }
               case 'synctex-inverse': {

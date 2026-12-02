@@ -133,7 +133,7 @@ export const SUITE_MODULES = [
     entryId: 'exp-better-latex',
     packageName: '@local/dsh-better-latex',
     legacyNames: ['dsh-better-latex'],
-    version: pkgVersion('@local/dsh-better-latex', '0.4.0'),
+    version: pkgVersion('@local/dsh-better-latex', '0.4.1'),
     category: 'workspace',
     origin: 'new',
     requiresSidebar: true,

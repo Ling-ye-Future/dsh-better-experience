@@ -1,14 +1,31 @@
 import * as pdfjsLib from 'pdfjs-dist';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { SyncTexForwardBox, SyncTexInverseTarget } from '../shared/types.js';
 import { deliverTextToComposer, resolveLatexHostUrl } from './composer-bridge.js';
 import { DownloadIcon, FileIcon, MoonIcon, PopOutIcon, SparkleIcon } from './icons.js';
-import { getSessionLatexStore, resolvePdfWorkerUrl, toRelativePath } from './sync-bus.js';
+import { pdfManualScale, pdfWheelZoomStep } from './pdf-zoom.js';
+import { resolvePdfWorkerUrl, sameLatexPath, toRelativePath, type SessionLatexStore } from './sync-bus.js';
 
 interface PageGeometry {
   pageNumber: number;
   widthPt: number;
   heightPt: number;
+}
+
+const EMPTY_PAGES: PageGeometry[] = [];
+
+type WheelAnchor = {
+  page: string;
+  x: number;
+  y: number;
+  clientX: number;
+  clientY: number;
+};
+
+function pdfFitScale(vp: HTMLDivElement, page: PageGeometry, fitMode: 'width' | 'page'): number {
+  const widthScale = Math.max(180, vp.clientWidth - 28) / page.widthPt;
+  const heightScale = Math.max(200, vp.clientHeight - 32) / page.heightPt;
+  return Number((fitMode === 'width' ? widthScale : Math.min(widthScale, heightScale)).toFixed(3));
 }
 
 let workerInitPromise: Promise<void> | null = null;
@@ -154,21 +171,27 @@ function PdfPageCanvas(props: {
 
 export function LatexPdfViewer(props: {
   betterSidebar: any;
+  store: SessionLatexStore;
   scope: { sessionId?: string; cwd?: string };
   contexts: any[];
   path: string;
   title?: string;
   defaultDarkPaper?: boolean;
+  visible?: boolean;
+  inStudio?: boolean;
   onInverseNavigate?: (fileRel: string, line: number) => void;
   onPopOut?: () => void;
   t: (k: string) => string;
 }) {
   const {
     betterSidebar,
+    store,
     scope,
     contexts,
     path: filePath,
     defaultDarkPaper = false,
+    visible = true,
+    inStudio = false,
     onInverseNavigate,
     onPopOut,
     t,
@@ -178,12 +201,8 @@ export function LatexPdfViewer(props: {
     void ensurePdfWorkerConfigured(betterSidebar).catch(() => {});
   }, [betterSidebar]);
 
-  const store = useMemo(() => getSessionLatexStore(betterSidebar, scope), [betterSidebar, scope?.sessionId, scope?.cwd]);
-  // Standalone PDF viewer uses lazy subscription so non-LaTeX workspaces avoid SSE/fs.watch overhead
-  const subscribeStore = useMemo(
-    () => (onInverseNavigate ? store.subscribe : store.subscribeLazy),
-    [store, onInverseNavigate],
-  );
+  // Standalone PDF viewer uses lazy subscription so non-LaTeX workspaces avoid SSE/fs.watch overhead.
+  const subscribeStore = inStudio ? store.subscribe : store.subscribeLazy;
   const latexState = useSyncExternalStore(subscribeStore, store.getSnapshot, store.getSnapshot);
   const effectiveCwd = scope?.cwd || latexState.cwd;
   const relPath = useMemo(() => toRelativePath(filePath, effectiveCwd), [filePath, effectiveCwd]);
@@ -191,19 +210,30 @@ export function LatexPdfViewer(props: {
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
-  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
-  const [pages, setPages] = useState<PageGeometry[]>([]);
+  const [loadedPdf, setLoadedPdf] = useState<{
+    href: string; doc: pdfjsLib.PDFDocumentProxy; pages: PageGeometry[];
+  } | null>(null);
+  const loadedHrefRef = useRef<string | null>(null);
+  const forwardScrollRevision = useRef(0);
+  const wheelAnchorRef = useRef<WheelAnchor | null>(null);
   const [scale, setScale] = useState<number>(1.15);
   const [fitMode, setFitMode] = useState<'width' | 'page' | 'manual'>('width');
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const currentPageRef = useRef(1);
+  const scaleRef = useRef(scale);
   const [visibleSet, setVisibleSet] = useState<Set<number>>(() => new Set([1, 2]));
   const [darkPaper, setDarkPaper] = useState<boolean>(() => Boolean(defaultDarkPaper));
   const darkPaperTouchedRef = useRef(false);
   const [activeHighlight, setActiveHighlight] = useState<(SyncTexForwardBox & { key: number }) | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadFailure, setLoadFailure] = useState<{ href: string; message: string } | null>(null);
   const [selectedPdfText, setSelectedPdfText] = useState<string>('');
   const [dragShield, setDragShield] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = window.setTimeout(() => setToast(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   useEffect(() => {
     if (!darkPaperTouchedRef.current) {
@@ -226,11 +256,19 @@ export function LatexPdfViewer(props: {
     params.set('path', filePath);
     return `${resolveLatexHostUrl(betterSidebar, 'better-latex/api/pdf')}?${params.toString()}`;
   }, [betterSidebar, scope?.sessionId, filePath]);
+  const currentPdf = loadedPdf?.href === downloadHref ? loadedPdf : null;
+  const pdfDoc = currentPdf?.doc ?? null;
+  const pages = currentPdf?.pages ?? EMPTY_PAGES;
+  const loadError = loadFailure?.href === downloadHref ? loadFailure.message : null;
+  const forwardBox = inStudio ? latexState.studioForwardBox : latexState.lastForwardBox;
 
   useEffect(() => {
     let cancelled = false;
+    let restoreFrame = 0;
     const vp = viewportRef.current;
-    const savedScrollRatio = vp && vp.scrollHeight > 0 ? vp.scrollTop / vp.scrollHeight : 0;
+    const sameDocument = loadedHrefRef.current === downloadHref;
+    const savedScrollRatio = sameDocument && vp && vp.scrollHeight > 0 ? vp.scrollTop / vp.scrollHeight : 0;
+    const startedAtForwardRevision = forwardScrollRevision.current;
 
     void (async () => {
       try {
@@ -267,16 +305,20 @@ export function LatexPdfViewer(props: {
 
         const prevDoc = pdfDocRef.current;
         pdfDocRef.current = doc;
-        setLoadError(null);
-        setPages(geoms);
-        setPdfDoc(doc);
+        loadedHrefRef.current = downloadHref;
+        setLoadFailure(null);
+        setLoadedPdf({ href: downloadHref, doc, pages: geoms });
         if (prevDoc && prevDoc !== doc) {
           window.setTimeout(() => void prevDoc.destroy().catch(() => {}), 400);
         }
 
         if (savedScrollRatio > 0) {
-          requestAnimationFrame(() => {
+          restoreFrame = requestAnimationFrame(() => {
             const el = viewportRef.current;
+            const snapshot = store.getSnapshot();
+            const pendingBox = inStudio ? snapshot.studioForwardBox : snapshot.lastForwardBox;
+            if (cancelled || startedAtForwardRevision !== forwardScrollRevision.current
+              || (pendingBox && sameLatexPath(pendingBox.pdfPath, relPath, effectiveCwd))) return;
             if (el && el.scrollHeight > 0) {
               el.scrollTop = Math.round(savedScrollRatio * el.scrollHeight);
             }
@@ -284,30 +326,23 @@ export function LatexPdfViewer(props: {
         }
       } catch (err: any) {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : String(err));
+          setLoadFailure({ href: downloadHref, message: err instanceof Error ? err.message : String(err) });
         }
       }
     })();
 
     return () => {
       cancelled = true;
+      if (restoreFrame) cancelAnimationFrame(restoreFrame);
     };
-  }, [betterSidebar, downloadHref, latexState.pdfRevision, relPath]);
+  }, [betterSidebar, downloadHref, effectiveCwd, inStudio, latexState.pdfRevision, relPath, store]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const vp = viewportRef.current;
-    if (!vp || pages.length === 0 || fitMode === 'manual') return undefined;
+    if (!vp || !visible || pages.length === 0 || fitMode === 'manual') return undefined;
 
     const recomputeFit = () => {
-      const first = pages[0];
-      if (!first) return;
-      const availW = Math.max(180, vp.clientWidth - 28);
-      const availH = Math.max(200, vp.clientHeight - 32);
-      if (fitMode === 'width') {
-        setScale(Number((availW / first.widthPt).toFixed(3)));
-      } else if (fitMode === 'page') {
-        setScale(Number(Math.min(availW / first.widthPt, availH / first.heightPt).toFixed(3)));
-      }
+      if (vp.clientWidth > 0 && vp.clientHeight > 0) setScale(pdfFitScale(vp, pages[0], fitMode));
     };
 
     recomputeFit();
@@ -315,7 +350,75 @@ export function LatexPdfViewer(props: {
     const ro = new ResizeObserver(recomputeFit);
     ro.observe(vp);
     return () => ro.disconnect();
-  }, [pages, fitMode]);
+  }, [pages, fitMode, visible]);
+
+  const zoomBy = useCallback((step: number) => {
+    if (pdfManualScale(scaleRef.current, step) === scaleRef.current) return;
+    setFitMode('manual');
+    setScale(previous => pdfManualScale(previous, step));
+  }, []);
+
+  useLayoutEffect(() => {
+    scaleRef.current = scale;
+    const anchor = wheelAnchorRef.current;
+    wheelAnchorRef.current = null;
+    if (!anchor) return;
+    const vp = viewportRef.current;
+    const slot = vp?.querySelector<HTMLElement>(`[data-pdf-page="${anchor.page}"]`);
+    if (!vp || !slot) return;
+    const rect = slot.getBoundingClientRect();
+    vp.scrollLeft += rect.left + anchor.x * rect.width - anchor.clientX;
+    vp.scrollTop += rect.top + anchor.y * rect.height - anchor.clientY;
+  }, [scale, downloadHref]);
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || !visible) return undefined;
+    let frame = 0;
+    let steps = 0;
+    let latest: WheelEvent | null = null;
+
+    const onWheel = (event: WheelEvent) => {
+      const step = pdfWheelZoomStep(event);
+      if (!step) return;
+      if (event.cancelable) event.preventDefault();
+      if (pages.length === 0) return;
+      steps += step;
+      latest = event;
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const direction = Math.sign(steps);
+        steps = 0;
+        const wheel = latest;
+        latest = null;
+        if (!direction || !wheel) return;
+        if (pdfManualScale(scaleRef.current, direction) !== scaleRef.current) {
+          const slot = (wheel.target instanceof Element ? wheel.target.closest<HTMLElement>('[data-pdf-page]') : null)
+            ?? vp.querySelector<HTMLElement>(`[data-pdf-page="${currentPageRef.current}"]`);
+          const rect = slot?.getBoundingClientRect();
+          const page = slot?.dataset.pdfPage;
+          if (page && rect && rect.width > 0 && rect.height > 0) {
+            const clientX = Math.max(rect.left, Math.min(rect.right, wheel.clientX));
+            const clientY = Math.max(rect.top, Math.min(rect.bottom, wheel.clientY));
+            wheelAnchorRef.current = {
+              page, clientX, clientY,
+              x: (clientX - rect.left) / rect.width,
+              y: (clientY - rect.top) / rect.height,
+            };
+          }
+        }
+        zoomBy(direction);
+      });
+    };
+
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      vp.removeEventListener('wheel', onWheel);
+      if (frame) cancelAnimationFrame(frame);
+      wheelAnchorRef.current = null;
+    };
+  }, [pages.length, visible, zoomBy]);
 
   const handleScroll = useCallback(() => {
     const vp = viewportRef.current;
@@ -347,6 +450,7 @@ export function LatexPdfViewer(props: {
     if (bestPage > 1) nextVisible.add(bestPage - 1);
     if (bestPage < pages.length) nextVisible.add(bestPage + 1);
 
+    currentPageRef.current = bestPage;
     setCurrentPage(bestPage);
     setVisibleSet((prev) => {
       if (prev.size === nextVisible.size && [...prev].every(x => nextVisible.has(x))) return prev;
@@ -359,27 +463,35 @@ export function LatexPdfViewer(props: {
   }, [pages, scale, handleScroll]);
 
   useEffect(() => {
-    const box = latexState.lastForwardBox;
-    if (!box || pages.length === 0) return undefined;
-    const boxBase = box.pdfPath.replaceAll('\\', '/').split('/').pop()?.toLowerCase();
-    const curBase = relPath.split('/').pop()?.toLowerCase();
-    if (boxBase !== curBase) return undefined;
-
-    store.consumeForwardBox(box.nonce);
-    setActiveHighlight({ ...box, key: Date.now() });
-
-    requestAnimationFrame(() => {
-      const vp = viewportRef.current;
-      const slot = vp?.querySelector<HTMLElement>(`[data-pdf-page="${box.page}"]`);
-      if (vp && slot) {
-        const targetTop = slot.offsetTop + box.y * scale - vp.clientHeight * 0.32;
-        vp.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    const vp = viewportRef.current;
+    if (!vp || !visible || !forwardBox || vp.clientWidth === 0 || vp.clientHeight === 0
+      || !sameLatexPath(forwardBox.pdfPath, relPath, effectiveCwd)) return;
+    if (loadError || (pages.length > 0 && !pages.some(page => page.pageNumber === forwardBox.page))) {
+      if (store.consumeForwardBox(forwardBox.nonce, inStudio, relPath) && !loadError) {
+        setToast(t('syncDataUnavailable'));
       }
-    });
+      return;
+    }
+    if (pages.length === 0 || (fitMode !== 'manual' && scale !== pdfFitScale(vp, pages[0], fitMode))) return;
+    const slot = vp.querySelector<HTMLElement>(`[data-pdf-page="${forwardBox.page}"]`);
+    if (!slot || !store.consumeForwardBox(forwardBox.nonce, inStudio, relPath)) return;
 
+    forwardScrollRevision.current += 1;
+    setActiveHighlight({ ...forwardBox, key: forwardBox.nonce });
+    const targetTop = slot.offsetTop + forwardBox.y * scale - vp.clientHeight * 0.32;
+    const targetX = slot.getBoundingClientRect().left + (forwardBox.x + forwardBox.width / 2) * scale;
+    const vpRect = vp.getBoundingClientRect();
+    const left = targetX < vpRect.left || targetX > vpRect.left + vp.clientWidth
+      ? vp.scrollLeft + targetX - vpRect.left - vp.clientWidth / 2
+      : vp.scrollLeft;
+    vp.scrollTo({ top: Math.max(0, targetTop), left: Math.max(0, left), behavior: 'smooth' });
+  }, [effectiveCwd, fitMode, forwardBox, inStudio, loadError, pages, relPath, scale, store, t, visible]);
+
+  useEffect(() => {
+    if (!activeHighlight) return undefined;
     const timer = window.setTimeout(() => setActiveHighlight(null), 2800);
     return () => window.clearTimeout(timer);
-  }, [latexState.lastForwardBox, pages.length, relPath, scale, store]);
+  }, [activeHighlight]);
 
   useEffect(() => {
     const onDragStart = () => setDragShield(true);
@@ -426,7 +538,6 @@ export function LatexPdfViewer(props: {
       }
     } catch (err: any) {
       setToast(err instanceof Error ? err.message : String(err));
-      window.setTimeout(() => setToast(null), 2200);
     }
   }, [hasLatexProject, store, relPath, onInverseNavigate]);
 
@@ -475,10 +586,7 @@ export function LatexPdfViewer(props: {
           <button
             type="button"
             className="dbl-btn dbl-btn-sm"
-            onClick={() => {
-              setFitMode('manual');
-              setScale(s => Math.max(0.4, Number((s - 0.15).toFixed(2))));
-            }}
+            onClick={() => zoomBy(-1)}
           >
             −
           </button>
@@ -488,10 +596,7 @@ export function LatexPdfViewer(props: {
           <button
             type="button"
             className="dbl-btn dbl-btn-sm"
-            onClick={() => {
-              setFitMode('manual');
-              setScale(s => Math.min(3.5, Number((s + 0.15).toFixed(2))));
-            }}
+            onClick={() => zoomBy(1)}
           >
             +
           </button>
@@ -560,7 +665,7 @@ export function LatexPdfViewer(props: {
             geom={geom}
             scale={scale}
             visible={visibleSet.has(geom.pageNumber)}
-            highlightBox={activeHighlight}
+            highlightBox={activeHighlight && sameLatexPath(activeHighlight.pdfPath, relPath, effectiveCwd) ? activeHighlight : null}
             enableInverseSync={hasLatexProject}
             onInverseSyncClick={handleInverseSyncClick}
           />
@@ -578,7 +683,6 @@ export function LatexPdfViewer(props: {
               setToast(ch === 'composer' ? t('sentToChat') : t('copiedFallback'));
               setSelectedPdfText('');
               window.getSelection()?.removeAllRanges();
-              window.setTimeout(() => setToast(null), 2000);
             }}
           >
             <SparkleIcon size={11} />

@@ -249,6 +249,54 @@ writeFileSync(docBase + '.log', '(./main.tex\\nLaTeX Warning: Label(s) may have 
     assert.deepEqual(stateA.snapshot.index.citations.map(c => c.key), ['alpha2025']);
     assert.equal(stateA.snapshot.recipes[0].requiresCustomTools, true);
 
+    // Directed forward sync uses the RPC response without broadcasting to other viewers.
+    const sync = (line, extra = {}) => fetch(`${baseUrl}/better-latex/api/rpc`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'synctex-forward', sessionId: 'sess-latex', file: 'paperA/main.tex', line, ...extra }),
+    });
+    const missingSync = await sync(3, { broadcast: false });
+    assert.equal(missingSync.status, 404);
+    assert.equal((await missingSync.json()).error, 'synctex-not-found');
+
+    await writeFile(path.join(tempLatexWs, 'paperA', 'main.synctex'), [
+      'SyncTeX Version:1', 'Input:1:./main.tex', 'Output:pdf', 'Magnification:1000', 'Unit:1',
+      'X Offset:0', 'Y Offset:0', 'Content:',
+      '{1', 'h1,3:4700000,7300000:15000000,800000,0', '}',
+      '{2', 'h1,4:4700000,9000000:15000000,800000,0', '}', '',
+    ].join('\n'));
+    const streamAbort = new AbortController();
+    const deadline = setTimeout(() => streamAbort.abort(), 15000);
+    try {
+      const events = await fetch(`${baseUrl}/better-latex/api/events?sessionId=sess-latex`, { signal: streamAbort.signal });
+      assert.equal(events.status, 200);
+      const directed = await sync(3, { broadcast: false });
+      assert.equal(directed.status, 200);
+      assert.equal((await directed.json()).box.page, 1);
+      const legacy = await sync(4);
+      assert.equal(legacy.status, 200);
+      const legacyBox = (await legacy.json()).box;
+      assert.equal(legacyBox.page, 2);
+
+      const reader = events.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let firstForward;
+      while (!firstForward) {
+        const { done, value } = await reader.read();
+        assert.equal(done, false, 'expected the legacy forward SSE');
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split('\n\n');
+        buffer = frames.pop();
+        firstForward = frames.filter(frame => frame.startsWith('data: '))
+          .map(frame => JSON.parse(frame.slice(6))).find(event => event.type === 'synctex-forward');
+      }
+      assert.deepEqual(firstForward.box, legacyBox);
+    } finally {
+      clearTimeout(deadline);
+      streamAbort.abort();
+    }
+
     // 6. set-config rejects unsafe outDir traversal
     const badOutDir = await fetch(`${baseUrl}/better-latex/api/rpc`, {
       method: 'POST',

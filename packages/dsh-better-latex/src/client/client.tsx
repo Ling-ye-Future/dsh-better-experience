@@ -8,11 +8,13 @@ import { LazyPdfViewerMount, LazyTexEditorMount } from './lazy-mounts.js';
 import { LatexStudioWorkbench } from './studio-shell.js';
 import {
   disposeAllSessionStores,
+  formatForwardSyncError,
   getSessionLatexStore,
   toRelativePath,
+  WORKBENCH_TAB_ID,
 } from './sync-bus.js';
 
-export const WORKBENCH_TAB_ID = 'better-latex:workbench';
+export { WORKBENCH_TAB_ID };
 export const TEX_VIEWER_ID = 'better-latex:tex-editor';
 export const PDF_VIEWER_ID = 'better-latex:pdf-viewer';
 const LOCALE_NS = 'betterLatex';
@@ -259,7 +261,11 @@ export function apply(ctx: any): void {
           when: (actx: any) => actx.tabType === 'editor' && /\.(?:tex|ltx)$/i.test(actx.path),
           run: async (actx: any) => {
             const s = getSessionLatexStore(betterSidebar, { sessionId: actx.sessionId });
-            await s.requestForwardSync({ openSplit: true });
+            try {
+              await s.requestForwardSync({ file: actx.path, sourceHeader: true, revealWorkbench: true });
+            } catch (error) {
+              throw new Error(formatForwardSyncError(error, t));
+            }
           },
         });
         return () => {

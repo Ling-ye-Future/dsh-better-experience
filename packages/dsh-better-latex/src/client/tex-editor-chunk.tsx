@@ -27,7 +27,7 @@ import {
   formatQuotePrompt,
 } from './composer-bridge.js';
 import { PlayIcon, SparkleIcon, SyncIcon } from './icons.js';
-import { getSessionLatexStore, toRelativePath } from './sync-bus.js';
+import { formatForwardSyncError, toRelativePath, type SessionLatexStore } from './sync-bus.js';
 
 const bibtexStreamParser = StreamLanguage.define({
   startState: () => ({ inBraces: 0, inString: false }),
@@ -485,7 +485,7 @@ function mapDiagnosticsToCodeMirror(
 }
 
 export function LatexCodeEditor(props: {
-  betterSidebar: any;
+  store: SessionLatexStore;
   scope: { sessionId?: string; cwd?: string };
   contexts: any[];
   path: string;
@@ -509,7 +509,7 @@ export function LatexCodeEditor(props: {
   t: (k: string) => string;
 }) {
   const {
-    betterSidebar,
+    store,
     scope,
     contexts,
     path: filePath,
@@ -536,7 +536,6 @@ export function LatexCodeEditor(props: {
     ensureStyles('dsh-better-latex-katex', katexCss);
   }, []);
 
-  const store = useMemo(() => getSessionLatexStore(betterSidebar, scope), [betterSidebar, scope?.sessionId, scope?.cwd]);
   const latexState = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const effectiveCwd = scope?.cwd || latexState.cwd;
   const relPath = useMemo(() => toRelativePath(filePath, effectiveCwd), [filePath, effectiveCwd]);
@@ -558,6 +557,15 @@ export function LatexCodeEditor(props: {
   const [conflict, setConflict] = useState(false);
   const [selectionQuote, setSelectionQuote] = useState<{ lineStart: number; lineEnd: number; text: string } | null>(null);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
+  const bannerTimer = useRef(0);
+  const showTransientBanner = useCallback((message: string, duration = 2000) => {
+    window.clearTimeout(bannerTimer.current);
+    setBannerMsg(message);
+    bannerTimer.current = window.setTimeout(() => {
+      setBannerMsg(current => current === message ? null : current);
+    }, duration);
+  }, []);
+  useEffect(() => () => window.clearTimeout(bannerTimer.current), []);
 
   useEffect(() => {
     mtimeRef.current = mtimeMs;
@@ -643,18 +651,15 @@ export function LatexCodeEditor(props: {
       file: relPathRef.current,
       line: lineNum,
       column: colNum,
-      openSplit: !onOpenPdfRef.current,
-    }).then((box) => {
-      if (box && onOpenPdfRef.current) onOpenPdfRef.current(box.pdfPath);
-    }).catch(() => {});
-  }, [store]);
+      revealWorkbench: !onOpenPdfRef.current,
+    }).catch(error => showTransientBanner(formatForwardSyncError(error, t), 5000));
+  }, [showTransientBanner, store, t]);
 
   const handleFixDiagnostic = useCallback((diag: LatexDiagnostic) => {
     const prompt = formatDiagnosticsFixPrompt([diag], indexRef.current.rootFile);
     const channel = deliverTextToComposer(contexts, scope?.sessionId, prompt);
-    setBannerMsg(channel === 'composer' ? t('sentToChat') : t('copiedFallback'));
-    window.setTimeout(() => setBannerMsg(null), 2000);
-  }, [contexts, scope?.sessionId, t]);
+    showTransientBanner(channel === 'composer' ? t('sentToChat') : t('copiedFallback'));
+  }, [contexts, scope?.sessionId, showTransientBanner, t]);
 
   useEffect(() => {
     const container = hostDivRef.current;
@@ -777,6 +782,7 @@ export function LatexCodeEditor(props: {
     viewRef.current = view;
 
     const editorHandle = {
+      inStudio: Boolean(onOpenPdfRef.current),
       filePath,
       get relPath() {
         return relPathRef.current;
@@ -948,9 +954,8 @@ export function LatexCodeEditor(props: {
                 selectionQuote.text,
               );
               const ch = deliverTextToComposer(contexts, scope?.sessionId, prompt);
-              setBannerMsg(ch === 'composer' ? t('sentToChat') : t('copiedFallback'));
+              showTransientBanner(ch === 'composer' ? t('sentToChat') : t('copiedFallback'));
               setSelectionQuote(null);
-              window.setTimeout(() => setBannerMsg(null), 2000);
             }}
           >
             <SparkleIcon size={11} />

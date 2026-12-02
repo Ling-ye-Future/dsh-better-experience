@@ -229,7 +229,8 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
   }
 
   const suitePkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
-  assert.equal(suitePkg.version, '0.3.0');
+  const rootPkg = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
+  assert.equal(suitePkg.version, rootPkg.version);
   assert.equal(
     suitePkg.dsh.client.inject.includes('dsh-better-sidebar'),
     false,
@@ -244,11 +245,11 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
   }
 
   const distFiles = (await readdir(path.join(repoRoot, 'dist'))).filter(f => f.endsWith('.tgz')).sort();
-  assert.equal(distFiles.length, 11);
   for (const prefix of pluginDirs) {
-    const matched = distFiles.find(f => f.startsWith(`${prefix}-`) && f.endsWith('.tgz'));
-    assert.ok(matched, `Expected dist tarball for ${prefix}`);
-    const full = path.join(repoRoot, 'dist', matched);
+    const manifest = JSON.parse(await readFile(path.join(repoRoot, 'packages', prefix, 'package.json'), 'utf8'));
+    const currentArchive = `${prefix}-${manifest.version}.tgz`;
+    assert.ok(distFiles.includes(currentArchive), `Expected current release archive ${currentArchive}`);
+    const full = path.join(repoRoot, 'dist', currentArchive);
     const { stdout } = await execFileAsync('tar', ['-tzf', full]);
     assert.match(stdout, /package\/package\.json/);
     assert.match(stdout, /package\/cordis\.patch\.yml/);
@@ -322,10 +323,12 @@ test('host /better-experience/api/status reports showSettingsOverview, showCompo
 });
 
 test('built suite client bundle renders grouped settings, loading/error/disabled states, localized opener, and minimalist SuiteComposerHub', async () => {
-  const [clientCode, cssText] = await Promise.all([
+  const [clientCode, cssText, latexManifest] = await Promise.all([
     readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8'),
     readFile(path.join(pkgRoot, 'src', 'suite.css'), 'utf8'),
+    readFile(path.join(repoRoot, 'packages', 'dsh-better-latex', 'package.json'), 'utf8'),
   ]);
+  const { name: latexName, version: latexVersion } = JSON.parse(latexManifest);
   assert.doesNotMatch(cssText, /#7c3aed|#2563eb|#d97706|#16a34a|#1f2328/, 'suite.css must not use flashy tinted or mismatched hardcoded hexes');
 
   let captured;
@@ -404,7 +407,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.match(zhHtml, />文档与工作区</);
   assert.match(zhHtml, />上下文与通知</);
   assert.match(zhHtml, /@local\/dsh-better-grill@0\.2\.2/);
-  assert.match(zhHtml, /@local\/dsh-better-latex@0\.4\.0/);
+  assert.ok(zhHtml.includes(`${latexName}@${latexVersion}`), 'Suite overview shows the current LaTeX version');
   assert.match(zhHtml, /dbe-row-desc/);
   assert.match(zhHtml, /需 Better Sidebar/);
   assert.doesNotMatch(zhHtml, /class="dbe-row"[^>]*title=/);

@@ -10,7 +10,7 @@ import {
   WorkbenchIcon,
 } from './icons.js';
 import { LazyPdfViewerMount, LazyTexEditorMount } from './lazy-mounts.js';
-import { getSessionLatexStore, toRelativePath } from './sync-bus.js';
+import { getSessionLatexStore, sameLatexPath, toRelativePath } from './sync-bus.js';
 import { LatexWorkbenchPanel } from './workbench-tab.js';
 
 const LAYOUT_STORAGE_KEY = 'dsh-better-latex:studio-layout:v1';
@@ -88,10 +88,9 @@ export function LatexStudioWorkbench(props: {
   const rootRef = useRef<HTMLDivElement>(null);
   const workAreaRef = useRef<HTMLDivElement>(null);
 
-  const [containerWidth, setContainerWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1200,
-  );
-  const isNarrow = containerWidth > 0 && containerWidth < NARROW_BREAKPOINT_PX;
+  const [containerWidth, setContainerWidth] = useState(0);
+  const hasMeasuredLayout = containerWidth > 0;
+  const isNarrow = hasMeasuredLayout && containerWidth < NARROW_BREAKPOINT_PX;
 
   const [layout, setLayout] = useState<StudioLayoutPrefs>(loadLayoutPrefs);
   const [draggingDivider, setDraggingDivider] = useState<'left' | 'pdf' | null>(null);
@@ -102,6 +101,10 @@ export function LatexStudioWorkbench(props: {
     pdf: true,
   });
   const manualOverrideRef = useRef(false);
+  const editorWasShownRef = useRef(false);
+  useEffect(() => {
+    if (paneVis.editor) editorWasShownRef.current = true;
+  }, [paneVis.editor]);
 
   const [openTabs, setOpenTabs] = useState<StudioOpenFileTab[]>([]);
   const openTabsRef = useRef<StudioOpenFileTab[]>(openTabs);
@@ -110,6 +113,8 @@ export function LatexStudioWorkbench(props: {
   const [pendingJump, setPendingJump] = useState<{ relPath: string; line: number; nonce: number } | null>(null);
 
   const [manualPdfPath, setManualPdfPath] = useState<string>('');
+  const forwardPdfPathRef = useRef('');
+  const revealedForwardNonce = useRef(0);
   const autoOpenedInitialRef = useRef(false);
   const jumpNonceRef = useRef(0);
   const lastSyncedTogglesRef = useRef<string>('');
@@ -161,7 +166,7 @@ export function LatexStudioWorkbench(props: {
   }, []);
 
   useEffect(() => {
-    if (manualOverrideRef.current) return;
+    if (manualOverrideRef.current || !hasMeasuredLayout) return;
     if (isNarrow) {
       setPaneVis((prev) => {
         const activeCount = Number(prev.workbench) + Number(prev.editor) + Number(prev.pdf);
@@ -171,7 +176,7 @@ export function LatexStudioWorkbench(props: {
     } else {
       setPaneVis({ workbench: true, editor: true, pdf: true });
     }
-  }, [isNarrow]);
+  }, [hasMeasuredLayout, isNarrow]);
 
   const fetchTabFile = useCallback(async (rawRelOrAbs: string, opts: { silent?: boolean } = {}) => {
     const relPath = toRelativePath(rawRelOrAbs, store.getEffectiveCwd());
@@ -255,6 +260,7 @@ export function LatexStudioWorkbench(props: {
     const relPath = toRelativePath(rawFilePath, store.getEffectiveCwd());
     if (!relPath) return;
     if (/\.pdf$/i.test(relPath)) {
+      forwardPdfPathRef.current = '';
       setManualPdfPath(relPath);
       setPaneVis(prev => (isNarrow && !manualOverrideRef.current
         ? { workbench: false, editor: false, pdf: true }
@@ -283,15 +289,26 @@ export function LatexStudioWorkbench(props: {
     });
   }, [store, isNarrow, fetchTabFile]);
 
-  const openInStudioPdf = useCallback((pdfRel?: string) => {
+  const openInStudioPdf = useCallback((pdfRel?: string, fromSync = false) => {
     if (pdfRel) {
-      const rel = toRelativePath(pdfRel, store.getEffectiveCwd());
-      setManualPdfPath(rel === latexState.index.expectedPdfFile ? '' : rel);
+      const cwd = store.getEffectiveCwd();
+      const rel = toRelativePath(pdfRel, cwd);
+      forwardPdfPathRef.current = fromSync ? rel : '';
+      setManualPdfPath(!fromSync && latexState.index.expectedPdfFile
+        && sameLatexPath(rel, latexState.index.expectedPdfFile, cwd) ? '' : rel);
     }
     setPaneVis(prev => (isNarrow && !manualOverrideRef.current
       ? { workbench: false, editor: false, pdf: true }
-      : { ...prev, pdf: true }));
+      : prev.pdf ? prev : { ...prev, pdf: true }));
   }, [store, latexState.index.expectedPdfFile, isNarrow]);
+
+  const studioForwardBox = latexState.studioForwardBox;
+  useEffect(() => {
+    if (!visible || !hasMeasuredLayout || !studioForwardBox
+      || (revealedForwardNonce.current === studioForwardBox.nonce && paneVis.pdf)) return;
+    revealedForwardNonce.current = studioForwardBox.nonce;
+    openInStudioPdf(studioForwardBox.pdfPath, true);
+  }, [visible, hasMeasuredLayout, studioForwardBox, openInStudioPdf, paneVis.pdf]);
 
   useEffect(() => {
     if (autoOpenedInitialRef.current) return;
@@ -303,10 +320,17 @@ export function LatexStudioWorkbench(props: {
   }, [latexState.index.activeFile, latexState.index.rootFile, latexState.index.texFiles, fetchTabFile]);
 
   useEffect(() => {
-    if (manualPdfPath && latexState.index.pdfFiles.length > 0 && !latexState.index.pdfFiles.includes(manualPdfPath)) {
+    if (!manualPdfPath) return;
+    if (manualPdfPath === forwardPdfPathRef.current) {
+      const expected = latexState.index.expectedPdfFile;
+      if (!studioForwardBox && expected && sameLatexPath(manualPdfPath, expected, store.getEffectiveCwd())) {
+        forwardPdfPathRef.current = '';
+        setManualPdfPath('');
+      }
+    } else if (latexState.index.pdfFiles.length > 0 && !latexState.index.pdfFiles.includes(manualPdfPath)) {
       setManualPdfPath('');
     }
-  }, [manualPdfPath, latexState.index.pdfFiles]);
+  }, [manualPdfPath, studioForwardBox, latexState.index.expectedPdfFile, latexState.index.pdfFiles, store]);
 
   const activeStudioPdf = manualPdfPath || store.resolveDefaultTargetPdf() || '';
   const activeTab = openTabs.find(tItem => tItem.relPath === activeTabPath) ?? null;
@@ -503,10 +527,11 @@ export function LatexStudioWorkbench(props: {
 
         {showWorkArea && (
           <div className="dbl-studio-col-work" ref={workAreaRef}>
-            {paneVis.editor && (
+            {(paneVis.editor || editorWasShownRef.current) && (
               <div
                 className="dbl-studio-col-center"
                 style={{
+                  display: paneVis.editor ? undefined : 'none',
                   flex: paneVis.pdf ? `1 1 ${Math.round((1 - layout.pdfRatio) * 100)}%` : '1 1 100%',
                 }}
               >
@@ -671,6 +696,8 @@ export function LatexStudioWorkbench(props: {
                       path={activeStudioPdf}
                       title={activeStudioPdf}
                       defaultDarkPaper={pluginToggles?.defaultDarkPaper}
+                      visible={visible && hasMeasuredLayout}
+                      inStudio
                       onInverseNavigate={(fileRel: string, line: number) => openInStudioEditor(fileRel, line)}
                       onPopOut={() => store.openPdfToSide(activeStudioPdf)}
                       t={t}

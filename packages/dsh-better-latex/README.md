@@ -28,7 +28,8 @@
 | 保存文件（触发自动编译） | `Ctrl/Cmd + S` |
 | 编译 LaTeX 工程 | `Ctrl/Cmd + Alt + B` |
 | 分栏打开编译后的 PDF | `Ctrl/Cmd + Alt + V` |
-| SyncTeX 正向定位（光标 → PDF） | `Ctrl/Cmd + Alt + J` 或 `Alt + 双击` |
+| SyncTeX 正向定位（光标 → 工作台内的 PDF） | `Ctrl/Cmd + Alt + J` 或 `Alt + 双击` |
+| PDF 局部缩放（独立预览和工作台内预览均可用） | 在 PDF 阅读区 `Ctrl + 滚轮` |
 | SyncTeX 反向定位（PDF → 源码行） | 在 PDF 页面 `Ctrl/Cmd + 点击` |
 
 ## 开发与预览

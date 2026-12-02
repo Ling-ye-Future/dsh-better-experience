@@ -141,7 +141,10 @@ export function resolvePdfWorkerUrl(betterSidebar: any): Promise<string> {
   return cachedPdfWorkerUrlPromise;
 }
 
+export const WORKBENCH_TAB_ID = 'better-latex:workbench';
+
 export interface ActiveEditorHandle {
+  inStudio: boolean;
   filePath: string;
   relPath: string;
   getCursor: () => { line: number; column: number };
@@ -194,6 +197,25 @@ const DEFAULT_BUILD: BuildState = {
   logTail: '',
 };
 
+type ForwardBox = SyncTexForwardBox & { nonce: number };
+
+interface BottomTabTree {
+  tabs?: { type: string }[];
+  children?: BottomTabTree[];
+}
+
+function hasBottomWorkbench(node?: BottomTabTree): boolean {
+  return Boolean(node?.tabs?.some(tab => tab.type === WORKBENCH_TAB_ID)
+    || node?.children?.some(hasBottomWorkbench));
+}
+
+export function formatForwardSyncError(error: unknown, t: (key: string) => string): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message === 'workbench-unavailable') return t('syncWorkbenchUnavailable');
+  if (message === 'no-root-file' || message === 'synctex-not-found') return t('syncDataUnavailable');
+  return message;
+}
+
 export interface ClientSessionLatexState {
   connected: boolean;
   initialized: boolean;
@@ -207,7 +229,8 @@ export interface ClientSessionLatexState {
   pdfRevision: number;
   fileChangeRevision: number;
   lastChangedFiles: string[];
-  lastForwardBox: (SyncTexForwardBox & { nonce: number }) | null;
+  lastForwardBox: ForwardBox | null;
+  studioForwardBox: ForwardBox | null;
   activeEditorFile: string | null;
 }
 
@@ -223,6 +246,15 @@ export function toRelativePath(filePath: string, cwd?: string): string {
     return norm.slice(normCwd.length + 1);
   }
   return norm.replace(/^\.\//, '');
+}
+
+export function sameLatexPath(left: string, right: string, cwd?: string): boolean {
+  const a = toRelativePath(left, cwd);
+  const b = toRelativePath(right, cwd);
+  const windowsPath = /^(?:[A-Za-z]:|\\)/;
+  return [cwd, left, right].some(path => path && windowsPath.test(path))
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
 }
 
 export function resolveWorkspaceAbsPath(cwd: string | undefined, relOrAbs: string): string {
@@ -250,13 +282,16 @@ export class SessionLatexStore {
     fileChangeRevision: 0,
     lastChangedFiles: [],
     lastForwardBox: null,
+    studioForwardBox: null,
     activeEditorFile: null,
   };
   private listeners = new Set<() => void>();
   private eagerListeners = new Set<() => void>();
   private eventSource: EventSource | null = null;
   private activeEditor: ActiveEditorHandle | null = null;
+  private readonly sourceEditors = new Set<ActiveEditorHandle>();
   private forwardNonce = 0;
+  private forwardRequest = 0;
   private lastSentActiveTex = '';
 
   constructor(
@@ -342,9 +377,14 @@ export class SessionLatexStore {
   }
 
   registerActiveEditor(handle: ActiveEditorHandle): () => void {
+    if (!handle.inStudio) {
+      this.sourceEditors.delete(handle);
+      this.sourceEditors.add(handle);
+    }
     this.activeEditor = handle;
     this.patch({ activeEditorFile: handle.relPath });
     return () => {
+      this.sourceEditors.delete(handle);
       if (this.activeEditor === handle) {
         this.activeEditor = null;
         this.patch({ activeEditorFile: null });
@@ -356,10 +396,12 @@ export class SessionLatexStore {
     return this.activeEditor;
   }
 
-  consumeForwardBox(nonce: number): void {
-    if (this.state.lastForwardBox?.nonce === nonce) {
-      this.patch({ lastForwardBox: null });
-    }
+  consumeForwardBox(nonce: number, inStudio: boolean, pdfPath: string): boolean {
+    const key = inStudio ? 'studioForwardBox' : 'lastForwardBox';
+    const box = this.state[key];
+    if (box?.nonce !== nonce || !sameLatexPath(box.pdfPath, pdfPath, this.getEffectiveCwd())) return false;
+    this.patch({ [key]: null });
+    return true;
   }
 
   applySnapshot(snap: LatexSessionSnapshot): void {
@@ -547,24 +589,50 @@ export class SessionLatexStore {
     if (res?.snapshot) this.applySnapshot(res.snapshot);
   }
 
-  async requestForwardSync(opts?: { file?: string; line?: number; column?: number; openSplit?: boolean }): Promise<SyncTexForwardBox | null> {
-    const ed = this.activeEditor;
-    const file = opts?.file || ed?.relPath || this.state.index.activeFile || this.state.index.rootFile;
-    if (!file) return null;
-    const cursor = ed && ed.relPath === file ? ed.getCursor() : { line: 1, column: 1 };
+  async requestForwardSync(opts?: {
+    file?: string;
+    line?: number;
+    column?: number;
+    sourceHeader?: boolean;
+    revealWorkbench?: boolean;
+  }): Promise<void> {
+    const request = ++this.forwardRequest;
+    const scope = this.getEffectiveScope();
+    const canOpenWorkbench = () => typeof this.betterSidebar?.openTab === 'function'
+      && this.betterSidebar.isTabEnabled?.(WORKBENCH_TAB_ID) !== false;
+    if (opts?.revealWorkbench && !canOpenWorkbench()) throw new Error('workbench-unavailable');
+
+    const file = opts?.file || this.activeEditor?.relPath || this.state.index.activeFile || this.state.index.rootFile;
+    if (!file) throw new Error('no-root-file');
+    const matchesFile = (ed: ActiveEditorHandle) => sameLatexPath(ed.filePath, file, scope.cwd);
+    const ed = opts?.sourceHeader
+      ? [...this.sourceEditors].reverse().find(matchesFile)
+      : this.activeEditor;
+    const cursor = ed && matchesFile(ed) ? ed.getCursor() : { line: 1, column: 1 };
     const line = opts?.line ?? cursor.line;
     const column = opts?.column ?? cursor.column;
 
-    const res = await this.rpc<{ box: SyncTexForwardBox }>('synctex-forward', { file, line, column });
-    if (res?.box) {
-      this.forwardNonce += 1;
-      this.patch({ lastForwardBox: { ...res.box, nonce: this.forwardNonce } });
-      if (opts?.openSplit !== false) {
-        this.openPdfToSide(res.box.pdfPath);
-      }
-      return res.box;
+    let res;
+    try {
+      res = await this.rpc<{ box: SyncTexForwardBox }>('synctex-forward', {
+        file: toRelativePath(file, scope.cwd), line, column, broadcast: false,
+      });
+    } catch (error) {
+      if (request !== this.forwardRequest) return;
+      throw error;
     }
-    return null;
+    if (request !== this.forwardRequest) return;
+    if (!res?.box) throw new Error('synctex-not-found');
+    if (opts?.revealWorkbench) {
+      if (!canOpenWorkbench()) throw new Error('workbench-unavailable');
+      const snap = this.betterSidebar.getSnapshot?.();
+      const reuseBottom = snap?.sessionId === scope.sessionId && hasBottomWorkbench(snap?.state?.bottomSplits);
+      this.betterSidebar.openTab(
+        { type: WORKBENCH_TAB_ID, ...(reuseBottom ? { target: 'bottom' } : {}) },
+        scope.sessionId ? scope : undefined,
+      );
+    }
+    this.patch({ studioForwardBox: { ...res.box, nonce: ++this.forwardNonce } });
   }
 
   resolveDefaultTargetPdf(): string | null {
@@ -594,6 +662,9 @@ export class SessionLatexStore {
   }
 
   dispose(): void {
+    this.forwardRequest += 1;
+    this.sourceEditors.clear();
+    this.activeEditor = null;
     this.disconnectStream();
     this.listeners.clear();
     this.eagerListeners.clear();

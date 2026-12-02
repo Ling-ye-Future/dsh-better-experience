@@ -16,7 +16,7 @@ import {
   SyncIcon,
   WordCountIcon,
 } from './icons.js';
-import { getSessionLatexStore } from './sync-bus.js';
+import { formatForwardSyncError, getSessionLatexStore } from './sync-bus.js';
 
 type TopNavKey = 'build' | 'problems' | 'citations';
 
@@ -73,10 +73,11 @@ function CollapsibleDrawer(props: {
   title: string;
   badge?: ReactNode;
   rightSlot?: ReactNode;
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <section className={`dbl-accordion ${props.open ? 'is-open' : ''}`}>
+    <section className={`dbl-accordion${props.open ? ' is-open' : ''}${props.className ? ` ${props.className}` : ''}`}>
       <div
         className="dbl-accordion-header"
         role="button"
@@ -98,7 +99,7 @@ function CollapsibleDrawer(props: {
           {props.badge}
         </div>
         {props.rightSlot && (
-          <div onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+          <div className="dbl-accordion-right" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
             {props.rightSlot}
           </div>
         )}
@@ -484,11 +485,8 @@ export function LatexWorkbenchPanel(props: {
                   disabled={!state.index.rootFile}
                   onClick={() =>
                     void store
-                      .requestForwardSync({ openSplit: !onOpenPdfInStudio })
-                      .then((box) => {
-                        if (box && onOpenPdfInStudio) onOpenPdfInStudio(box.pdfPath);
-                      })
-                      .catch(e => setToast(e.message))
+                      .requestForwardSync({ revealWorkbench: !onOpenPdfInStudio })
+                      .catch(error => setToast(formatForwardSyncError(error, t)))
                   }
                 >
                   <SyncIcon size={13} />
@@ -575,10 +573,11 @@ export function LatexWorkbenchPanel(props: {
                 setOutlineOpen(next);
               }}
               title={t('navOutline')}
+              className="dbl-outline-drawer"
               badge={<span className="dbl-pill-count">{flattenedOutline.length}</span>}
               rightSlot={
                 state.index.rootFile ? (
-                  <span className="dbl-tree-meta">{state.index.rootFile}</span>
+                  <span className="dbl-tree-meta" title={state.index.rootFile}>{state.index.rootFile}</span>
                 ) : undefined
               }
             >

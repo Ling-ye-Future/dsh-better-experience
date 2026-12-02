@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { loadLatexChunk } from './sync-bus.js';
+import { getSessionLatexStore, loadLatexChunk } from './sync-bus.js';
 
 export function LazyTexEditorMount(props: Record<string, any>) {
   const [ChunkComp, setChunkComp] = useState<any>(null);
@@ -25,7 +25,7 @@ export function LazyTexEditorMount(props: Record<string, any>) {
       </div>
     );
   }
-  return <ChunkComp {...props} />;
+  return <ChunkComp {...props} store={getSessionLatexStore(props.betterSidebar, props.scope)} />;
 }
 
 export function LazyPdfViewerMount(props: Record<string, any>) {
@@ -52,5 +52,5 @@ export function LazyPdfViewerMount(props: Record<string, any>) {
       </div>
     );
   }
-  return <ChunkComp {...props} />;
+  return <ChunkComp {...props} store={getSessionLatexStore(props.betterSidebar, props.scope)} />;
 }
