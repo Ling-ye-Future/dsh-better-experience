@@ -478,11 +478,14 @@ window.__ModuleLoader__.load({
       .brssh-arrow[data-open=true] svg{transform:rotate(90deg)}
       @media (prefers-reduced-motion:reduce){.brssh-arrow svg{transition:none}}
       .brssh-tree-note p{margin:2px 0 4px;font-size:11px}
-      .brssh-editor-head{display:flex;align-items:center;gap:6px;margin-bottom:8px;min-width:0}
+      .brssh-editor-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;min-width:0}
+      .brssh-editor-id{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow:hidden}
       .brssh-editor-head code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-      .brssh-editor{display:flex;flex:1 1 auto;min-height:100px;overflow:auto;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:8px;font:12px/20px var(--ds-font-family-code,ui-monospace,monospace);background:var(--dsw-alias-bg-layer-1)}
-      .brssh-editor pre{flex:none;align-self:flex-start;margin:0;padding:6px 8px 6px 8px;border-right:1px solid var(--dsw-alias-border-l1,var(--dsw-alias-border-l3));color:var(--dsw-alias-label-secondary);user-select:none;text-align:right;white-space:pre;font:inherit}
-      .brssh-editor textarea{box-sizing:border-box;flex:1;min-width:0;align-self:flex-start;padding:6px 8px;margin:0;border:0;resize:none;color:inherit;background:transparent;font:inherit;white-space:pre;overflow:auto;scrollbar-width:thin}
+      .brssh-editor-meta{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}
+      .brssh-dirty-pill{display:inline-flex;align-items:center;gap:4px;flex:none;padding:1px 7px;border-radius:999px;font-size:11px;line-height:1.4;border:1px solid var(--dsw-alias-state-business-primary);background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-state-business-primary);white-space:nowrap}
+      .brssh-editor{display:flex;flex:1 1 0;min-height:140px;overflow:hidden;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:8px;font:12px/20px var(--ds-font-family-code,ui-monospace,monospace);background:var(--dsw-alias-bg-layer-1)}
+      .brssh-editor pre{box-sizing:border-box;flex:none;align-self:stretch;min-height:0;margin:0;padding:6px 8px 24px;border-right:1px solid var(--dsw-alias-border-l1,var(--dsw-alias-border-l3));color:var(--dsw-alias-label-secondary);user-select:none;text-align:right;white-space:pre;font:inherit;overflow:hidden}
+      .brssh-editor textarea{box-sizing:border-box;flex:1;min-width:0;min-height:0;height:auto;align-self:stretch;padding:6px 8px 24px;margin:0;border:0;resize:none;color:inherit;background:transparent;font:inherit;white-space:pre;overflow:auto;scrollbar-width:thin}
       .brssh-editor textarea:focus{outline:none}
       .brssh-stack{overflow:hidden}
       .brssh-child{display:flex;flex:1;min-height:0;min-width:0}
@@ -540,6 +543,11 @@ window.__ModuleLoader__.load({
       .brssh-compact-actions{display:inline-flex;align-items:center;gap:4px;flex:none}
       .brssh .brssh-access-pill{min-height:24px;padding:2px 8px;font-size:11.5px;gap:4px}
       .brssh-dirty-dot{display:inline-block;margin-right:4px;color:var(--dsw-alias-state-business-primary,#22c55e);font-weight:700;line-height:1}
+      .brssh-steps{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:7px 10px;margin-bottom:8px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+      .brssh-step{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;line-height:1.45;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l3));color:var(--dsw-alias-label-secondary);white-space:nowrap}
+      .brssh-step[data-state=active]{border-color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-state-business-primary);font-weight:600}
+      .brssh-step[data-state=done]{border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.12);color:#22c55e;font-weight:500}
+      .brssh-step-sep{color:var(--dsw-alias-label-tertiary,#8b949e);font-size:11px;user-select:none}
     `;
     const pluginCssId = 'dsh-better-ssh';
     function ensurePluginStyles() {
@@ -1147,6 +1155,62 @@ window.__ModuleLoader__.load({
       return { ...doc, version: result.version, size: byteLength(doc.text) };
     }
 
+    function lineAtOffset(text, offset) {
+      let line = 0;
+      const end = Math.min(text.length, Math.max(0, offset));
+      for (let p = text.indexOf('\n'); p >= 0 && p < end; p = text.indexOf('\n', p + 1)) line++;
+      return line;
+    }
+
+    function measureEditorMetrics(areaEl, gutterEl, lineCount) {
+      let lineHeight = 20;
+      let paddingTop = 6;
+      let paddingBottom = 24;
+      let charWidth = 7.2;
+      if (areaEl && typeof getComputedStyle === 'function') {
+        try {
+          const style = getComputedStyle(areaEl);
+          const parsedLh = Number.parseFloat(style?.lineHeight);
+          if (Number.isFinite(parsedLh) && parsedLh > 0) lineHeight = parsedLh;
+          const parsedPt = Number.parseFloat(style?.paddingTop);
+          if (Number.isFinite(parsedPt) && parsedPt >= 0) paddingTop = parsedPt;
+          const parsedPb = Number.parseFloat(style?.paddingBottom);
+          if (Number.isFinite(parsedPb) && parsedPb >= 0) paddingBottom = parsedPb;
+          const parsedFs = Number.parseFloat(style?.fontSize);
+          if (Number.isFinite(parsedFs) && parsedFs > 0) charWidth = parsedFs * 0.6;
+        } catch { /* fallback in non-DOM test environments */ }
+      }
+      if (gutterEl && Number.isSafeInteger(lineCount) && lineCount > 0) {
+        const contentHeight = (gutterEl.scrollHeight || 0) - paddingTop - paddingBottom;
+        if (contentHeight > 0) {
+          const measured = contentHeight / lineCount;
+          if (Number.isFinite(measured) && measured >= 8 && measured <= 80) lineHeight = measured;
+        }
+      }
+      return { lineHeight, paddingTop, paddingBottom, charWidth };
+    }
+
+    function scrollEditorTo(areaEl, gutterEl, viewportEl, row, col = 0, lineCount = 1) {
+      const scroller = areaEl ?? viewportEl;
+      if (!scroller) return null;
+      const { lineHeight, paddingTop, charWidth } = measureEditorMetrics(areaEl, gutterEl, lineCount);
+      const clientHeight = scroller.clientHeight || 0;
+      const clientWidth = scroller.clientWidth || 0;
+      const contextOffset = clientHeight > lineHeight * 2 ? (clientHeight - lineHeight) * 0.25 : 0;
+      const top = Math.max(0, Math.round(paddingTop + Math.max(0, row) * lineHeight - contextOffset));
+      let left = 0;
+      if (col > 0 && clientWidth > 0) {
+        const colPx = col * charWidth;
+        if (colPx > clientWidth - 64) left = Math.max(0, Math.round(colPx - clientWidth * 0.4));
+      } else if (col > 80 && clientWidth === 0) {
+        left = Math.max(0, Math.round((col - 40) * charWidth));
+      }
+      if (typeof scroller.scrollTo === 'function') scroller.scrollTo(left, top);
+      else { scroller.scrollTop = top; scroller.scrollLeft = left; }
+      if (gutterEl) gutterEl.scrollTop = scroller.scrollTop ?? top;
+      return { top, left, lineHeight };
+    }
+
     function TextEditor({ runtime, t, scope, target, landing }) {
       const { api, drafts } = runtime;
       const scopedTarget = useMemo(() => ({ ...target, sessionId: scope.sessionId }), [scope.sessionId, target]);
@@ -1159,9 +1223,11 @@ window.__ModuleLoader__.load({
       const [reload, setReload] = useState(false);
       const [query, setQuery] = useState('');
       const [match, setMatch] = useState(null);
+      const [activeLine, setActiveLine] = useState(1);
       const life = useRef();
       const lock = useRef(false);
       const area = useRef();
+      const gutterRef = useRef();
       const viewport = useRef();
       const findInput = useRef();
       const nextFrom = useRef(0);
@@ -1207,8 +1273,11 @@ window.__ModuleLoader__.load({
           setDoc({ ...page, large: page.size > editLimit, line: 1 });
           setReload(false);
           setMatch(null);
+          setActiveLine(1);
           nextFrom.current = 0;
-          viewport.current?.scrollTo(0, 0);
+          if (area.current) area.current.scrollTo?.(0, 0);
+          else viewport.current?.scrollTo?.(0, 0);
+          if (gutterRef.current) gutterRef.current.scrollTop = 0;
         });
       }
       useEffect(() => {
@@ -1222,12 +1291,18 @@ window.__ModuleLoader__.load({
           const page = await readPage(api, scopedTarget, doc.nextOffset, doc.version, signal);
           if (signal.aborted) return;
           if (page.size !== doc.size) fail('conflict');
-          setDoc({ ...page, large: doc.large, line: doc.large ? doc.line + lines - 1 : 1,
+          const baseLine = doc.large ? doc.line + lines - 1 : 1;
+          setDoc({ ...page, large: doc.large, line: baseLine,
             text: doc.large ? page.text : doc.text + page.text });
           setFailure(null);
           setMatch(null);
           nextFrom.current = 0;
-          if (doc.large) viewport.current?.scrollTo(0, 0);
+          if (doc.large) {
+            setActiveLine(baseLine);
+            if (area.current) area.current.scrollTo?.(0, 0);
+            else viewport.current?.scrollTo?.(0, 0);
+            if (gutterRef.current) gutterRef.current.scrollTop = 0;
+          }
         });
       }
       function edit(next) {
@@ -1265,9 +1340,16 @@ window.__ModuleLoader__.load({
         const end = text.indexOf('\n', start);
         area.current?.focus({ preventScroll: true });
         area.current?.setSelectionRange(start, end < 0 ? text.length : end);
-        viewport.current?.scrollTo(0, row * 20);
+        scrollEditorTo(area.current, gutterRef.current, viewport.current, row, 0, lines);
+        setActiveLine(landing.line);
         usedLanding.current = landing;
       }, [doc, landing, lines, text]);
+
+      function syncCaretLine(el) {
+        const pos = el?.selectionStart;
+        if (typeof pos !== 'number' || pos < 0) return;
+        setActiveLine((doc?.line ?? 1) + lineAtOffset(text, pos));
+      }
 
       function find(event) {
         event.preventDefault();
@@ -1277,18 +1359,31 @@ window.__ModuleLoader__.load({
         setMatch(at >= 0 ? 'found' : 'notFoundText');
         if (at < 0) return;
         nextFrom.current = at + query.length;
-        let line = 0;
-        for (let p = text.indexOf('\n'); p >= 0 && p < at; p = text.indexOf('\n', p + 1)) line++;
+        let line = 0, lastBreak = -1;
+        for (let p = text.indexOf('\n'); p >= 0 && p < at; p = text.indexOf('\n', p + 1)) {
+          line++;
+          lastBreak = p;
+        }
+        const col = at - (lastBreak + 1);
         area.current?.focus({ preventScroll: true });
         area.current?.setSelectionRange(at, at + query.length);
-        viewport.current?.scrollTo(0, line * 20);
+        scrollEditorTo(area.current, gutterRef.current, viewport.current, line, col, lines);
+        setActiveLine((doc?.line ?? 1) + line);
       }
       return h('section', { className: 'brssh', 'aria-label': t('editorTitle'), onKeyDown: event => {
         if (event.nativeEvent?.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return;
         if (event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); save(); }
         if (event.key.toLowerCase() === 'f') { event.preventDefault(); event.stopPropagation(); findInput.current?.focus(); }
       } },
-      h('div', { className: 'brssh-editor-head' }, h('strong', null, target.alias), h('code', { title: target.path }, target.path)),
+      h('div', { className: 'brssh-editor-head' },
+        h('span', { className: 'brssh-editor-id' },
+          h('strong', null, target.alias),
+          h('code', { title: target.path }, target.path),
+          dirty ? h('span', { className: 'brssh-dirty-pill' },
+            h('span', { className: 'brssh-dirty-dot', 'aria-hidden': true }, '•'),
+            t('unsavedBadge')) : null),
+        doc ? h('span', { className: 'brssh-editor-meta' },
+          `${t('editorLineStatus')} ${activeLine} / ${(doc.line ?? 1) + lines - 1}`) : null),
       h('div', { className: 'brssh-bar' },
         btn(t('save'), save, !dirty || !editable || busy || conflict, { className: 'brssh-primary' }),
         btn(t('reload'), () => dirty ? setReload(true) : void load(), busy),
@@ -1305,10 +1400,20 @@ window.__ModuleLoader__.load({
           h('input', { ref: findInput, value: query, placeholder: t('findText'), 'aria-label': t('findText'),
             onChange: event => { setQuery(event.target.value); nextFrom.current = 0; setMatch(null); } }),
           h('button', { disabled: !query }, t('findNext'))), status(t, match),
-        h('div', { className: 'brssh-editor', ref: viewport }, h('pre', { 'aria-hidden': true }, gutter),
-          h('textarea', { ref: area, wrap: 'off', spellCheck: false, value: text, rows: lines,
-            style: { height: (lines * 20 + 24) + 'px' }, readOnly: !editable || busy,
-            'aria-label': t(editable ? 'editorTitle' : 'readOnlyText'), onChange: event => edit(event.target.value) }))) : null);
+        h('div', { className: 'brssh-editor', ref: viewport },
+          h('pre', { ref: gutterRef, 'aria-hidden': true }, gutter),
+          h('textarea', {
+            ref: area, wrap: 'off', spellCheck: false, value: text, rows: lines, readOnly: !editable || busy,
+            'aria-label': t(editable ? 'editorTitle' : 'readOnlyText'),
+            onScroll: event => {
+              if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop;
+            },
+            onSelect: event => syncCaretLine(event.currentTarget),
+            onChange: event => {
+              edit(event.target.value);
+              if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop;
+            },
+          }))) : null);
     }
 
     function createEditor(runtime, t) {
@@ -1407,6 +1512,42 @@ window.__ModuleLoader__.load({
       if (legacy && Object.hasOwn(legacy, access.sessionId) && Array.isArray(legacy[access.sessionId]) && legacy[access.sessionId].length > 0) {
         ops.push({ op: 'set', path: ['sessionExcludedHosts', access.sessionId], value: [] });
       }
+      if (!await form.mutate(ops, revision)) fail('conflict');
+    }
+
+    async function unlockAndGrantRoot(form, access, alias, rootDir) {
+      if (!access?.valid || !access.policyValid || !validWorkspaceKey(access.workspaceKey) ||
+          !validSessionId(access.sessionId) || !validAlias(alias) || !access.allHosts.includes(alias)) fail('invalid');
+      if (rootDir !== null && (rootDir === '/' || !codec.locator(alias, rootDir) || !rootDir.isWellFormed() || rootDir.split('/').includes('.dsh-better-ssh'))) {
+        fail('invalid');
+      }
+      const { value, revision, status, writable } = form.getSnapshot();
+      if (status !== 'ready' || !writable || !Number.isSafeInteger(revision)) fail('unavailable');
+      const ops = [];
+      const effectiveSet = new Set(access.effectiveHosts);
+      if (!effectiveSet.has(alias)) {
+        let nextWorkspace = [...new Set(access.workspaceHosts)];
+        if (!nextWorkspace.includes(alias)) {
+          nextWorkspace = [...nextWorkspace, alias].sort();
+          ops.push({ op: 'set', path: ['workspaceHosts', access.workspaceKey], value: nextWorkspace });
+        }
+        const currentActive = nextWorkspace.filter(item => effectiveSet.has(item));
+        const nextSession = [...new Set([...currentActive, alias])].sort();
+        ops.push({ op: 'set', path: ['sessionHosts', access.sessionId], value: nextSession });
+        const legacy = value?.sessionExcludedHosts;
+        if (legacy && Object.hasOwn(legacy, access.sessionId) && Array.isArray(legacy[access.sessionId]) && legacy[access.sessionId].length > 0) {
+          ops.push({ op: 'set', path: ['sessionExcludedHosts', access.sessionId], value: [] });
+        }
+      }
+      if (rootDir !== null) {
+        const roots = value?.roots;
+        const previous = roots && Object.hasOwn(roots, alias) ? roots[alias] : [];
+        if (!Array.isArray(previous)) fail('unavailable');
+        if (!previous.includes(rootDir)) {
+          ops.push({ op: 'set', path: ['roots', alias], value: [...previous, rootDir] });
+        }
+      }
+      if (!ops.length) return;
       if (!await form.mutate(ops, revision)) fail('conflict');
     }
 
@@ -1514,10 +1655,10 @@ window.__ModuleLoader__.load({
             status(t, feedback, feedback === 'saveAccessFailed')) : null) : null);
     }
 
-    function RootGrant({ form, alias, currentRoot, t, onGranted, onRevoked }) {
+    function RootGrant({ form, alias, currentRoot, defaultOpen = false, t, onGranted, onRevoked }) {
       const subscription = useMemo(() => ({ subscribe: listener => form.subscribe(listener), read: () => form.getSnapshot() }), [form]);
       const config = useSyncExternalStore(subscription.subscribe, subscription.read);
-      const [mode, setMode] = useState(null);
+      const [mode, setMode] = useState(() => defaultOpen ? 'add' : null);
       const [path, setPath] = useState('');
       const [error, setError] = useState(null);
       const [notice, setNotice] = useState(null);
@@ -1590,15 +1731,16 @@ window.__ModuleLoader__.load({
         onSubmit: submit,
         onKeyDown: event => { if (event.key === 'Escape' && !saving) { event.preventDefault(); setMode(null); setError(null); } },
       },
+      defaultOpen ? h('strong', null, t('firstRootTitle')) : null,
       h('p', null, t('grantRootHint'), ' ', h('strong', null, alias)),
-      h('label', null, t('absolutePath'), h('input', { autoFocus: true, required: true, value: path, disabled: saving,
+      h('label', null, t('absolutePath'), h('input', { autoFocus: !defaultOpen, required: true, value: path, disabled: saving,
         placeholder: '/home/user/project', onChange: event => setPath(event.target.value) })),
       status(t, error ?? (!writable ? (config.status === 'loading' ? 'loading' : 'rootSettingsUnavailable') : null), Boolean(error || !writable && config.status !== 'loading')),
       h('div', { className: 'brssh-bar' }, btn(t('cancel'), () => { setMode(null); setError(null); }, saving),
         h('button', { type: 'submit', className: 'brssh-primary', disabled: saving || !writable || !path }, t(saving ? 'loading' : 'grantRoot'))));
     }
 
-    function QuickRootGrant({ form, hosts, initialAlias, path, t, onGranted, onCancel }) {
+    function QuickRootGrant({ form, hosts, initialAlias, path, line, access, t, onGranted, onCancel }) {
       const subscription = useMemo(() => ({
         subscribe: listener => form ? form.subscribe(listener) : () => {},
         read: () => form ? form.getSnapshot() : { status: 'unavailable', writable: false },
@@ -1617,12 +1759,19 @@ window.__ModuleLoader__.load({
         if (!validHosts.includes(alias)) setAlias((initialAlias && validHosts.includes(initialAlias)) ? initialAlias : (validHosts[0] ?? ''));
       }, [validHosts, alias, initialAlias]);
       const writable = Boolean(form) && formState.status === 'ready' && formState.writable;
+      const hostLocked = Boolean(access?.valid && access.policyValid && alias && !access.effectiveHosts.includes(alias));
+      const configuredRoots = Array.isArray(formState.value?.roots?.[alias]) ? formState.value.roots[alias] : [];
+      const coveredRoot = hostLocked
+        ? ([...configuredRoots].sort((a, b) => b.length - a.length).find(r => codec.locator(alias, r) && inRoot(r, path)) ?? null)
+        : null;
+      const needsRoot = !hostLocked || !coveredRoot;
+      const lineExtra = Number.isSafeInteger(line) && line > 0 ? { line } : {};
 
       async function submit(event) {
         event.preventDefault();
         if (busy.current || !writable || !alias) return;
-        const candidate = rootDir.trim();
-        if (!candidate || candidate === '/' || !codec.locator(alias, candidate) || !inRoot(candidate, path)) {
+        const candidate = needsRoot ? rootDir.trim() : coveredRoot;
+        if (needsRoot && (!candidate || candidate === '/' || !codec.locator(alias, candidate) || !inRoot(candidate, path))) {
           setError('invalidRoot');
           return;
         }
@@ -1630,33 +1779,37 @@ window.__ModuleLoader__.load({
         setSaving(true);
         setError(null);
         try {
-          await grantRoot(form, alias, candidate);
-          onGranted({ alias, root: candidate, path });
+          if (hostLocked) await unlockAndGrantRoot(form, access, alias, needsRoot ? candidate : null);
+          else await grantRoot(form, alias, candidate);
+          onGranted({ alias, root: candidate, path, ...lineExtra });
         } catch (cause) {
-          setError(cause?.message === 'invalid' ? 'invalidRoot' : 'saveRootFailed');
+          setError(cause?.message === 'invalid' ? 'invalidRoot' : hostLocked ? 'saveAccessFailed' : 'saveRootFailed');
         } finally {
           busy.current = false;
           setSaving(false);
         }
       }
 
-      return h('form', { className: 'brssh-box', onSubmit: submit, 'aria-label': t('grantAndPreview') },
+      const submitKey = saving ? 'loading' : hostLocked ? (needsRoot ? 'unlockAndGrantPreview' : 'unlockHostAndOpen') : 'grantAndPreview';
+      const hintKey = hostLocked ? (needsRoot ? 'unlockAndGrantHint' : 'unlockHostAndOpenHint') : 'grantAndPreviewHint';
+
+      return h('form', { className: 'brssh-box', onSubmit: submit, 'aria-label': t(hostLocked ? (needsRoot ? 'unlockAndGrantPreview' : 'unlockHostAndOpen') : 'grantAndPreview') },
         h('strong', null, t('remoteLinkTitle')),
-        h('p', { className: 'brssh-muted' }, t('grantAndPreviewHint')),
-        h('p', null, h('code', null, path)),
+        h('p', { className: 'brssh-muted' }, t(hintKey)),
+        h('p', null, h('code', null, path + (lineExtra.line ? ':' + lineExtra.line : ''))),
         validHosts.length > 1
           ? h('div', { className: 'brssh-bar' },
               h('label', null, t('linkHost'), ' ', h('select', { value: alias, disabled: saving, onChange: event => setAlias(event.target.value) },
                 validHosts.map(item => h('option', { key: item, value: item }, item)))))
           : h('p', null, t('linkHost'), ' ', h('strong', null, alias)),
-        h('div', { className: 'brssh-bar' },
+        needsRoot ? h('div', { className: 'brssh-bar' },
           h('label', null, t('root'), ' ', h('input', { value: rootDir, disabled: saving, required: true,
-            placeholder: '/home/user/project', onChange: event => setRootDir(event.target.value) }))),
+            placeholder: '/home/user/project', onChange: event => setRootDir(event.target.value) }))) : null,
         status(t, error ?? (!writable ? (formState.status === 'loading' ? 'loading' : 'rootSettingsUnavailable') : null),
           Boolean(error || (!writable && formState.status !== 'loading'))),
         h('div', { className: 'brssh-bar' },
           onCancel ? btn(t('dismiss'), onCancel, saving) : null,
-          h('button', { type: 'submit', className: 'brssh-primary', disabled: saving || !writable || !alias || !rootDir.trim() }, t(saving ? 'loading' : 'grantAndPreview'))));
+          h('button', { type: 'submit', className: 'brssh-primary', disabled: saving || !writable || !alias || (needsRoot && !rootDir.trim()) }, t(submitKey))));
     }
 
     // The one rule for "is this native tab my file": the address names the session that
@@ -1966,9 +2119,12 @@ window.__ModuleLoader__.load({
               return;
             }
           }
-          if (!choice && config.hosts.length === 1 && config.hosts[0].roots.length === 1) {
-            const single = config.hosts[0];
-            setChoice({ alias: single.alias, root: single.roots[0], path: single.roots[0] });
+          if (!choice || !config.hosts.some(entry => entry.alias === choice.alias)) {
+            const first = config.hosts[0];
+            const autoRoot = first.roots.length === 1 ? first.roots[0] : undefined;
+            setChoice({ alias: first.alias, root: autoRoot, path: autoRoot });
+          } else if (host && !root && host.roots.length === 1) {
+            setChoice({ alias: host.alias, root: host.roots[0], path: host.roots[0] });
           }
         }, [scope.sessionId, config, stableLocation]);
         useEffect(() => {
@@ -2006,8 +2162,13 @@ window.__ModuleLoader__.load({
             setLinkError('error_denied');
             return;
           }
+          const lineInfo = Number.isSafeInteger(target.line) && target.line > 0 ? { line: target.line } : {};
           if (config.access && !config.access.effectiveHosts.includes(target.alias)) {
-            setLinkError('error_host_locked');
+            if (rootsForm && config.access.valid && config.access.policyValid && config.access.allHosts.includes(target.alias)) {
+              setUngranted({ alias: target.alias, path: target.path, ...lineInfo });
+            } else {
+              setLinkError('error_host_locked');
+            }
             return;
           }
           const matchedHost = config.hosts.find(entry => entry.alias === target.alias);
@@ -2016,7 +2177,7 @@ window.__ModuleLoader__.load({
             return;
           }
           if (!matchedHost.roots.some(candidate => inRoot(candidate, target.path))) {
-            if (rootsForm) setUngranted({ alias: target.alias, path: target.path });
+            if (rootsForm) setUngranted({ alias: target.alias, path: target.path, ...lineInfo });
             else setLinkError('error_denied');
             return;
           }
@@ -2025,6 +2186,13 @@ window.__ModuleLoader__.load({
           setResolving(true);
           void runtime.api.resolve({ alias: target.alias, path: target.path, sessionId: scope.sessionId }, config, current.signal).then(result => {
             if (current.signal.aborted) return;
+            if (result.kind === 'file' && lineInfo.line && typeof runtime.openEditor === 'function' && service.isTabEnabled?.(editorKind) !== false) {
+              try {
+                runtime.openEditor(scope, scoped(result), lineInfo.line);
+                setChoice({ ...result, path: parent(result.path) });
+                return;
+              } catch { /* fallback to preview if editor cannot open */ }
+            }
             if (linkAction(result) === 'preview') return previewFile(result, current.signal, true);
             setChoice({ ...result, located: true });
           }).catch(error => {
@@ -2034,7 +2202,7 @@ window.__ModuleLoader__.load({
         useEffect(() => () => { resolution.current?.abort(); }, []);
         useEffect(() => { if (tab.path === '' || !tab.path) setHandledHref(null); }, [tab.path]);
         useEffect(() => {
-          if (!config || visible === false || resolving) return;
+          if (!config || loading || visible === false || resolving) return;
           if (pending?.autoOpen) {
             let live = true;
             queueMicrotask(() => {
@@ -2054,6 +2222,8 @@ window.__ModuleLoader__.load({
 
         const showManagement = !stableLocation || accessOpen;
         const hasAnyConfiguredHosts = Boolean(config && (config.hosts.length > 0 || (config.access?.allHosts?.length ?? 0) > 0));
+        const step1Done = Boolean(config && config.hosts.length > 0);
+        const step2Done = Boolean(host && host.roots.length > 0);
         return h('section', { className: 'brssh', 'aria-label': t('title') }, style(),
           stableLocation ? h('div', { className: 'brssh-compact-head' },
             h('span', { className: 'brssh-compact-target', title: `${host.alias}:${root}` },
@@ -2077,22 +2247,34 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'brssh-top' },
               h('span', { className: 'brssh-top-title' }, icon(14), h('span', null, t('title'))),
               h('button', { type: 'button', className: 'brssh-ghost-btn', onClick: selectSsh }, terminalIcon(13), h('span', null, t('sshTools')))),
+          !stableLocation && config?.available && hasAnyConfiguredHosts ? h('div', { className: 'brssh-steps', role: 'group', 'aria-label': t('onboardingLabel') },
+            h('span', { className: 'brssh-step', 'data-state': step1Done ? 'done' : 'active' }, `${step1Done ? '✓' : '1'} ${t('stepUnlockHost')}`),
+            h('span', { className: 'brssh-step-sep', 'aria-hidden': true }, '→'),
+            h('span', { className: 'brssh-step', 'data-state': step2Done ? 'done' : step1Done ? 'active' : 'idle' }, `${step2Done ? '✓' : '2'} ${t('stepGrantRoot')}`),
+            h('span', { className: 'brssh-step-sep', 'aria-hidden': true }, '→'),
+            h('span', { className: 'brssh-step', 'data-state': 'idle' }, `3 ${t('stepBrowseFiles')}`)) : null,
           linkVisible ? h('section', { className: 'brssh-box', 'aria-label': t('review') },
             h('strong', null, t('review')), targetDetails(t, link),
             h('div', { className: 'brssh-bar' }, btn(t('dismiss'), clearLink), btn(t('open'), () => accept(), resolving || !config, { className: 'brssh-primary' }))) : null,
           ungranted && rootsForm ? h(QuickRootGrant, {
-            key: ungranted.alias + ':' + ungranted.path,
+            key: ungranted.alias + ':' + ungranted.path + ':' + (ungranted.line ?? 0),
             form: rootsForm,
             hosts: [ungranted.alias],
             initialAlias: ungranted.alias,
             path: ungranted.path,
+            line: ungranted.line,
+            access: config?.access,
             t,
             onCancel: () => setUngranted(null),
             onGranted: granted => {
               setUngranted(null);
-              runtime.dispatchLink?.(scope.sessionId, { alias: granted.alias, path: granted.path }, { autoOpen: true });
               runtime.invalidateSessions?.(scope.sessionId);
               runtime.loadConfig?.(scope.sessionId);
+              runtime.dispatchLink?.(scope.sessionId, {
+                alias: granted.alias,
+                path: granted.path,
+                ...(granted.line ? { line: granted.line } : {}),
+              }, { autoOpen: true });
             },
           }) : null,
           status(t, resolving ? 'resolving' : linkError, Boolean(linkError && !resolving)),
@@ -2141,9 +2323,10 @@ window.__ModuleLoader__.load({
                 } }, h('option', { value: '', disabled: true }, t('chooseRoot')),
                   (host?.roots ?? []).map(path => h('option', { key: path, value: path }, path)))),
               host && rootsForm ? h(RootGrant, {
-                key: host.alias, form: rootsForm, alias: host.alias, currentRoot: root, t,
+                key: host.alias + ':' + (host.roots.length === 0 ? 'empty' : 'has'),
+                form: rootsForm, alias: host.alias, currentRoot: root, defaultOpen: host.roots.length === 0, t,
                 onGranted: next => {
-                  setChoice(current => current?.alias === host.alias ? { alias: host.alias, root: next, path: next } : current);
+                  setChoice({ alias: host.alias, root: next, path: next });
                   runtime.invalidateSessions?.(scope.sessionId);
                   runtime.loadConfig?.(scope.sessionId);
                 },
@@ -2177,7 +2360,7 @@ window.__ModuleLoader__.load({
         const parsed = useMemo(() => parseNativeFileAddress(address), [address]);
         const effectiveSessionId = parsed?.sessionId ?? sessionId ?? service.getSnapshot?.()?.sessionId;
         const remotePath = parsed?.path ?? '';
-        const { config, error } = useSyncExternalStore(runtime.subscribe, () => runtime.sessionSnapshot ? runtime.sessionSnapshot(effectiveSessionId) : runtime.snapshot());
+        const { config, error, loading } = useSyncExternalStore(runtime.subscribe, () => runtime.sessionSnapshot ? runtime.sessionSnapshot(effectiveSessionId) : runtime.snapshot());
         const rootsForm = resolveConfigForm(configFormsOrForm, config?.entryId);
         const [pickedAlias, setPickedAlias] = useState(null);
         const [resolving, setResolving] = useState(false);
@@ -2208,6 +2391,15 @@ window.__ModuleLoader__.load({
           setFallback(null);
           void runtime.api.resolve({ alias, path: remotePath, sessionId: effectiveSessionId }, config, current.signal).then(async result => {
             if (current.signal.aborted) return;
+            if (result.kind === 'file' && Number.isSafeInteger(parsed?.line) && parsed.line > 0 &&
+                typeof runtime.openEditor === 'function' && service.isTabEnabled?.(editorKind) !== false) {
+              try {
+                runtime.openEditor({ sessionId: effectiveSessionId }, scoped(result), parsed.line);
+                setDone(true);
+                if (tabId) queueMicrotask(() => { try { sidebarRight?.close?.(tabId); } catch { /* best-effort close */ } });
+                return;
+              } catch { /* fallback to preview if editor cannot open */ }
+            }
             if (linkAction(result) === 'preview') {
               try {
                 await preview.open({ sessionId: effectiveSessionId }, result, current.signal);
@@ -2222,7 +2414,7 @@ window.__ModuleLoader__.load({
               }
               return;
             }
-            runtime.dispatchLink?.(effectiveSessionId, { alias, path: remotePath }, { autoOpen: true });
+            runtime.dispatchLink?.(effectiveSessionId, { alias, path: remotePath, ...(parsed?.line ? { line: parsed.line } : {}) }, { autoOpen: true });
             service.openTab({ type: kind }, { sessionId: effectiveSessionId });
             setDone(true);
             if (tabId) queueMicrotask(() => { try { sidebarRight?.close?.(tabId); } catch { /* best-effort close */ } });
@@ -2234,7 +2426,7 @@ window.__ModuleLoader__.load({
         }
 
         useEffect(() => {
-          if (!visible || !config?.available || !remotePath || resolving || done || linkError || fallback) return;
+          if (!visible || !config?.available || loading || !remotePath || resolving || done || linkError || fallback) return;
           const direct = pickedAlias
             ? match.authorizedMatches.find(entry => entry.alias === pickedAlias)
             : (match.authorizedMatches.length === 1 ? match.authorizedMatches[0] : null);
@@ -2264,30 +2456,52 @@ window.__ModuleLoader__.load({
                 service.openTab({ type: kind }, { sessionId: effectiveSessionId });
               }))) : null,
           config?.available && !resolving && !fallback ? h(React.Fragment, null,
-            match.unlockedHosts.length === 0 ? h(React.Fragment, null,
-              status(t, 'noHostsForLink'),
-              config.access ? h(HostAccessPanel, {
-                key: (config.access.workspaceKey ?? 'none') + ':' + effectiveSessionId,
-                form: rootsForm,
-                access: config.access,
-                t,
-                onUpdated: () => {
-                  attempted.current = null;
-                  setLinkError(null);
-                  runtime.invalidateSessions?.(effectiveSessionId);
-                  runtime.loadConfig?.(effectiveSessionId);
-                },
-              }) : null) : null,
+            match.unlockedHosts.length === 0 ? (
+              rootsForm && config.access?.valid && config.access.policyValid && config.access.allHosts.length > 0
+                ? h(QuickRootGrant, {
+                    key: 'locked:' + config.access.allHosts.join(',') + ':' + remotePath + ':' + (parsed?.line ?? 0),
+                    form: rootsForm,
+                    hosts: config.access.allHosts,
+                    initialAlias: pickedAlias ?? config.access.allHosts[0],
+                    path: remotePath,
+                    line: parsed?.line,
+                    access: config.access,
+                    t,
+                    onGranted: granted => {
+                      attempted.current = null;
+                      setLinkError(null);
+                      setPickedAlias(granted.alias);
+                      runtime.invalidateSessions?.(effectiveSessionId);
+                      runtime.loadConfig?.(effectiveSessionId);
+                    },
+                  })
+                : h(React.Fragment, null,
+                    status(t, 'noHostsForLink'),
+                    config.access ? h(HostAccessPanel, {
+                      key: (config.access.workspaceKey ?? 'none') + ':' + effectiveSessionId,
+                      form: rootsForm,
+                      access: config.access,
+                      t,
+                      onUpdated: () => {
+                        attempted.current = null;
+                        setLinkError(null);
+                        runtime.invalidateSessions?.(effectiveSessionId);
+                        runtime.loadConfig?.(effectiveSessionId);
+                      },
+                    }) : null)
+            ) : null,
             match.authorizedMatches.length > 1 && !pickedAlias ? h('section', { className: 'brssh-box' },
               h('p', null, t('chooseMatchedHost')),
               h('div', { className: 'brssh-bar' }, match.authorizedMatches.map(entry =>
                 btn(entry.alias, () => { setPickedAlias(entry.alias); openForHost(entry.alias); })))) : null,
             match.authorizedMatches.length === 0 && match.unlockedHosts.length > 0 ? h(QuickRootGrant, {
-              key: match.unlockedHosts.join(',') + ':' + remotePath,
+              key: match.unlockedHosts.join(',') + ':' + remotePath + ':' + (parsed?.line ?? 0),
               form: rootsForm,
               hosts: match.unlockedHosts,
               initialAlias: pickedAlias ?? match.unlockedHosts[0],
               path: remotePath,
+              line: parsed?.line,
+              access: config.access,
               t,
               onGranted: granted => {
                 attempted.current = null;

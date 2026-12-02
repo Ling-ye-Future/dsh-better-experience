@@ -136,5 +136,16 @@
   "chooseMatchedHost": "多个已开放 SSH 主机包含此路径，请选择目标主机：",
   "openingPreview": "正在准备原生预览…",
   "openInRemoteTree": "在远程文件树中查看",
-  "noHostsForLink": "当前会话未开放任何 SSH 主机，请先在下方开放对应主机后自动继续。"
+  "noHostsForLink": "当前会话未开放任何 SSH 主机，请先在下方开放对应主机后自动继续。",
+  "onboardingLabel": "首次使用分步引导",
+  "stepUnlockHost": "开放会话主机",
+  "stepGrantRoot": "授权远程目录",
+  "stepBrowseFiles": "浏览与预览",
+  "firstRootTitle": "添加首个授权根目录",
+  "unlockAndGrantHint": "此远程文件所在 SSH 主机当前未向本会话开放，且目录尚未授权；确认后将一并开放主机、授权目录并立即打开。",
+  "unlockHostAndOpenHint": "此远程文件所在目录已授权，但对应 SSH 主机当前未向本会话开放；确认后将对本会话开放该主机并立即打开。",
+  "unlockAndGrantPreview": "开放主机并授权目录打开",
+  "unlockHostAndOpen": "开放主机并立即打开",
+  "unsavedBadge": "未保存草稿",
+  "editorLineStatus": "行"
 }

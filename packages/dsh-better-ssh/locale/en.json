@@ -136,5 +136,16 @@
   "chooseMatchedHost": "Multiple unlocked SSH hosts match this path. Choose a host:",
   "openingPreview": "Preparing native preview…",
   "openInRemoteTree": "Reveal in Remote files",
-  "noHostsForLink": "No SSH hosts are unlocked in this session. Unlock a host below to continue."
+  "noHostsForLink": "No SSH hosts are unlocked in this session. Unlock a host below to continue.",
+  "onboardingLabel": "First-time setup steps",
+  "stepUnlockHost": "Unlock session host",
+  "stepGrantRoot": "Authorize folder",
+  "stepBrowseFiles": "Browse & preview",
+  "firstRootTitle": "Add first authorized root",
+  "unlockAndGrantHint": "This SSH host is locked in the current session and its folder is not authorized yet. Confirm to unlock the host, authorize the folder, and open immediately.",
+  "unlockHostAndOpenHint": "The folder is already authorized, but this SSH host is locked in the current session. Confirm to unlock the host for this session and open immediately.",
+  "unlockAndGrantPreview": "Unlock host & authorize folder",
+  "unlockHostAndOpen": "Unlock host & open",
+  "unsavedBadge": "Unsaved draft",
+  "editorLineStatus": "Ln"
 }

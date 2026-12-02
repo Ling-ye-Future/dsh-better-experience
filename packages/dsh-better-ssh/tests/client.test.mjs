@@ -15,10 +15,11 @@ const seam = "    return {\n      inject: ['betterSidebar', 'locale', 'slots', '
 assert.ok(artifact.includes(seam));
 const internals = ['createApi', 'createRuntime', 'readPage', 'saveDraft', 'draftKey', 'editorPath', 'parseEditorPath',
   'directoryTrail', 'listedEntries', 'visibleTree', 'keepEndings', 'grantRoot', 'revokeRoot', 'RootGrant', 'updateWorkspaceHosts', 'updateSessionHosts', 'toggleSessionHost',
-  'HostAccessPanel', 'QuickRootGrant', 'createRemoteNativeLauncher', 'parseSshLink', 'parseNativeFileAddress',
+  'unlockAndGrantRoot', 'HostAccessPanel', 'QuickRootGrant', 'createRemoteNativeLauncher', 'parseSshLink', 'parseNativeFileAddress',
   'matchRemotePath', 'canOpenRemoteAddress', 'handleInAppLinkClick', 'placeContextMenu', 'copyTargetPath',
   'renameDestination', 'matchingResourceTabs', 'createPreviewStore', 'createPreviewClient', 'previewFailure',
-  'linkAction', 'previewIssues', 'RemoteTree', 'createRemoteCard', 'createEditor', 'createInbox',
+  'linkAction', 'previewIssues', 'RemoteTree', 'TextEditor', 'measureEditorMetrics', 'scrollEditorTo',
+  'createRemoteCard', 'createEditor', 'createInbox',
   'resolveConfigForm', 'isPreviewablePath', 'stopTakenOverLinkClick'];
 const scoped = { alias: 'dev', root: '/home/dev/work', path: '/home/dev/work/报告 #1.md' };
 const config = {
@@ -1547,5 +1548,339 @@ test('head style deduplication, LinkInbox visibility pause, compact green-dot he
   await sleep(10);
   assert.ok(inboxPolls >= 1, 'must resume /inbox polling when document becomes visible');
   for (const c of cleanups) c();
+});
+
+test('first-time 1->2->3 onboarding, auto-selected zero-root host input, and one-step locked-host link unlock + line landing', async () => {
+  const mutations = [];
+  const editorOpens = [];
+  const dispatchedLinks = [];
+  let stateIndex = 0;
+  const states = [];
+  const effects = [];
+  const react = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useMemo: fn => fn(),
+    useRef: initial => ({ current: initial }),
+    useState: initial => {
+      const idx = stateIndex++;
+      if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial;
+      return [states[idx], value => { states[idx] = typeof value === 'function' ? value(states[idx]) : value; }];
+    },
+    useEffect: fn => { effects.push(fn); },
+    useSyncExternalStore: (_, snap) => snap(),
+  };
+
+  const sessionStorageStub = storageStub();
+  const localStorageStub = storageStub();
+  const env = sandbox(undefined, undefined, react, { sessionStorage: sessionStorageStub, localStorage: localStorageStub });
+
+  const findAll = (element, predicate, out = []) => {
+    if (Array.isArray(element)) {
+      for (const child of element) findAll(child, predicate, out);
+    } else if (element && typeof element === 'object') {
+      if (predicate(element)) out.push(element);
+      findAll(element.children, predicate, out);
+    }
+    return out;
+  };
+  const find = (el, pred) => findAll(el, pred)[0];
+
+  let formValue = { roots: { dev: [], prod: ['/srv/already'] }, sessionExcludedHosts: { s1: ['prod'] } };
+  const form = {
+    subscribe: () => () => {},
+    getSnapshot: () => ({ status: 'ready', writable: true, revision: 5, value: formValue }),
+    mutate: async (ops, rev) => { mutations.push([json(ops), rev]); return true; },
+  };
+
+  // 1) Zero-unlocked state renders 1->2->3 stepper with step 1 active.
+  let currentCfg = {
+    available: true, bridgeAvailable: true, desktopLinkPort: 48765,
+    hosts: [],
+    access: {
+      sessionId: 's1', valid: true, workspaceKey: 'ws-1', workspaceLabel: 'WS', policyValid: true,
+      allHosts: ['dev', 'prod'], workspaceHosts: [], sessionHosts: [], effectiveHosts: [],
+    },
+  };
+  let pending = null;
+  const runtime = {
+    subscribe: () => () => {},
+    snapshot: () => ({ config: currentCfg }),
+    sessionSnapshot: () => ({ config: currentCfg, loading: false }),
+    pendingLink: () => pending,
+    consumeLink: () => { pending = null; return true; },
+    dispatchLink: (sid, target, opts) => { dispatchedLinks.push([sid, target, opts]); },
+    parseLink: () => null,
+    linkReceipt: () => undefined,
+    loadConfig() {},
+    invalidateSessions() {},
+    openEditor: (scope, target, line) => { editorOpens.push([scope, target, line]); },
+    api: {
+      resolve: async target => ({ alias: target.alias, root: '/srv/app', path: target.path, kind: 'file' }),
+      url: () => '/dl',
+    },
+  };
+  const sidebar = { ...service(), isTabEnabled: () => true, updateTab() {}, openTab() {} };
+  const preview = { subscribe: () => () => {}, snapshot: () => ({ busy: 0 }), open: async () => {} };
+  const Card = env.createRemoteCard(runtime, sidebar, k => k, () => {}, form, preview);
+
+  const renderCard = () => {
+    stateIndex = 0;
+    effects.length = 0;
+    const outer = Card({ tab: { id: 't1', path: '' }, scope: { sessionId: 's1' }, visible: true });
+    return outer.type(outer.props);
+  };
+
+  let view = renderCard();
+  let steps = findAll(view, el => el.props?.className === 'brssh-step');
+  assert.equal(steps.length, 3);
+  assert.deepEqual(steps.map(s => s.props['data-state']), ['active', 'idle', 'idle']);
+
+  // 2) Unlocking 'dev' (0 roots) advances stepper to step 2 active, auto-selects 'dev', and opens RootGrant input by default.
+  currentCfg = {
+    ...currentCfg,
+    hosts: [{ alias: 'dev', roots: [] }],
+    access: { ...currentCfg.access, workspaceHosts: ['dev'], sessionHosts: ['dev'], effectiveHosts: ['dev'] },
+  };
+  view = renderCard();
+  for (const fn of effects.splice(0)) fn();
+  view = renderCard();
+  steps = findAll(view, el => el.props?.className === 'brssh-step');
+  assert.deepEqual(steps.map(s => s.props['data-state']), ['done', 'active', 'idle']);
+  const rootGrantNode = find(view, el => el.type === env.RootGrant);
+  assert.ok(rootGrantNode, 'RootGrant must render immediately for auto-selected 0-root host');
+  assert.equal(rootGrantNode.props.alias, 'dev');
+  assert.equal(rootGrantNode.props.defaultOpen, true);
+  stateIndex = 20;
+  const rootGrantExpanded = rootGrantNode.type(rootGrantNode.props);
+  assert.equal(rootGrantExpanded.type, 'form', 'RootGrant with defaultOpen=true opens add-root form directly');
+  assert.ok(find(rootGrantExpanded, el => el.type === 'strong' && el.children?.[0] === 'firstRootTitle'));
+
+  // 3) Locked-host remote link in RemoteCard offers one-step QuickRootGrant (without dropping link) and preserves #L128 line number.
+  pending = { seq: 1, alias: 'dev', path: '/srv/app/worker.py', line: 128, autoOpen: true };
+  currentCfg = {
+    ...currentCfg,
+    hosts: [],
+    access: { ...currentCfg.access, workspaceHosts: [], sessionHosts: [], effectiveHosts: [] },
+  };
+  states.length = 0;
+  view = renderCard();
+  for (const fn of effects.splice(0)) fn();
+  await Promise.resolve();
+  view = renderCard();
+  const quickNode = find(view, el => el.type === env.QuickRootGrant);
+  assert.ok(quickNode, 'locked-host link must render QuickRootGrant instead of dropping into dead-end error');
+  assert.equal(quickNode.props.line, 128);
+  stateIndex = 30;
+  const quickForm = quickNode.type(quickNode.props);
+  assert.equal(quickForm.props['aria-label'], 'unlockAndGrantPreview');
+  await quickForm.props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(mutations.shift(), [[
+    { op: 'set', path: ['workspaceHosts', 'ws-1'], value: ['dev'] },
+    { op: 'set', path: ['sessionHosts', 's1'], value: ['dev'] },
+    { op: 'set', path: ['sessionExcludedHosts', 's1'], value: [] },
+    { op: 'set', path: ['roots', 'dev'], value: ['/srv/app'] },
+  ], 5]);
+  assert.deepEqual(json(dispatchedLinks.shift()), ['s1', { alias: 'dev', path: '/srv/app/worker.py', line: 128 }, { autoOpen: true }]);
+
+  // When root is already configured on locked host 'prod', QuickRootGrant unlocks host without duplicating roots.
+  stateIndex = 40;
+  const coveredForm = env.QuickRootGrant({
+    form,
+    hosts: ['prod'],
+    initialAlias: 'prod',
+    path: '/srv/already/main.py',
+    line: 19,
+    access: currentCfg.access,
+    t: k => k,
+    onGranted() {},
+  });
+  assert.equal(coveredForm.props['aria-label'], 'unlockHostAndOpen');
+  assert.equal(find(coveredForm, el => el.type === 'input'), undefined, 'no root input needed when root is already granted');
+  await coveredForm.props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(mutations.shift(), [[
+    { op: 'set', path: ['workspaceHosts', 'ws-1'], value: ['prod'] },
+    { op: 'set', path: ['sessionHosts', 's1'], value: ['prod'] },
+    { op: 'set', path: ['sessionExcludedHosts', 's1'], value: [] },
+  ], 5]);
+
+  // 4) Authorized file link with #L128 opens Remote Editor at line 128; Launcher also offers QuickRootGrant when 0 hosts unlocked.
+  currentCfg = {
+    ...currentCfg,
+    hosts: [{ alias: 'dev', roots: ['/srv/app'] }],
+    access: { ...currentCfg.access, workspaceHosts: ['dev'], sessionHosts: ['dev'], effectiveHosts: ['dev'] },
+  };
+  pending = { seq: 2, alias: 'dev', path: '/srv/app/worker.py', line: 128, autoOpen: true };
+  states.length = 0;
+  view = renderCard();
+  for (const fn of effects.splice(0)) fn();
+  await sleep(10);
+  assert.deepEqual(json(editorOpens.splice(0)), [[{ sessionId: 's1' }, { alias: 'dev', root: '/srv/app', path: '/srv/app/worker.py' }, 128]]);
+
+  // Launcher with 0 unlocked hosts renders QuickRootGrant with allHosts and forwards #L42 to openEditor once unlocked.
+  const closedTabs = [];
+  const Launcher = env.createRemoteNativeLauncher(runtime, sidebar, k => k, form, preview, { close: id => closedTabs.push(id) });
+  currentCfg = {
+    ...currentCfg,
+    hosts: [],
+    access: { ...currentCfg.access, workspaceHosts: [], sessionHosts: [], effectiveHosts: [] },
+  };
+  states.length = 0;
+  stateIndex = 0;
+  effects.length = 0;
+  const lockedLauncherView = Launcher({
+    sessionId: 's1',
+    useTabInfo: () => ({ tab: { id: 'lt-1', contentId: 'dsh-resource://file/session/s1//srv/app/worker.py#L42', visible: true } }),
+  });
+  const launcherQuick = find(lockedLauncherView, el => el.type === env.QuickRootGrant);
+  assert.ok(launcherQuick);
+  assert.deepEqual(json(launcherQuick.props.hosts), ['dev', 'prod']);
+  assert.equal(launcherQuick.props.line, 42);
+
+  currentCfg = {
+    ...currentCfg,
+    hosts: [{ alias: 'dev', roots: ['/srv/app'] }],
+    access: { ...currentCfg.access, workspaceHosts: ['dev'], sessionHosts: ['dev'], effectiveHosts: ['dev'] },
+  };
+  states.length = 0;
+  stateIndex = 0;
+  effects.length = 0;
+  Launcher({
+    sessionId: 's1',
+    useTabInfo: () => ({ tab: { id: 'lt-2', contentId: 'dsh-resource://file/session/s1//srv/app/worker.py#L42', visible: true } }),
+  });
+  for (const fn of effects.splice(0)) fn();
+  await sleep(10);
+  assert.deepEqual(json(editorOpens.splice(0)), [[{ sessionId: 's1' }, { alias: 'dev', root: '/srv/app', path: '/srv/app/worker.py' }, 42]]);
+  assert.deepEqual(closedTabs, ['lt-2']);
+});
+
+test('TextEditor uses single-scroller synced gutter, measured DPI line height, horizontal column scroll, and header dirty pill', async () => {
+  // Single-scroller CSS invariants: outer .brssh-editor and gutter <pre> clip overflow; only <textarea> scrolls.
+  assert.match(artifact, /.brssh-editor{[^}]*overflow:hidden/);
+  assert.match(artifact, /.brssh-editor pre{[^}]*overflow:hidden/);
+
+  let stateIndex = 0;
+  const states = [];
+  const effects = [];
+  const refs = [];
+  let refIndex = 0;
+  const react = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useMemo: fn => fn(),
+    useRef: initial => {
+      const idx = refIndex++;
+      if (!(idx in refs)) refs[idx] = { current: initial };
+      return refs[idx];
+    },
+    useState: initial => {
+      const idx = stateIndex++;
+      if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial;
+      return [states[idx], value => { states[idx] = typeof value === 'function' ? value(states[idx]) : value; }];
+    },
+    useEffect: fn => { effects.push(fn); },
+    useSyncExternalStore: (_, snap) => snap(),
+  };
+
+  let computedStyle = { lineHeight: '24px', paddingTop: '8px', paddingBottom: '24px', fontSize: '14px' };
+  const env = sandbox(undefined, undefined, react, {
+    getComputedStyle: () => computedStyle,
+  });
+
+  // 1) Direct unit check on measureEditorMetrics & scrollEditorTo under scaled DPI (24px lineHeight, 240px viewport).
+  const fakeGutter = { scrollTop: 0, scrollHeight: 0 };
+  let scrolledArgs = null;
+  const fakeArea = {
+    clientHeight: 240,
+    clientWidth: 320,
+    scrollTop: 0,
+    scrollLeft: 0,
+    focus() {},
+    setSelectionRange() {},
+    scrollTo(left, top) {
+      scrolledArgs = [left, top];
+      this.scrollLeft = left;
+      this.scrollTop = top;
+    },
+  };
+  const metrics = env.measureEditorMetrics(fakeArea, fakeGutter, 100);
+  assert.equal(metrics.lineHeight, 24);
+  assert.equal(metrics.paddingTop, 8);
+  // Row 50 (0-based): 8 + 50*24 - (240-24)*0.25 = 1208 - 54 = 1154 (NOT hardcoded 50*20 = 1000!)
+  const landed = env.scrollEditorTo(fakeArea, fakeGutter, null, 50, 0, 100);
+  assert.equal(landed.top, 1154);
+  assert.equal(landed.left, 0);
+  assert.equal(fakeGutter.scrollTop, 1154);
+
+  // Horizontal column scroll when match is far right on a long unwrapped line (col 120 * 8.4px = 1008px > 320 - 64)
+  const colScroll = env.scrollEditorTo(fakeArea, fakeGutter, null, 10, 120, 100);
+  assert.ok(colScroll.left > 600, `expected positive horizontal scroll for far column, got ${colScroll.left}`);
+  assert.equal(fakeGutter.scrollTop, colScroll.top);
+
+  // 2) Full TextEditor render: dirty header pill, landing effect, onScroll 1:1 gutter sync, and Ctrl+F find column scroll.
+  const sampleLines = Array.from({ length: 80 }, (_, i) =>
+    i === 11 ? 'prefix_' + 'x'.repeat(130) + '_TARGET_TOKEN' : `line_${i + 1}`
+  );
+  const docText = sampleLines.join('\n');
+  const key = env.draftKey('s1', scoped);
+  const runtime = {
+    api: {
+      op: async action => action === 'stat' ? { kind: 'file', version: 'v1' } : { text: docText, offset: 0, size: docText.length, nextOffset: docText.length, eof: true, version: 'v1' },
+      url: () => '/dl',
+    },
+    drafts: new Map([[key, { doc: { text: docText, offset: 0, size: docText.length, nextOffset: docText.length, eof: true, version: 'v1', large: false, line: 1 } }]]),
+    touchDrafts() {},
+  };
+
+  const find = (element, predicate) => {
+    if (Array.isArray(element)) {
+      for (const child of element) { const hit = find(child, predicate); if (hit) return hit; }
+    } else if (element && typeof element === 'object') {
+      if (predicate(element)) return element;
+      return find(element.children, predicate);
+    }
+  };
+
+  const landingObj = { line: 51 };
+  const renderEditor = () => {
+    stateIndex = 0;
+    refIndex = 0;
+    effects.length = 0;
+    return env.TextEditor({ runtime, t: k => k, scope: { sessionId: 's1' }, target: scoped, landing: landingObj });
+  };
+
+  let tree = renderEditor();
+  // Attach mock DOM elements to area (ref 2) and gutterRef (ref 3)
+  refs[2].current = fakeArea;
+  refs[3].current = fakeGutter;
+  const textareaEl = find(tree, el => el.type === 'textarea');
+  assert.ok(textareaEl);
+  assert.equal(textareaEl.props.style, undefined, 'textarea must not carry hardcoded lines*20+24 height');
+  assert.ok(find(tree, el => el.props?.className === 'brssh-dirty-pill'), 'dirty draft renders unsaved pill in header');
+
+  // Run effects (load + landing)
+  for (const fn of effects.splice(0)) fn();
+  assert.deepEqual(scrolledArgs, [0, 1154]);
+
+  // Rerender to verify activeLine updated to 51 in header meta
+  tree = renderEditor();
+  const metaEl = find(tree, el => el.props?.className === 'brssh-editor-meta');
+  assert.equal(metaEl.children[0], 'editorLineStatus 51 / 80');
+
+  // Verify textarea onScroll syncs gutterRef.current.scrollTop 1:1
+  const nextTextarea = find(tree, el => el.type === 'textarea');
+  nextTextarea.props.onScroll({ currentTarget: { scrollTop: 377 } });
+  assert.equal(fakeGutter.scrollTop, 377);
+
+  // Verify find() locates TARGET_TOKEN on line 12 at far column and scrolls both top and left
+  const searchInput = find(tree, el => el.type === 'input');
+  searchInput.props.onChange({ target: { value: 'TARGET_TOKEN' } });
+  tree = renderEditor();
+  const searchForm = find(tree, el => el.type === 'form');
+  searchForm.props.onSubmit({ preventDefault() {} });
+  assert.ok(scrolledArgs[0] > 600, 'find() on long line scrolls horizontally to matched column');
+  tree = renderEditor();
+  assert.equal(find(tree, el => el.props?.className === 'brssh-editor-meta').children[0], 'editorLineStatus 12 / 80');
 });
 
