@@ -18,6 +18,9 @@ import {
   DEFAULT_PATROL_TASKS,
 } from './roles-presets.js';
 import css from './styles.css';
+import { CHECKPOINT_KIND, checkpointDefinition } from './checkpoint.js';
+import { locateConversationCheckpoint } from './checkpoint-navigation.js';
+export { clearLocatedCheckpointFlash, locateConversationCheckpoint } from './checkpoint-navigation.js';
 import { AutomationConsoleView } from './ui/AutomationConsoleView.jsx';
 import { CollaborationView } from './ui/CollaborationView.jsx';
 import { OrchestrationView } from './ui/OrchestrationView.jsx';
@@ -182,9 +185,6 @@ export function openSubagentInSidebar({
   return false;
 }
 
-function normalizeInlineSpace(raw) {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim();
-}
 
 function cleanClientSidechatTitle(rawTitle = '') {
   const str = String(rawTitle ?? '').trim();
@@ -192,166 +192,30 @@ function cleanClientSidechatTitle(rawTitle = '') {
   return str.replace(SIDECHAT_TITLE_PREFIX_RE, '').trim();
 }
 
-const activeCheckpointFlash = { el: null, timer: 0 };
-
-export function clearLocatedCheckpointFlash() {
-  if (activeCheckpointFlash.timer) {
-    clearTimeout(activeCheckpointFlash.timer);
-    activeCheckpointFlash.timer = 0;
-  }
-  if (activeCheckpointFlash.el) {
-    activeCheckpointFlash.el.removeAttribute?.('data-dad-checkpoint-located');
-    activeCheckpointFlash.el = null;
-  }
+function checkpointName(t, { isBot, round }) {
+  const mode = t(isBot ? 'modeBot' : 'modePatrol');
+  return round > 0 ? mode + ' · ' + t(isBot ? 'checkpointBotRound' : 'checkpointPatrolRound').replace('{round}', String(round)) : mode;
 }
 
-function isInsideSidebarChrome(el) {
-  return Boolean(el?.closest?.('.dad-panel, [data-sidebar-right-panel], [data-dsh-better-sidebar]'));
-}
-
-function findConversationScrollContainer(doc) {
-  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
-  const scoped = [
-    ...(doc.querySelectorAll('#root [data-slot="main.conversation"] [data-conversation-scroll], #root [data-slot="conversation"] [data-conversation-scroll]') || []),
-    ...(doc.querySelectorAll('[data-conversation-scroll]') || []),
-  ];
-  const hit = scoped.find(el => !isInsideSidebarChrome(el));
-  if (hit) return hit;
-  const fallbacks = [...(doc.querySelectorAll('#root [data-slot="main.conversation"], #root [data-slot="conversation"]') || [])];
-  return fallbacks.find(el => !isInsideSidebarChrome(el)) || null;
-}
-
-function collectMessageBlocks(scroller) {
-  if (!scroller) return [];
-  const tagged = typeof scroller.querySelectorAll === 'function'
-    ? [...(scroller.querySelectorAll('[data-message-box], [data-message-id]') || [])]
-      .filter(el => !isInsideSidebarChrome(el) && !el.closest?.('[data-composer-seat]'))
-    : [];
-  if (tagged.length > 0) return tagged;
-  const children = Array.isArray(scroller.children)
-    ? scroller.children
-    : (scroller.children ? [...scroller.children] : []);
-  return children.filter(el => el?.nodeType === 1 && !el.closest?.('[data-composer-seat]'));
-}
-
-function matchesElementMessageId(el, targetId) {
-  if (!el || !targetId) return false;
-  if (el.getAttribute?.('data-message-id') === targetId || el.id === targetId) return true;
-  if (typeof el.querySelectorAll === 'function') {
-    const inner = [...(el.querySelectorAll('[data-message-id], [id]') || [])];
-    return inner.some(child => child.getAttribute?.('data-message-id') === targetId || child.id === targetId);
-  }
-  return false;
-}
-
-export function locateConversationCheckpoint(checkpoint, {
-  doc = typeof document !== 'undefined' ? document : null,
-  win = typeof window !== 'undefined' ? window : null,
-  flashMs = 2200,
-  onNotFound,
-} = {}) {
-  if (!doc || !checkpoint) {
-    onNotFound?.();
-    return false;
-  }
-
-  let switchedChatViewTab = false;
-  if (typeof doc.querySelectorAll === 'function') {
-    const convHost = [...(doc.querySelectorAll('#root [data-slot="main.conversation"], #root [data-slot="conversation"]') || [])]
-      .find(el => !isInsideSidebarChrome(el)) || doc;
-    const tabs = [...(convHost.querySelectorAll?.('button[role="tab"]') || [])]
-      .filter(btn => !isInsideSidebarChrome(btn));
-    if (tabs.length >= 2 && tabs[0]?.getAttribute?.('aria-selected') === 'false') {
-      tabs[0].click?.();
-      switchedChatViewTab = true;
-    }
-  }
-
-  const runLocatePass = () => {
-    const scroller = findConversationScrollContainer(doc);
-    if (!scroller) return false;
-    const boxes = collectMessageBlocks(scroller);
-    if (boxes.length === 0) return false;
-
-    const msgId = String(checkpoint.messageId || '').trim();
-    const anchorId = String(checkpoint.anchorMessageId || '').trim();
-    const header = normalizeInlineSpace(checkpoint.header);
-    const excerpt = normalizeInlineSpace(checkpoint.excerpt).slice(0, 48);
-
-    let target = null;
-    if (msgId) {
-      target = boxes.find(el => matchesElementMessageId(el, msgId)) || null;
-    }
-    if (!target && header) {
-      if (excerpt) {
-        target = boxes.find((el) => {
-          const txt = normalizeInlineSpace(el.textContent);
-          return txt.includes(header) && txt.includes(excerpt);
-        }) || null;
-      }
-      if (!target) {
-        target = boxes.find(el => normalizeInlineSpace(el.textContent).includes(header)) || null;
-      }
-    }
-    if (!target && excerpt && checkpoint.mode !== 'inject') {
-      target = boxes.find(el => normalizeInlineSpace(el.textContent).includes(excerpt)) || null;
-    }
-    if (!target && anchorId) {
-      target = boxes.find(el => matchesElementMessageId(el, anchorId)) || null;
-    }
-    if (!target && checkpoint.mode === 'inject' && boxes.length > 0) {
-      const turnIdx = Number.isFinite(checkpoint.turnBefore) && checkpoint.turnBefore > 0
-        ? Math.min(boxes.length - 1, checkpoint.turnBefore * 2 - 1)
-        : boxes.length - 1;
-      target = boxes[Math.max(0, turnIdx)] || null;
-    }
-
-    if (!target) return false;
-
-    const reducedMotion = Boolean(
-      win && typeof win.matchMedia === 'function' && win.matchMedia('(prefers-reduced-motion: reduce)')?.matches,
-    );
-    const behavior = reducedMotion ? 'instant' : 'smooth';
-
-    if (typeof target.getBoundingClientRect === 'function' && typeof scroller.getBoundingClientRect === 'function') {
-      const nextTop = Math.max(
-        0,
-        (Number(scroller.scrollTop) || 0)
-          + target.getBoundingClientRect().top
-          - scroller.getBoundingClientRect().top
-          - 16,
-      );
-      if (typeof scroller.scrollTo === 'function') {
-        scroller.scrollTo({ top: nextTop, behavior });
-      } else {
-        scroller.scrollTop = nextTop;
-      }
-    } else if (typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior, block: 'start' });
-    }
-
-    clearLocatedCheckpointFlash();
-    target.setAttribute?.('data-dad-checkpoint-located', 'true');
-    activeCheckpointFlash.el = target;
-    if (flashMs > 0) {
-      activeCheckpointFlash.timer = setTimeout(() => {
-        target.removeAttribute?.('data-dad-checkpoint-located');
-        if (activeCheckpointFlash.el === target) activeCheckpointFlash.el = null;
-        activeCheckpointFlash.timer = 0;
-      }, flashMs);
-    }
-    return true;
-  };
-
-  if (runLocatePass()) return true;
-  if (switchedChatViewTab && win && typeof win.requestAnimationFrame === 'function') {
-    win.requestAnimationFrame(() => {
-      if (!runLocatePass()) onNotFound?.();
-    });
-    return true;
-  }
-  onNotFound?.();
-  return false;
+export function CheckpointRow({ node, checkpointSessionId, t }) {
+  const { id, kind, round, mode, excerpt, time, queued } = node.data;
+  const status = queued ? 'checkpointQueued' : mode === 'inject' ? 'checkpointSilent' : 'checkpointDelivered';
+  const date = new Date(time);
+  const validTime = time != null && Number.isFinite(date.getTime());
+  const name = checkpointName(t, { isBot: kind === 'bot', round });
+  return (
+    <div tabIndex={-1} role="group" aria-label={name}
+      className="dad-main-checkpoint" data-dad-checkpoint-id={id} data-dad-checkpoint-session={checkpointSessionId}
+      data-mode={mode}>
+      <div className="dad-main-checkpoint-head">
+        <span className="dad-main-checkpoint-dot" aria-hidden="true" />
+        <strong>{name}</strong>
+        <span className="dad-main-checkpoint-badge">{t(status)}</span>
+        {validTime && <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}
+      </div>
+      {excerpt && <div className="dad-main-checkpoint-text">{excerpt}</div>}
+    </div>
+  );
 }
 
 export function SuperviseCapsuleControl(props) {
@@ -544,6 +408,7 @@ export function DebateWorkbenchPanel({
 
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
+  const [checkpointResult, setCheckpointResult] = useState(null);
   const [customNodePos, setCustomNodePos] = useState(() => initialCustomNodePos || {});
 
   // Overview state
@@ -1162,40 +1027,17 @@ export function DebateWorkbenchPanel({
       const patrolIntervalMin = parsePositiveInt(patrolIntervalInput, 60, 1);
       const patrolMaxRuns = parsePositiveInt(patrolMaxRunsInput, 15, 1);
       const botMaxRuns = parsePositiveInt(botMaxRunsInput, 10, 1);
-      const patrolBlock = mode === 'patrol'
-        ? {
-          patrol: {
-            enabled: true,
-            trigger: 'timer',
-            intervalMinutes: patrolIntervalMin,
-            maxRuns: patrolMaxRuns,
-          },
-          runImmediately: patrolRunNow,
-        }
-        : {
-          patrol: {
-            enabled: true,
-            trigger: 'turn_end',
-            targetChannel: botTargetChannel,
-            targetDebateId: botTargetChannel === 'main' ? '' : botTargetDebateId,
-            maxRuns: botMaxRuns,
-          },
-          runImmediately: botRunNow,
-        };
-
+      const isBot = mode !== 'patrol';
       const data = await callDebateRpc({
-        action: 'debate-start',
+        action: 'automation-start',
         sessionId,
-        mode: 'tasks',
-        topic: '',
-        maxTurns: 1,
-        agentTasks: [{
-          name: mode === 'bot' ? t('botAgentName') : t('patrolAgentName'),
-          avatar: mode === 'bot' ? 'Bot' : 'P',
-          task: autoGoalRow.task.trim(),
-          route: decodeRouteValue(autoGoalRow.route),
-        }],
-        ...patrolBlock,
+        kind: isBot ? 'bot' : 'patrol',
+        goal: autoGoalRow.task.trim(),
+        maxRuns: isBot ? botMaxRuns : patrolMaxRuns,
+        runImmediately: isBot ? botRunNow : patrolRunNow,
+        seat: { name: t(isBot ? 'botAgentName' : 'patrolAgentName'), avatar: isBot ? 'Bot' : 'P', route: decodeRouteValue(autoGoalRow.route) },
+        ...(isBot ? { targetChannel: botTargetChannel, targetDebateId: botTargetChannel === 'main' ? '' : botTargetDebateId }
+          : { intervalMinutes: patrolIntervalMin }),
       }, betterSidebar);
 
       if (data.activeDebate) ingestRecord(data.activeDebate);
@@ -1726,13 +1568,20 @@ export function DebateWorkbenchPanel({
     });
   }, [clientSessionsSvc, clientSidebarRight, clientSidebarRightTabs, onSubagentJump, sessionId]);
 
-  const handleLocateMainCheckpoint = useCallback((checkpoint) => {
-    locateConversationCheckpoint(checkpoint, {
-      onNotFound: () => {
-        setBanner({ error: false, text: t('locateCheckpointNotFound') });
-      },
+  const handleLocateMainCheckpoint = useCallback(async (checkpoint, rowId) => {
+    const workspace = readClientService(rootCtx, 'uiWorkspace') ?? readClientService(scope, 'uiWorkspace');
+    const chatLabel = readClientService(rootCtx, 'locale')?.bind?.('chat')?.('view.chat');
+    if (rowId) setCheckpointResult({ rowId, text: t('locateCheckpointLoading') });
+    const status = await locateConversationCheckpoint(checkpoint, {
+      viewedSessionId: sessionId, sessions: clientSessionsSvc, workspace, chatLabel,
     });
-  }, [t]);
+    if (!mountedRef.current || status === 'superseded') return;
+    const text = status === 'located'
+      ? t('locateCheckpointDone').replace('{name}', checkpointName(t, checkpoint))
+      : t(status === 'unavailable' ? 'locateCheckpointUnavailable' : 'locateCheckpointNotFound');
+    if (rowId) setCheckpointResult({ rowId, text, error: status !== 'located' });
+    else setBanner({ error: status !== 'located', text });
+  }, [t, sessionId, clientSessionsSvc, rootCtx, scope]);
 
   const effectiveSessionOrch = useMemo(() => {
     if (!sessionId || typeof clientSessionsSvc?.list?.getSnapshot !== 'function') {
@@ -2120,6 +1969,7 @@ export function DebateWorkbenchPanel({
           openWorkspaceFile={openWorkspaceFile}
           onOpenCollab={openCollabSession}
           onLocateMainCheckpoint={handleLocateMainCheckpoint}
+          checkpointResult={checkpointResult}
           hasFileOpener={Boolean(betterSidebar?.openFile)}
         />
       )}
@@ -2183,6 +2033,16 @@ export function DebateWorkbenchPanel({
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(LOCALE_NS, { en: en.ui, zh: zh.ui }), 'dsh-agents-debate: dictionaries');
   const t = ctx.locale.bind(LOCALE_NS);
+
+  ctx.inject?.(['uiConversation'], scope => {
+    scope.effect(() => scope.uiConversation.events.register(checkpointDefinition), 'dsh-better-automation: checkpoint events');
+    const slot = 'conversation.chat.node';
+    scope.slots.inject(slot, () => scope.slots.register({
+      name: slot, key: CHECKPOINT_KIND, locale: LOCALE_NS,
+      inject: checkpointSessionId => ({ checkpointSessionId, t }),
+    }, CheckpointRow));
+    injectStyles();
+  });
 
   const sidebarRef = { current: null };
   const resolveSidebar = () => {

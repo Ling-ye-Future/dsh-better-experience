@@ -57,6 +57,7 @@ export function AutomationConsoleView({
   openWorkspaceFile,
   onOpenCollab,
   onLocateMainCheckpoint,
+  checkpointResult,
   hasFileOpener,
 }) {
   const [allExpanded, setAllExpanded] = useState(false);
@@ -551,6 +552,7 @@ export function AutomationConsoleView({
         onToggleMsgFold={onToggleMsgFold}
         onOpenLinkedDebate={onOpenCollab}
         onLocateMainCheckpoint={onLocateMainCheckpoint}
+        checkpointResult={checkpointResult}
         openWorkspaceFile={openWorkspaceFile}
       />
 

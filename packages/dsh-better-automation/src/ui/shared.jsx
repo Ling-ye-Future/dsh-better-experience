@@ -748,6 +748,7 @@ export function MessageThreadFeed({
   onToggleMsgFold,
   onOpenLinkedDebate,
   onLocateMainCheckpoint,
+  checkpointResult,
   openWorkspaceFile,
 }) {
   const feedRef = useRef(null);
@@ -868,10 +869,15 @@ export function MessageThreadFeed({
                   type="button"
                   className="dad-btn-link dad-checkpoint-locate-btn"
                   title={t('locateInMainTitle')}
-                  onClick={() => onLocateMainCheckpoint(mainCheckpoint)}
+                  onClick={() => onLocateMainCheckpoint(mainCheckpoint, msg.id)}
                 >
                   {t('locateInMainBtn')}
                 </button>
+              )}
+              {checkpointResult?.rowId === msg.id && (
+                <span className="dad-checkpoint-result" role="status" data-error={checkpointResult.error || undefined}>
+                  {checkpointResult.text}
+                </span>
               )}
             </div>
           );

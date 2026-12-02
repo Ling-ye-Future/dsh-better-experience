@@ -27,6 +27,7 @@ export function resolveDispatchMainCheckpoint(msg, { isBot = false, sessionId = 
     isBot: botFlag,
     mode: raw?.mode || 'steer',
     messageId: raw?.messageId || '',
+    eventSeq: Number.isSafeInteger(raw?.eventSeq) ? raw.eventSeq : null,
     anchorMessageId: raw?.anchorMessageId || '',
     header: raw?.header || defaultHeader,
     excerpt: typeof raw?.excerpt === 'string' ? raw.excerpt : '',

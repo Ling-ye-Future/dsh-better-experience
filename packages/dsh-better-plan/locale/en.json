@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Better plan preview",
-    "description": "Read DSH plans in an Antigravity-style document view in Better Sidebar, with paragraph comments on active reviews and graded plan-mode structure guidance. Requires Better Sidebar 0.32.1 or later (excluding prereleases); approval still uses the native DSH controls."
+    "description": "Read DSH plans in an Antigravity-style document view in Better Sidebar, with paragraph comments on active reviews, graded plan-mode structure guidance, and declarative ui-preview drafts shared with Chat. Requires Better Sidebar 0.32.1 or later (excluding prereleases); approval still uses the native DSH controls."
   },
   "ui": {
     "document": "Implementation plan",
@@ -31,6 +31,15 @@
     "mermaidClose": "Close",
     "mermaidZoomHint": "Scroll to zoom · Drag to pan · Esc to close",
     "mermaidError": "Could not render Mermaid diagram; showing source.",
+    "uiPreview": "UI preview",
+    "uiPreviewError": "Could not read this preview; showing source.",
+    "uiPreviewVersion": "Draft version",
+    "uiPreviewZoom": "Zoom preview",
+    "uiPreviewZoomIn": "Zoom in",
+    "uiPreviewZoomOut": "Zoom out",
+    "uiPreviewZoomReset": "Reset view",
+    "uiPreviewZoomHint": "Esc to close",
+    "uiPreviewClose": "Close",
     "flowDiagram": "Flow diagram",
     "flowDiagramError": "Could not parse flow diagram; showing source.",
     "annotations": "Plan comments",

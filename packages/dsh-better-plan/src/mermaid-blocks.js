@@ -14,6 +14,10 @@ export function isMermaidLanguage(language) {
   return isBaseMermaid(word) || word === 'mermaidjs' || word === 'mmd';
 }
 
+export function hasUiPreviewFence(markdown) {
+  return typeof markdown === 'string' && /^ {0,3}(?:`{3,}|~{3,})[ \t]*ui-preview(?:[\s{]|$)/im.test(markdown);
+}
+
 export function hasMermaidFence(markdown) {
   return hasBaseMermaidFence(markdown)
     || (typeof markdown === 'string' && /^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:mermaidjs|mermaid|mmd)(?:[\s{]|$)/im.test(markdown));

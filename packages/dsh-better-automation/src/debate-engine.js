@@ -718,6 +718,7 @@ export class DebateEngine {
     patrol,
     runImmediately = true,
     enableEvidence = true,
+    automationStartId,
   }) {
     const startLockKey = patrol && sessionId ? `start_patrol:${sessionId}` : '';
     if (startLockKey) {
@@ -728,6 +729,14 @@ export class DebateEngine {
     }
 
     try {
+      if (automationStartId) {
+        const existing = this.activeRuns.get(automationStartId)?.record
+          ?? this.patrolRecords.get(automationStartId)
+          ?? await readDebateRecord(cwd, automationStartId);
+        if (existing?.sessionId === sessionId) {
+          return { debateId: automationStartId, record: existing, completion: Promise.resolve(existing), reused: true };
+        }
+      }
       const isBotSetup = patrol?.trigger === 'turn_end';
       const effectiveTasks = patrol
         ? (Array.isArray(agentTasks) && agentTasks.length > 0
@@ -801,7 +810,7 @@ export class DebateEngine {
         : '';
       const nowDate = new Date();
       const now = nowDate.toISOString();
-      const debateId = `${nextMsgId('debate')}_${Math.random().toString(36).slice(2, 6)}`;
+      const debateId = automationStartId ?? `${nextMsgId('debate')}_${Math.random().toString(36).slice(2, 6)}`;
       const patrolCfg = patrol
         ? normalizePatrolConfig({ ...patrol, runCount: runImmediately !== false ? 1 : 0 })
         : null;
@@ -833,6 +842,7 @@ export class DebateEngine {
         consecutiveMentionHops: 0,
         reopenCount: 0,
         patrol: patrolCfg,
+        ...(patrolCfg ? { runImmediately: runImmediately !== false } : {}),
         enableEvidence: Boolean(enableEvidence && (cwd || patrolCfg || sessionEvents.length > 0 || linkedSessionIds.length > 0)),
         workspaceBrief,
         taskModelOverrides,
@@ -872,7 +882,13 @@ export class DebateEngine {
 
       if (patrolCfg && runImmediately === false) {
         this.#syncPatrolTimer(record);
-        if (cwd) await saveDebateRecord(cwd, record);
+        try {
+          if (cwd) await saveDebateRecord(cwd, record);
+        } catch (error) {
+          this.#clearPatrolTimer(debateId);
+          this.patrolRecords.delete(debateId);
+          throw error;
+        }
         setBoundedMap(this.latestDebateBySession, sessionId, debateId);
         this.emitForRecord(record, 'debate/state', { debateId, phase: record.phase, record });
         return { debateId, record, completion: Promise.resolve(record) };
@@ -2007,7 +2023,7 @@ export class DebateEngine {
     let groupDispatch = null;
     if (effectiveTarget === 'main' && this.onPatrolAnomaly) {
       const res = await Promise.resolve(
-        this.onPatrolAnomaly(record, { ...meta, notifyMain: true, messageToMain: rawTaskText }),
+        this.onPatrolAnomaly(record, { ...meta, notifyMain: true, messageToMain: rawTaskText }, run.patrolRound || record.patrol.runCount || 1),
       ).catch(() => ({ delivered: false }));
       notifiedMain = res === undefined || res === true || Boolean(res?.delivered);
       if (notifiedMain && res && typeof res === 'object') {
@@ -2051,6 +2067,7 @@ export class DebateEngine {
             isBot: isBotMode,
             mode: mainDelivery?.mode || 'steer',
             messageId: mainDelivery?.messageId || '',
+            eventSeq: Number.isSafeInteger(mainDelivery?.eventSeq) ? mainDelivery.eventSeq : null,
             anchorMessageId: mainDelivery?.anchorMessageId || '',
             header: mainDelivery?.header || (
               isBotMode

@@ -30,7 +30,7 @@ export const SUITE_MODULES = [
   {
     entryId: 'exp-better-plan',
     packageName: '@local/dsh-better-plan',
-    version: pkgVersion('@local/dsh-better-plan', '0.1.14'),
+    version: pkgVersion('@local/dsh-better-plan', '0.1.19'),
     category: 'planning',
     origin: 'included',
     requiresSidebar: true,
@@ -61,7 +61,7 @@ export const SUITE_MODULES = [
     entryId: 'exp-better-automation',
     packageName: '@local/dsh-better-automation',
     legacyNames: ['@local/dsh-better-debate', '@local/dsh-agents-debate'],
-    version: pkgVersion('@local/dsh-better-automation', '0.2.19'),
+    version: pkgVersion('@local/dsh-better-automation', '0.2.20'),
     category: 'automation',
     origin: 'new',
     requiresSidebar: true,
@@ -147,7 +147,7 @@ export const SUITE_MODULES = [
   {
     entryId: 'exp-better-ssh',
     packageName: '@local/dsh-better-ssh',
-    version: pkgVersion('@local/dsh-better-ssh', '0.6.3'),
+    version: pkgVersion('@local/dsh-better-ssh', '0.6.7'),
     category: 'workspace',
     origin: 'included',
     requiresSidebar: true,

@@ -20,7 +20,11 @@ import {
 } from '../src/plan-guidance.js';
 import { fileSession, parsePlanAddress, planLink } from '../src/plan-data.js';
 import { annotationCodeRange, annotationLimits, wholeAnnotationAnchor, matchPlanReview, normalizePlanRange, readPlanSelection, selectionPopupPosition } from '../src/plan-annotations.js';
-import { extractLanguageFromClassName, hasMermaidFence, isMermaidLanguage } from '../src/mermaid-blocks.js';
+import { extractLanguageFromClassName, hasMermaidFence, hasUiPreviewFence, isMermaidLanguage } from '../src/mermaid-blocks.js';
+import {
+  MAX_UI_PREVIEW_ITEMS, MAX_UI_PREVIEW_SOURCE, isUiPreviewLanguage, parseUiPreviewSpec, shouldRenderUiPreviewFence, uiPreviewCanvasRows, uiPreviewKey,
+} from '../src/ui-preview-spec.js';
+import { buildPreviewLabels, translatePreviewLabel } from '../src/ui-preview-labels.js';
 import { sanitizeSvg } from '../src/mermaid-sanitize.js';
 import { acceptFrameMessage, disposeMermaidFrame, renderMermaidDiagram, resetMermaidFrameForTests, setMermaidFrameRendererForTests } from '../src/mermaid-frame.js';
 
@@ -96,8 +100,14 @@ function createMockMount({ lang = 'en', sessions, tabOverrides = {} } = {}) {
     slots: {
       inject(slotName, factory) {
         const entry = factory();
+        // The Chat fence slot is a hoc list: several keyed layers can coexist,
+        // so each is also addressable by "slot#key" like the host dispatches it.
         slots.set(slotName, entry);
-        return () => slots.delete(slotName);
+        if (entry?.meta?.key) slots.set(slotName + '#' + entry.meta.key, entry);
+        return () => {
+          slots.delete(slotName);
+          if (entry?.meta?.key) slots.delete(slotName + '#' + entry.meta.key);
+        };
       },
       register(meta, Component) {
         return { meta, Component };
@@ -289,7 +299,7 @@ test('host plugin injects tiered Antigravity structure guidance only while Plan 
 
 test('client renders badges, highlighting, pending formula source, and workspace cwd links', async () => {
   const { mod, asyncRequests } = await loadBundledModule('../lib/client.js', {
-    externals: { react: React, 'react/jsx-runtime': JsxRuntime },
+    externals: clientExternals,
   });
 
   const sessions = {
@@ -379,7 +389,7 @@ test('client renders badges, highlighting, pending formula source, and workspace
 
 test('Mermaid blocks stay lazy-loaded in client.js and render cleanly via client.mermaid.js chunk', async () => {
   const { mod: clientMod, asyncRequests } = await loadBundledModule('../lib/client.js', {
-    externals: { react: React, 'react/jsx-runtime': JsxRuntime },
+    externals: clientExternals,
   });
   const mounted = createMockMount({ lang: 'zh' });
   clientMod.apply({ inject: (_deps, fn) => fn(mounted.scope) });
@@ -915,7 +925,7 @@ async function withFakeBrowserGlobals(doc, fn) {
 
 const mathSpec = './client.math.js';
 const mermaidSpec = './client.mermaid.js';
-const clientExternals = { react: React, 'react/jsx-runtime': JsxRuntime };
+const clientExternals = { react: React, 'react/jsx-runtime': JsxRuntime, 'react-dom': ReactDom };
 
 async function loadPreviewChunks() {
   const [math, mermaid] = await Promise.all([
@@ -1151,7 +1161,7 @@ test('normalizePlanRange, readPlanSelection, and selectionPopupPosition handle C
 
 test('PlanBody binds the injected live session status and shows drag-stable floating prompts', async () => {
   const { mod } = await loadBundledModule('../lib/client.js', {
-    externals: { react: React, 'react/jsx-runtime': JsxRuntime },
+    externals: clientExternals,
   });
   const markdown = ['# Plan title', '', 'Alpha paragraph.', '', '## Beta heading', '',
     '~~~js', 'const x = 1;', '  return x;', '~~~', '', 'Omega paragraph.', '',
@@ -1904,6 +1914,268 @@ test('Better Plan supports flow-diagram guidance, lazy client.flow.js rendering,
       // Whole-block annotation anchor resolves cleanly for flow-diagram
       const anchor = wholeAnnotationAnchor(card, planMd);
       assert.equal(anchor?.target?.kind, 'flow-diagram');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
+
+test('ui-preview specs keep one declarative contract, bounded inputs, and a stated version', () => {
+  assert.equal(isUiPreviewLanguage('ui-preview'), true);
+  assert.equal(isUiPreviewLanguage('UI-Preview'), true);
+  assert.equal(isUiPreviewLanguage('flow-diagram'), false);
+  assert.equal(hasUiPreviewFence('Plan:\n```ui-preview\n{}\n```'), true);
+  assert.equal(hasUiPreviewFence('Plan:\n```flow-diagram\n{}\n```'), false);
+
+  const spec = {
+    id: 'checkpoints', version: 'v2', title: '主会话检查点', layout: 'grid', maxRows: 3,
+    note: '已定位 · 定时巡检第 1 次',
+    items: [
+      { label: '发送记录 · 定时巡检', value: '3', badge: '静默注入', tone: 'warning', selected: true },
+      { label: '定位到会话', tone: 'info' },
+    ],
+  };
+  const parsed = parseUiPreviewSpec(JSON.stringify(spec));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.spec.id, 'checkpoints');
+  assert.equal(parsed.spec.version, 'v2');
+  assert.equal(parsed.spec.layout, 'grid');
+  assert.equal(parsed.spec.items[0].tone, 'warning');
+  assert.equal(parsed.spec.items[0].selected, true);
+  assert.equal(uiPreviewKey(parsed.spec), 'checkpoints@v2');
+  // A bounded canvas: never taller than the declared maximum, never shorter than the content.
+  assert.equal(uiPreviewCanvasRows(parsed.spec), 2);
+  assert.equal(uiPreviewCanvasRows({ ...parsed.spec, items: new Array(6).fill({ label: 'x' }) }), 3);
+
+  // Every rejection degrades locally with a stated reason instead of throwing.
+  assert.equal(parseUiPreviewSpec('').ok, false);
+  assert.equal(parseUiPreviewSpec('{').ok, false);
+  assert.equal(parseUiPreviewSpec('[]').ok, false);
+  assert.match(parseUiPreviewSpec('{"version":"v1","items":[{"label":"a"}]}').error, /"id"/);
+  assert.match(parseUiPreviewSpec('{"id":"a","items":[{"label":"a"}]}').error, /"version"/);
+  assert.match(parseUiPreviewSpec('{"id":"a","version":"v1","items":[]}').error, /items/);
+  assert.match(parseUiPreviewSpec(JSON.stringify({ id: 'a', version: 'v1', items: [{ value: '1' }] })).error, /"label"/);
+  assert.equal(
+    parseUiPreviewSpec(JSON.stringify({ id: 'a', version: 'v1', items: new Array(MAX_UI_PREVIEW_ITEMS + 1).fill({ label: 'x' }) })).ok,
+    false,
+  );
+  assert.equal(parseUiPreviewSpec('x'.repeat(MAX_UI_PREVIEW_SOURCE + 1)).ok, false);
+  assert.equal(parseUiPreviewSpec(JSON.stringify({ id: 'has space', version: 'v1', items: [{ label: 'a' }] })).ok, false);
+  // Reject invalid identities rather than truncating two drafts to the same key.
+  for (const identity of [{ id: 'x'.repeat(65), version: 'v1' }, { id: 'a', version: 'x'.repeat(25) }, { id: 1, version: 2 }]) {
+    assert.equal(parseUiPreviewSpec(JSON.stringify({ ...identity, items: [{ label: 'a' }] })).ok, false);
+  }
+
+  // Unknown enum values fall back instead of failing the whole block.
+  const lenient = parseUiPreviewSpec(JSON.stringify({
+    id: 'a', version: 'v9', layout: 'nonsense', maxRows: 99, items: [{ label: 'a', tone: 'danger' }],
+  }));
+  assert.equal(lenient.ok, true);
+  assert.equal(lenient.spec.layout, 'rows');
+  assert.equal(lenient.spec.maxRows, 4);
+  assert.equal(lenient.spec.items[0].tone, 'error');
+});
+
+test('plan and Chat render the same declarative preview, and Chat keeps streaming output quiet', async () => {
+  const labels = buildPreviewLabels(key => key);
+  assert.equal(labels.preview, 'Preview');
+  assert.equal(translatePreviewLabel(key => (key === 'uiPreview' ? '界面预览' : key), 'preview'), '界面预览');
+  assert.equal(typeof buildPreviewLabels(undefined).preview, 'string');
+  // Both dictionaries define every key the preview surfaces read.
+  for (const dict of [enLocale.ui, zhLocale.ui]) {
+    for (const key of ['uiPreview', 'uiPreviewError', 'uiPreviewVersion', 'uiPreviewZoom']) {
+      assert.equal(typeof dict[key], 'string', key);
+    }
+  }
+
+  const body = JSON.stringify({
+    id: 'checkpoints', version: 'v2', title: '主会话检查点',
+    items: [
+      { label: '发送记录 · 定时巡检', badge: '静默注入', tone: 'warning', selected: true },
+      { label: '定位到会话' },
+    ],
+  });
+
+  // One client bundle drives both surfaces, exactly like the shipped composition.
+  const { mod } = await loadBundledModule('../lib/client.js', { externals: clientExternals });
+  const mounted = createMockMount({ lang: 'zh' });
+  mod.apply({ inject: (_deps, apply) => apply(mounted.scope) });
+
+  // The plan renders the block inside the reviewed document.
+  const { bodyHtml } = mounted.render({
+    markdown: ['# 计划', '', '```ui-preview', body, '```'].join('\n'),
+  });
+  assert.match(bodyHtml, /data-ui-preview-block/);
+  assert.match(bodyHtml, /data-preview-id="checkpoints"/);
+  assert.match(bodyHtml, /data-preview-version="v2"/);
+  assert.match(bodyHtml, /主会话检查点/);
+  assert.match(bodyHtml, /data-ui-preview-canvas/);
+  assert.match(bodyHtml, /data-selected/);
+  assert.match(bodyHtml, /放大预览/);
+  // The canvas is bounded by the shared row budget, not by document length.
+  assert.match(bodyHtml, /data-rows="2"/);
+  // Plan annotations keep working: the block carries the existing code-block
+  // anchor, so the shipped whole-block and locate paths apply unchanged.
+  assert.match(bodyHtml, /data-dbp-plan-lines="\d+:\d+"/);
+  assert.match(bodyHtml, /data-dbp-annotation-kind="code"/);
+
+  // Chat renders the very same contract through the host fence layer. The slot
+  // is a keyed hoc list, so the layer is addressed by its dispatch key.
+  const fence = mounted.slots.get('conversation.chat.markdown.fence#ui-preview');
+  assert.ok(fence, 'Client bundle must register the Chat ui-preview fence layer');
+  const chatBody = renderToStaticMarkup(React.createElement(fence.Component, {
+    lang: 'ui-preview', code: body, streaming: false, children: null, t: key => key,
+  }));
+  assert.match(chatBody, /data-preview-id="checkpoints"/);
+  assert.match(chatBody, /data-preview-version="v2"/);
+  assert.match(chatBody, /data-rows="2"/);
+  assert.equal(fence.meta.name, 'conversation.chat.markdown.fence');
+  assert.equal(fence.meta.key, 'ui-preview');
+
+  // While a fence streams, the host's plain code block stays: no error flash.
+  const streaming = renderToStaticMarkup(React.createElement(fence.Component, {
+    lang: 'ui-preview', code: '{"id":"a","versi', streaming: true, children: React.createElement('code', null, 'partial'), t: key => key,
+  }));
+  assert.equal(streaming, '<code>partial</code>');
+  assert.equal(shouldRenderUiPreviewFence({ lang: 'ui-preview', code: body, streaming: true }), false);
+  assert.equal(shouldRenderUiPreviewFence({ lang: 'ui-preview', code: body, streaming: false }), true);
+  assert.equal(shouldRenderUiPreviewFence({ lang: 'flow-diagram', code: body, streaming: false }), false);
+  assert.equal(shouldRenderUiPreviewFence({ lang: 'ui-preview', code: '   ', streaming: false }), false);
+
+  // Other languages keep the host renderer untouched.
+  const other = renderToStaticMarkup(React.createElement(fence.Component, {
+    lang: 'ts', code: 'const a = 1', streaming: false, children: React.createElement('code', null, 'const a = 1'), t: key => key,
+  }));
+  assert.equal(other, '<code>const a = 1</code>');
+
+  // Chat's flow-diagram layer loads the same shared renderer as the plan.
+  const flowLayer = mounted.slots.get('conversation.chat.markdown.fence#flow-diagram');
+  assert.ok(flowLayer, 'Client bundle must register the Chat flow-diagram fence layer');
+  assert.equal(flowLayer.meta.key, 'flow-diagram');
+  assert.equal(flowLayer.meta.id, '@local/dsh-better-plan/chat-fence/flow-diagram');
+
+  // An unusable spec degrades to a stated error plus its source, never a crash.
+  const bad = renderToStaticMarkup(React.createElement(fence.Component, {
+    lang: 'ui-preview', code: '{"id":"a"}', streaming: false, children: null, t: key => key,
+  }));
+  assert.match(bad, /data-invalid/);
+  // An untranslating binder falls back to the English copy instead of the raw key.
+  assert.match(bad, /Could not read this preview\./);
+  assert.match(bad, /requires a &quot;version&quot;/);
+  assert.match(bad, /\{&quot;id&quot;:&quot;a&quot;\}/);
+});
+
+test('Chat renders the shared flow-diagram card with the same lazy chunk as the plan', async () => {
+  const { mod: flowChunk } = await loadBundledModule('../lib/client.flow.js', { externals: clientExternals });
+  const requested = [];
+  const { mod } = await loadBundledModule('../lib/client.js', {
+    externals: clientExternals,
+    onAsync: async spec => {
+      requested.push(spec);
+      if (spec === './client.flow.js') return flowChunk;
+      throw new Error('Unexpected chunk: ' + spec);
+    },
+  });
+  const mounted = createMockMount({ lang: 'zh' });
+  mod.apply({ inject: (_deps, apply) => apply(mounted.scope) });
+  const layer = mounted.slots.get('conversation.chat.markdown.fence#flow-diagram');
+  const code = JSON.stringify({
+    title: '鉴权拓扑',
+    columns: [
+      { id: 'c1', title: '入口', nodes: [{ id: 'gate', title: '网关路由' }] },
+      { id: 'c2', title: '核心', nodes: [{ id: 'core', title: '业务执行' }] },
+    ],
+    edges: [{ from: 'gate', to: 'core' }],
+  });
+  const t = key => mounted.scope.locale.bind('betterPlan')(key);
+  const { FakeDoc } = createFakeDomHarness();
+  const doc = new FakeDoc();
+  await withFakeBrowserGlobals(doc, async () => {
+    const container = doc.body.appendChild(doc.createElement('div'));
+    const root = createRoot(container);
+    try {
+      // Streaming: the host's plain block stays and no chunk is requested.
+      await act(async () => {
+        root.render(React.createElement(layer.Component, {
+          lang: 'flow-diagram', code: '{"title":"鉴', streaming: true, children: React.createElement('code', null, 'partial'), t,
+        }));
+      });
+      assert.equal(container.querySelector('code')?.textContent, 'partial');
+      assert.deepEqual(requested, []);
+
+      await act(async () => {
+        root.render(React.createElement(layer.Component, {
+          lang: 'flow-diagram', code, streaming: false, children: null, t,
+        }));
+      });
+      await act(async () => { await Promise.resolve(); });
+      assert.deepEqual(requested, ['./client.flow.js'], 'The shared flow chunk loads once, on demand');
+      // Same renderer, same card, as the plan document.
+      assert.ok(container.querySelector('.dbf-card'), 'Expected the shared flow-diagram card');
+      assert.ok(container.querySelector('.dbp-chat-flow'), 'Chat has an isolated scope for the shared toolbar styles');
+      assert.match(container.textContent, /鉴权拓扑/);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
+
+test('the preview zoom dialog opens from the card, scales, and closes on Escape', async () => {
+  const { mod } = await loadBundledModule('../lib/client.js', { externals: clientExternals });
+  const mounted = createMockMount({ lang: 'zh' });
+  mod.apply({ inject: (_deps, apply) => apply(mounted.scope) });
+  const fence = mounted.slots.get('conversation.chat.markdown.fence#ui-preview');
+  const body = JSON.stringify({
+    id: 'checkpoints', version: 'v2', title: '主会话检查点',
+    items: [{ label: '发送记录 · 定时巡检', badge: '静默注入', selected: true }, { label: '定位到会话' }],
+  });
+  const { FakeDoc } = createFakeDomHarness();
+  const doc = new FakeDoc();
+  await withFakeBrowserGlobals(doc, async () => {
+    const container = doc.body.appendChild(doc.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(React.createElement(fence.Component, {
+          lang: 'ui-preview', code: body, streaming: false, children: null,
+          t: key => mounted.scope.locale.bind('betterPlan')(key),
+        }));
+      });
+      assert.equal(doc.body.querySelectorAll('.dbu-zoom-backdrop').length, 0);
+      const open = container.querySelector('.dbu-actions .dbu-btn');
+      assert.equal(open.textContent, '放大预览');
+      await act(async () => { open.click(); });
+      await act(async () => { open.click(); });
+      const dialog = doc.body.querySelector('.dbu-zoom-backdrop');
+      assert.ok(dialog, 'Zoom opens a modal dialog outside the card');
+      assert.equal(dialog.getAttribute('role'), 'dialog');
+      assert.equal(dialog.getAttribute('aria-modal'), 'true');
+      const readout = () => doc.body.querySelector('.dbu-zoom-readout').textContent;
+      assert.equal(readout(), '100%');
+      // Actions read left to right: zoom out, zoom in, reset, close.
+      const zoomButtons = doc.body.querySelectorAll('.dbu-zoom-actions .dbu-btn');
+      assert.equal(zoomButtons.length, 4);
+      await act(async () => { zoomButtons[1].click(); });
+      assert.equal(readout(), '115%');
+      await act(async () => { zoomButtons[0].click(); });
+      assert.equal(readout(), '100%');
+      await act(async () => { zoomButtons[1].click(); });
+      await act(async () => { zoomButtons[2].click(); });
+      assert.equal(readout(), '100%', 'Reset returns the canvas to its natural scale');
+      // Escape closes the dialog from inside it; the card keeps its state.
+      const backdrop = doc.body.querySelector('.dbu-zoom-backdrop');
+      await act(async () => {
+        const event = new Event('keydown', { bubbles: true });
+        event.key = 'Escape';
+        backdrop.dispatchEvent(event);
+      });
+      assert.equal(doc.body.querySelectorAll('.dbu-zoom-backdrop').length, 0, 'Escape dismisses the dialog');
+      assert.ok(container.querySelector('[data-ui-preview-block]'), 'The card stays mounted after closing');
+      // The close button dismisses it too.
+      await act(async () => { open.click(); });
+      assert.ok(doc.body.querySelector('.dbu-zoom-backdrop'));
+      await act(async () => { doc.body.querySelectorAll('.dbu-zoom-actions .dbu-btn')[3].click(); });
+      assert.equal(doc.body.querySelectorAll('.dbu-zoom-backdrop').length, 0);
     } finally {
       await act(async () => root.unmount());
     }

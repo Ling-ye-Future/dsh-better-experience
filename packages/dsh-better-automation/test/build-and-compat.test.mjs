@@ -62,6 +62,8 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
   assert.equal(typeof loadedClientModule.apply, 'function');
 
   let registeredSlot = null;
+  let registeredCheckpoint;
+  let checkpointDefinition;
   let registeredSidebarTab = null;
   let registeredDicts = null;
   loadedClientModule.apply({
@@ -78,7 +80,13 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       register(meta, comp) { registeredSlot = { meta, comp }; },
     },
     inject(deps, cb) {
-      if (deps.includes('betterSidebar')) {
+      if (deps.includes('uiConversation')) {
+        cb({
+          effect(fn) { fn(); },
+          uiConversation: { events: { register(def) { checkpointDefinition = def; } } },
+          slots: { inject(_name, fn) { fn(); }, register(meta, comp) { registeredCheckpoint = { meta, comp }; } },
+        });
+      } else if (deps.includes('betterSidebar')) {
         cb({
           effect(fn) { fn(); },
           betterSidebar: {
@@ -90,6 +98,8 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
   });
 
   assert.equal(registeredSlot?.meta?.name, 'conversation.input.right');
+  assert.equal(registeredCheckpoint?.meta?.name, 'conversation.chat.node');
+  assert.equal(registeredCheckpoint?.meta?.key, checkpointDefinition?.kind);
   assert.equal(registeredSidebarTab?.id, 'agents-debate:workbench');
 
   // Verify brand icon.svg (Indigo-to-Teal gradient Orbit Nexus) and monochrome UI icons across sidebar tab & standalone capsule
@@ -195,6 +205,8 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       }],
     ]);
     const sessionListeners = [];
+    let startTool;
+    let plan = { active: false, pending: false };
 
     const mockHostCtx = {
       sessions: {
@@ -213,7 +225,13 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
       },
       effect() {},
       inject(deps, cb) {
-        if (deps.includes('sessionProjections')) {
+        if (deps.includes('tools')) {
+          cb({
+            sessionProjections: { snapshot: () => ({ values: { plan } }) },
+            tools: { register(definition, options) { startTool = { definition, options }; return () => {}; } },
+            effect(fn) { fn(); },
+          });
+        } else if (deps.includes('sessionProjections')) {
           cb({ sessionProjections: { register() {} } });
         } else if (deps.includes('systemPrompt')) {
           cb({
@@ -242,6 +260,12 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
 
     let pluginDefault = 7;
     hostMod.apply(mockHostCtx, { defaultStepAuditInterval: { get: () => pluginDefault } });
+    assert.equal(startTool.definition.name, 'automation_start');
+    assert.equal(startTool.options.when({ agent: mockAgent }), true);
+    plan = { active: false, pending: true };
+    assert.equal(startTool.options.when({ agent: mockAgent }), false);
+    await assert.rejects(startTool.definition.execute({ kind: 'bot', goal: '测试' }, { agent: mockAgent }), /plan mode/);
+    plan = { active: false, pending: false };
     assert.ok(registeredCommands.has('debate'));
     assert.ok(registeredCommands.has('supervise'));
     assert.ok(registeredRoutes.has('/agents-debate/api/rpc'));
@@ -625,105 +649,17 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(synModeHtml, /data-role="subagent"/);
     assert.match(synModeHtml, /已归档 子代理 ×2/);
 
-    // Verify locateConversationCheckpoint scrolls main conversation container, flashes target message, handles busy inject fallback, and reports missing target
-    const makeMockBox = ({ id = '', msgId = '', text = '', top = 0 }) => {
-      const attrs = new Map();
-      if (msgId) attrs.set('data-message-id', msgId);
-      return {
-        nodeType: 1,
-        id,
-        textContent: text,
-        getAttribute: k => attrs.get(k) ?? null,
-        setAttribute: (k, v) => { attrs.set(k, String(v)); },
-        removeAttribute: k => { attrs.delete(k); },
-        hasAttribute: k => attrs.has(k),
-        closest: () => null,
-        querySelectorAll: () => [],
-        getBoundingClientRect: () => ({ top }),
-      };
-    };
-    const box1 = makeMockBox({ msgId: 'm-user-1', text: '请先梳理接口契约', top: 40 });
-    const box2 = makeMockBox({ msgId: 'm-asst-1', text: '已梳理接口契约', top: 180 });
-    const box3 = makeMockBox({
-      msgId: 'm-bot-step-1',
-      text: '[自动推进 Bot · 第 1 步任务安排]\n推进目标：重构路由\n\n请为 api.js 编写边界单元测试',
-      top: 520,
-    });
-    let switchedTabClicked = false;
-    const chatTabBtn = {
-      getAttribute: k => (k === 'aria-selected' ? 'false' : null),
-      click: () => { switchedTabClicked = true; },
-      closest: () => null,
-    };
-    const ctxTabBtn = {
-      getAttribute: k => (k === 'aria-selected' ? 'true' : null),
-      click: () => {},
-      closest: () => null,
-    };
-    let scrolledTo = null;
-    const mockScroller = {
-      scrollTop: 100,
-      closest: () => null,
-      getBoundingClientRect: () => ({ top: 20 }),
-      scrollTo(opts) { scrolledTo = opts; this.scrollTop = opts.top; },
-      querySelectorAll(sel) {
-        if (sel.includes('[data-message-box]')) return [box1, box2, box3];
-        return [];
-      },
-    };
-    const mockDoc = {
-      querySelectorAll(sel) {
-        if (sel.includes('[data-conversation-scroll]')) return [mockScroller];
-        if (sel.includes('button[role="tab"]')) return [chatTabBtn, ctxTabBtn];
-        if (sel.includes('main.conversation')) {
-          return [{
-            closest: () => null,
-            querySelectorAll: s => (s.includes('button[role="tab"]') ? [chatTabBtn, ctxTabBtn] : []),
-          }];
-        }
-        return [];
-      },
-    };
-
-    const locatedOk = loadedClientModule.locateConversationCheckpoint(
-      {
-        round: 1,
-        isBot: true,
-        mode: 'steer',
-        header: '[自动推进 Bot · 第 1 步任务安排]',
-        excerpt: '请为 api.js 编写边界单元测试',
-      },
-      { doc: mockDoc, flashMs: 30 },
-    );
-    assert.equal(locatedOk, true);
-    assert.equal(switchedTabClicked, true);
-    assert.equal(scrolledTo?.top, 100 + 520 - 20 - 16);
-    assert.equal(box3.getAttribute('data-dad-checkpoint-located'), 'true');
-    await new Promise(r => setTimeout(r, 55));
-    assert.equal(box3.hasAttribute('data-dad-checkpoint-located'), false);
-
-    // Busy silent inject fallback locates anchorMessageId cleanly
-    const injectOk = loadedClientModule.locateConversationCheckpoint(
-      {
-        round: 2,
-        isBot: false,
-        mode: 'inject',
-        anchorMessageId: 'm-asst-1',
-        header: '[定时巡检 · 第 2 次巡检跟进提醒]',
-      },
-      { doc: mockDoc, flashMs: 0 },
-    );
-    assert.equal(injectOk, true);
-    assert.equal(box2.getAttribute('data-dad-checkpoint-located'), 'true');
-    loadedClientModule.clearLocatedCheckpointFlash();
-
-    let notFoundCalled = false;
-    const missingOk = loadedClientModule.locateConversationCheckpoint(
-      { round: 9, isBot: true, mode: 'steer', header: '[自动推进 Bot · 第 9 步任务安排]' },
-      { doc: mockDoc, onNotFound: () => { notFoundCalled = true; } },
-    );
-    assert.equal(missingOk, false);
-    assert.equal(notFoundCalled, true);
+    // A quiet injection is a dedicated Chat row, not a second model message.
+    const checkpointHtml = renderToStaticMarkup(React.createElement(loadedClientModule.CheckpointRow, {
+      node: { data: { id: 'quiet-1', kind: 'patrol', round: 2, time: 1000, mode: 'inject', excerpt: '仍缺少回归证据' } },
+      checkpointSessionId: 'sess-e2e',
+      t: key => registeredDicts.zh[key],
+    }));
+    assert.match(checkpointHtml, /data-dad-checkpoint-id="quiet-1"/);
+    assert.match(checkpointHtml, /data-dad-checkpoint-session="sess-e2e"/);
+    assert.match(checkpointHtml, /定时巡检 · 第 2 次/);
+    assert.match(checkpointHtml, /静默注入 · 未唤醒/);
+    assert.match(checkpointHtml, /仍缺少回归证据/);
 
     // Verify top-level "督导" tab renders 4-dot guardrail strip, default-open aligned rule fields & bottom collapsible drawer
     const supHtml = renderToStaticMarkup(

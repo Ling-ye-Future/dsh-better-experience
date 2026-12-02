@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "计划预览增强",
-    "description": "在 Better Sidebar 中以 Antigravity 风格文档阅读 DSH 计划（支持 Mermaid、公式、语法高亮、动作徽章与工作区安全链接），可对待审计划的段落批注，并按任务复杂度提供计划结构引导。需要 Better Sidebar 0.32.1 或更高版本（不含预发行版），审批仍使用 DSH 原生控件。"
+    "description": "在 Better Sidebar 中以 Antigravity 风格文档阅读 DSH 计划（支持 Mermaid、公式、语法高亮、动作徽章与工作区安全链接），可对待审计划的段落批注，并按任务复杂度提供计划结构引导；声明式 ui-preview 预览在计划与聊天中显示为同一块。需要 Better Sidebar 0.32.1 或更高版本（不含预发行版），审批仍使用 DSH 原生控件。"
   },
   "ui": {
     "document": "实施计划",
@@ -31,6 +31,15 @@
     "mermaidClose": "关闭",
     "mermaidZoomHint": "滚轮缩放 · 拖拽平移 · Esc 关闭",
     "mermaidError": "Mermaid 图表渲染失败，已显示源码。",
+    "uiPreview": "界面预览",
+    "uiPreviewError": "预览规格无法解析，已显示源码。",
+    "uiPreviewVersion": "稿件版本",
+    "uiPreviewZoom": "放大预览",
+    "uiPreviewZoomIn": "放大",
+    "uiPreviewZoomOut": "缩小",
+    "uiPreviewZoomReset": "重置视图",
+    "uiPreviewZoomHint": "Esc 关闭",
+    "uiPreviewClose": "关闭",
     "flowDiagram": "交互式流程图",
     "flowDiagramError": "流程图定义解析失败，已显示源码。",
     "annotations": "计划批注",

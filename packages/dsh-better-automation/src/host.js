@@ -13,6 +13,8 @@ import {
   DebateEngine,
 } from './debate-engine.js';
 import { summarizeMainSessionEvents } from './evidence.js';
+import { CHECKPOINT_KIND, findCheckpointInsertion } from './checkpoint.js';
+import { makeAutomationStartTool, startAutomation } from './automation-start.js';
 import {
   buildSessionDeliveryMessage,
   listAvailableCatalog,
@@ -662,67 +664,38 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     };
   };
 
-  const deliverMessageToSession = async (sessionId, text, { allowInjectWhenBusy = false } = {}) => {
+  const deliverMessageToSession = async (sessionId, text, { allowInjectWhenBusy = false, checkpoint } = {}) => {
     const cleanText = String(text ?? '').trim();
-    if (!sessionId || !cleanText) {
-      return { delivered: false, mode: 'empty' };
-    }
+    if (!sessionId || !cleanText) return { delivered: false, mode: 'empty' };
     const agent = await resolveSessionAgent(sessionId);
-    if (!agent) {
-      return { delivered: false, mode: 'no-agent' };
-    }
+    if (!agent) return { delivered: false, mode: 'no-agent' };
+    const [wakeMessage, quietMessage] = await Promise.all([
+      buildSessionDeliveryMessage(cleanText, { wake: true }),
+      allowInjectWhenBusy && typeof agent.inject === 'function'
+        ? buildSessionDeliveryMessage(cleanText, { wake: false })
+        : undefined,
+    ]);
+    // Read activity after async message preparation, immediately before choosing delivery.
     const anchor = snapshotSessionDeliveryAnchor(sessionId);
-    if (anchor.isTurnActive) {
-      if (!allowInjectWhenBusy) {
-        return { delivered: false, mode: 'busy-skipped' };
-      }
-      if (typeof agent.inject === 'function') {
-        const quietMsg = await buildSessionDeliveryMessage(cleanText, { wake: false });
-        agent.inject(quietMsg);
-        return {
-          delivered: true,
-          mode: 'inject',
-          messageId: quietMsg?.id || '',
-          anchorMessageId: anchor.anchorMessageId,
-          turnBefore: anchor.turnBefore,
-        };
-      }
-      if (typeof agent.followup === 'function') {
-        const followMsg = await buildSessionDeliveryMessage(cleanText, { wake: true });
-        agent.followup(followMsg);
-        return {
-          delivered: true,
-          mode: 'followup',
-          messageId: followMsg?.id || '',
-          anchorMessageId: anchor.anchorMessageId,
-          turnBefore: anchor.turnBefore,
-        };
-      }
-      return { delivered: false, mode: 'busy-unsupported' };
-    }
+    if (anchor.isTurnActive && !allowInjectWhenBusy) return { delivered: false, mode: 'busy-skipped' };
+    const mode = anchor.isTurnActive && quietMessage ? 'inject'
+      : !anchor.isTurnActive && typeof agent.steer === 'function' ? 'steer'
+      : typeof agent.followup === 'function' ? 'followup' : null;
+    if (!mode) return { delivered: false, mode: anchor.isTurnActive ? 'busy-unsupported' : 'unsupported' };
 
-    const wakeMsg = await buildSessionDeliveryMessage(cleanText, { wake: true });
-    if (typeof agent.steer === 'function') {
-      agent.steer(wakeMsg);
-      return {
-        delivered: true,
-        mode: 'steer',
-        messageId: wakeMsg?.id || '',
-        anchorMessageId: anchor.anchorMessageId,
-        turnBefore: anchor.turnBefore,
-      };
-    }
-    if (typeof agent.followup === 'function') {
-      agent.followup(wakeMsg);
-      return {
-        delivered: true,
-        mode: 'followup',
-        messageId: wakeMsg?.id || '',
-        anchorMessageId: anchor.anchorMessageId,
-        turnBefore: anchor.turnBefore,
-      };
-    }
-    return { delivered: false, mode: 'unsupported' };
+    const base = mode === 'inject' ? quietMessage : wakeMessage;
+    const msg = checkpoint ? { ...base, source: { ...base.source, [CHECKPOINT_KIND]: { ...checkpoint, mode } } } : base;
+    agent[mode](msg);
+    const session = agent.session ?? readService(ctx, 'sessions')?.get?.(sessionId);
+    const inserted = checkpoint ? findCheckpointInsertion(session?.snapshotEvents?.() ?? [], msg.id) : undefined;
+    return {
+      delivered: true,
+      mode,
+      messageId: msg.id,
+      eventSeq: Number.isSafeInteger(inserted?.seq) ? inserted.seq : null,
+      anchorMessageId: anchor.anchorMessageId,
+      turnBefore: anchor.turnBefore,
+    };
   };
 
   const clusterRefreshTimers = new Map();
@@ -742,13 +715,13 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     onRecordStateChange: (rec) => {
       if (rec?.sessionId) scheduleClusterRefresh(rec.sessionId);
     },
-    onPatrolAnomaly: async (record, decision) => {
+    onPatrolAnomaly: async (record, decision, round) => {
       if (!record?.sessionId) return { delivered: false };
       const msgBody = String(decision?.messageToMain ?? '').trim();
       if (!msgBody) return { delivered: false };
       const isBot = record.patrol?.trigger === 'turn_end';
       const goal = record.participants?.[0]?.task || record.sharedGoal || record.topic;
-      const roundNo = record.patrol?.runCount;
+      const roundNo = round || record.patrol?.runCount || 1;
       const header = isBot
         ? `[自动推进 Bot · ${roundNo ? `第 ${roundNo} 步` : '下一步'}任务安排]`
         : `[定时巡检 · ${roundNo ? `第 ${roundNo} 次巡检` : '巡检'}跟进提醒]`;
@@ -758,7 +731,10 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
         '',
         msgBody,
       ].filter(Boolean).join('\n');
-      const delivery = await deliverMessageToSession(record.sessionId, prompt, { allowInjectWhenBusy: true });
+      const delivery = await deliverMessageToSession(record.sessionId, prompt, {
+        allowInjectWhenBusy: true,
+        checkpoint: { debateId: record.id, kind: isBot ? 'bot' : 'patrol', round: roundNo, excerpt: msgBody.slice(0, 120) },
+      });
       return {
         ...delivery,
         header,
@@ -1483,6 +1459,24 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
     listSessionsForOrchestration,
   } = runtime;
 
+  const startWorkbenchAutomation = async (args, scope = ctx) => {
+    if (!getCfg().enableDebate) throw new Error('debate-disabled');
+    const started = await startAutomation(input => debateEngine.startDebate(input), args);
+    if (!started.reused) void publishOrchestrationCluster(args.sessionId, [], scope).catch(() => {});
+    return started;
+  };
+  ctx.inject(['tools', 'sessionProjections'], scope => {
+    const tool = makeAutomationStartTool({
+      start: args => startWorkbenchAutomation(args, scope),
+      enabled: () => getCfg().enableDebate,
+      planning: session => {
+        const plan = scope.sessionProjections.snapshot(session, ['plan'])?.values?.plan;
+        return Boolean(plan?.active || plan?.pending || debateEngine.getTurnGateState(session.header.id).planActive);
+      },
+    });
+    scope.effect(() => scope.tools.register(tool.definition, tool.options), 'dsh-better-automation: start tool');
+  });
+
   // 1. Global session event listener for Execution Supervisor, Auto-Advance Bot & Lineage Tracker.
   if (typeof ctx.on === 'function') {
     const offEvent = ctx.on('session/event', (session, event) => {
@@ -1848,6 +1842,16 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
               roleBindings: nextBindings,
             }, settingsOptions);
             return sendJson(res, 200, { ok: true, settings: saved, roles: getEffectiveRoles(saved) });
+          }
+
+          if (action === 'automation-start') {
+            const started = await startWorkbenchAutomation({
+              sessionId, cwd, input: body, seat: body.seat,
+              targetChannel: body.targetChannel, targetDebateId: body.targetDebateId,
+            }, webScope);
+            const recentDebates = await listSessionDebateRecords(cwd, sessionId, { limit: 15, ...storageOpts });
+            return sendJson(res, 200, { ok: true, debateId: started.debateId, activeDebate: started.record,
+              recentDebates: summarizeDebateList(recentDebates, debateEngine) });
           }
 
           if (action === 'debate-start') {

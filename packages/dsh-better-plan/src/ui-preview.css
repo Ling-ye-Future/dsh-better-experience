@@ -1,0 +1,186 @@
+/* Shared by the plan document and the Chat fence layer: no scope prefix, */
+/* so the same declarative card renders identically on both surfaces. */
+.dbu-card {
+  --dbu-line: var(--dsh-hairline, var(--dsw-alias-border-l2));
+  --dbu-tint: color-mix(in srgb, var(--dsw-alias-link) 10%, transparent);
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  margin: 1em 0;
+  padding: 10px 11px 11px;
+  background: var(--dsw-alias-markdown-code-block);
+  border: 1px solid var(--dbu-line);
+  border-radius: 8px;
+  color: var(--dsw-alias-label-primary);
+  font-size: .95em;
+}
+.dbu-card.is-invalid {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dbu-line));
+}
+.dbu-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block-end: 9px;
+}
+.dbu-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dbu-version-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--dbu-line);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: .8em;
+  font-variant-numeric: tabular-nums;
+}
+.dbu-actions {
+  display: inline-flex;
+  gap: 6px;
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+.dbu-btn {
+  appearance: none;
+  border: 1px solid var(--dbu-line);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font: inherit;
+  font-size: .88em;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.dbu-btn:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsh-hover-bg, var(--dbu-tint));
+}
+.dbu-canvas {
+  box-sizing: border-box;
+  display: grid;
+  gap: 6px;
+  /* The row budget is an attribute, so the canvas height never depends on
+     inline styles or on how long the surrounding document is. */
+  max-block-size: calc(var(--dbu-rows, 4) * 3em);
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--dbu-line);
+  border-radius: 7px;
+  background: var(--dsw-alias-bg-base);
+}
+.dbu-canvas[data-layout="grid"] {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  max-block-size: calc(var(--dbu-rows, 4) * 4.2em);
+}
+.dbu-canvas[data-rows="1"] { --dbu-rows: 1; }
+.dbu-canvas[data-rows="2"] { --dbu-rows: 2; }
+.dbu-canvas[data-rows="3"] { --dbu-rows: 3; }
+.dbu-canvas[data-rows="4"] { --dbu-rows: 4; }
+.dbu-canvas[data-rows="5"] { --dbu-rows: 5; }
+.dbu-canvas[data-rows="6"] { --dbu-rows: 6; }
+.dbu-canvas[data-rows="7"] { --dbu-rows: 7; }
+.dbu-canvas[data-rows="8"] { --dbu-rows: 8; }
+.dbu-canvas.is-spacious {
+  max-block-size: none;
+  gap: 9px;
+  padding: 12px;
+}
+.dbu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 1px solid var(--dbu-line);
+  border-radius: 6px;
+  background: var(--dsw-alias-markdown-code-block);
+  font-size: .92em;
+  min-inline-size: 0;
+}
+.dbu-item[data-selected] {
+  border-color: color-mix(in srgb, var(--dsw-alias-link) 55%, var(--dbu-line));
+  background: var(--dbu-tint);
+}
+.dbu-item[data-tone="success"] { border-inline-start: 3px solid var(--dsw-alias-state-success-primary); }
+.dbu-item[data-tone="warning"] { border-inline-start: 3px solid var(--dsw-alias-state-warning-primary); }
+.dbu-item[data-tone="error"] { border-inline-start: 3px solid var(--dsw-alias-state-error-primary); }
+.dbu-item[data-tone="info"] { border-inline-start: 3px solid var(--dsw-alias-link); }
+.dbu-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dbu-item-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.dbu-item-value { color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+.dbu-item-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--dsw-alias-markdown-code-block);
+  border: 1px solid var(--dbu-line);
+  color: var(--dsw-alias-label-secondary);
+  font-size: .82em;
+}
+.dbu-note {
+  margin: 8px 0 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: .86em;
+}
+.dbu-error {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-block-end: 1px solid var(--dbu-line);
+  background: var(--dsh-soft-bg, transparent);
+  font-size: .88em;
+}
+.dbu-card pre { margin: 8px 0 0; overflow: auto; }
+
+.dbu-zoom-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, .45);
+}
+.dbu-zoom-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  inline-size: min(920px, 100%);
+  max-block-size: 86vh;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .38);
+}
+.dbu-zoom-header { display: flex; align-items: center; gap: 8px; }
+.dbu-zoom-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbu-zoom-actions { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; }
+.dbu-zoom-readout {
+  min-inline-size: 3.2em;
+  text-align: center;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: .88em;
+}
+.dbu-zoom-viewport { overflow: auto; padding: 10px; border-radius: 8px; }
+.dbu-zoom-canvas { transform-origin: top left; transition: transform .12s ease-out; }
+.dbu-zoom-hint { color: var(--dsw-alias-label-secondary); font-size: .84em; text-align: end; }
+@media (prefers-reduced-motion: reduce) {
+  .dbu-zoom-canvas { transition: none; }
+}

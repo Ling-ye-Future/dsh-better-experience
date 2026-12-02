@@ -10,12 +10,27 @@ import en from '../locale/en.json';
 import zh from '../locale/zh.json';
 import { rehypePlanMathAnchors, remarkPlanAlerts, remarkPlanBadges, remarkPlanHeadingSlugs } from './markdown-plugins.js';
 import { extractLanguageFromClassName, isFlowDiagramLanguage, isMermaidLanguage } from './mermaid-blocks.js';
+import { isUiPreviewLanguage } from './ui-preview-spec.js';
+import { buildPreviewLabels } from './ui-preview-labels.js';
+import { UiPreviewBlock, useParsedUiPreview } from './ui-preview-ui.jsx';
+import { registerChatFences } from './client-chat-fence.jsx';
+import {
+  disposeLoadedMermaidFrame, loadFlowChunk, loadMathChunk, loadMermaidChunk, useLazyChunk,
+} from './client-chunks.js';
 import { fileSession, parsePlanAddress, planLink, selectPlan } from './plan-data.js';
 import { annotationBlockProps, createAnnotationDrafts } from './plan-annotations.js';
 import { PlanAnnotationBinding } from './client-annotations.jsx';
 import css from './plan.css';
+import uiPreviewCss from './ui-preview.css';
 
 const fullPlanCss = `${minimalistCss}\n${css}`;
+const planStyleId = 'dsh-better-plan';
+function installPlanStyles() {
+  if (typeof document !== 'undefined' && document.head) ensureStyles(planStyleId, fullPlanCss);
+}
+// The declarative preview card is shared with the Chat fence layer, so its styles
+// are unscoped and installed once under their own style id.
+const uiPreviewStyleId = 'dsh-better-plan-ui-preview';
 
 function ManagedStyle({ styleId, cssText }) {
   const hasHead = typeof document !== 'undefined' && Boolean(document.head);
@@ -52,54 +67,7 @@ function planUrlTransform(url, key, node) {
   return defaultUrlTransform(url);
 }
 
-function createChunkLoader(path, accepts) {
-  let pending;
-  return () => {
-    if (!pending) {
-      pending = Promise.resolve().then(() => {
-        // Captured in the module banner before esbuild transforms require.
-        if (typeof __dshLoadChunk !== 'function') throw new Error('Chunk loader unavailable: ' + path);
-        return __dshLoadChunk(path);
-      }).then(chunk => {
-        if (!accepts(chunk)) throw new Error('Invalid preview chunk: ' + path);
-        return chunk;
-      }).catch(error => {
-        pending = undefined;
-        throw error;
-      });
-    }
-    return pending;
-  };
-}
-
-let loadedMermaidModule;
-const loadMathChunk = createChunkLoader('./client.math.js', chunk =>
-  typeof chunk?.rehypeKatex === 'function' && typeof chunk.mathCss === 'string');
-const loadMermaidChunk = createChunkLoader('./client.mermaid.js', chunk => {
-  const valid = typeof chunk?.MermaidBlock === 'function' && typeof chunk.mermaidCss === 'string';
-  if (valid) loadedMermaidModule = chunk;
-  return valid;
-});
-const loadFlowChunk = createChunkLoader('./client.flow.js', chunk =>
-  typeof chunk?.FlowDiagramBlock === 'function' && typeof chunk.flowDiagramCss === 'string');
-
-function usePlanChunk(markdown, visible, load) {
-  const [requestedMarkdown, setRequestedMarkdown] = useState();
-  const [resolved, setResolved] = useState();
-  const request = useCallback(() => setRequestedMarkdown(markdown), [markdown]);
-  // Keep demand after the renderer replaces its source elements, but not for new content.
-  const needed = requestedMarkdown === markdown;
-  useEffect(() => {
-    if (!visible || !needed) return;
-    let cancelled = false;
-    load().then(
-      loaded => { if (!cancelled) setResolved({ markdown, chunk: loaded }); },
-      () => { if (!cancelled) setResolved({ markdown, chunk: false }); },
-    );
-    return () => { cancelled = true; };
-  }, [visible, needed, load, markdown]);
-  return [needed && resolved?.markdown === markdown ? resolved.chunk : undefined, request];
-}
+const usePlanChunk = useLazyChunk;
 
 function DocIcon({ icon }) {
   return <span className="dbp-icon" aria-hidden="true">{icon ?? (
@@ -318,6 +286,22 @@ function PlanFlowDiagramBlock({ code, anchorProps }) {
   );
 }
 
+function PlanUiPreviewBlock({ code, anchorProps, labels }) {
+  const parsed = useParsedUiPreview(code);
+  return (
+    <div className="dbp-ui-preview" {...anchorProps}>
+      <ManagedStyle styleId={uiPreviewStyleId} cssText={uiPreviewCss} />
+      <UiPreviewBlock
+        spec={parsed.ok ? parsed.spec : undefined}
+        error={parsed.ok ? undefined : parsed.error}
+        code={code}
+        labels={labels}
+        sourceVisible
+      />
+    </div>
+  );
+}
+
 function PlanParagraph({ node, ...props }) {
   return <p {...props} {...annotationBlockProps(node, 'paragraph')} />;
 }
@@ -389,14 +373,16 @@ function PlanCode({ node, ...props }) {
 }
 
 function PlanPre({ node, children }) {
-  const { codeLabels } = useContext(PlanRenderContext);
+  const { codeLabels, previewLabels } = useContext(PlanRenderContext);
   const codeElement = firstCodeElement(children);
   const language = extractLanguageFromClassName(codeElement?.props?.className);
   const rawCode = extractTextContent(codeElement?.props?.children ?? children).replace(/\n$/, '');
   const flow = isFlowDiagramLanguage(language);
   const mermaid = isMermaidLanguage(language);
+  const uiPreview = isUiPreviewLanguage(language);
   const math = codeElement?.props?.className?.split(/\s+/).includes('language-math');
   if (math) return <PlanCodeBlock language={language} rawCode={rawCode} labels={codeLabels}>{children}</PlanCodeBlock>;
+  if (uiPreview) return <PlanUiPreviewBlock code={rawCode} labels={previewLabels} anchorProps={annotationBlockProps(node, 'code')} />;
   if (flow) return <PlanFlowDiagramBlock code={rawCode} anchorProps={annotationBlockProps(node, 'flow-diagram')} />;
   const anchorProps = annotationBlockProps(node, mermaid ? 'mermaid' : 'code');
   if (mermaid) return <PlanMermaidBlock code={rawCode} anchorProps={anchorProps} />;
@@ -436,16 +422,16 @@ const markdownComponents = {
 };
 
 const PlanDocument = memo(function PlanDocument({
-  articleRef, markdown, visible, openFile, scrollToFragment, workspaceCwd, codeLabels, mermaidLabels, tableLabel, footnotesLabel, fileErrorLabel,
+  articleRef, markdown, visible, openFile, scrollToFragment, workspaceCwd, codeLabels, mermaidLabels, previewLabels, tableLabel, footnotesLabel, fileErrorLabel,
 }) {
   const prefix = 'dbp-' + useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-';
   const [mathChunk, requestMath] = usePlanChunk(markdown, visible, loadMathChunk);
   const [mermaidChunk, requestMermaid] = usePlanChunk(markdown, visible, loadMermaidChunk);
   const [flowChunk, requestFlow] = usePlanChunk(markdown, visible, loadFlowChunk);
   const renderContext = useMemo(() => ({
-    openFile, scrollToFragment, workspaceCwd, prefix, codeLabels, mermaidLabels, tableLabel, fileErrorLabel,
+    openFile, scrollToFragment, workspaceCwd, prefix, codeLabels, mermaidLabels, previewLabels, tableLabel, fileErrorLabel,
     requestMath, mermaidChunk, requestMermaid, flowChunk, requestFlow,
-  }), [openFile, scrollToFragment, workspaceCwd, prefix, codeLabels, mermaidLabels, tableLabel, fileErrorLabel,
+  }), [openFile, scrollToFragment, workspaceCwd, prefix, codeLabels, mermaidLabels, previewLabels, tableLabel, fileErrorLabel,
     requestMath, mermaidChunk, requestMermaid, flowChunk, requestFlow]);
   const remarkPlugins = useMemo(() => [
     remarkGfm,
@@ -584,6 +570,7 @@ function PlanBody(props) {
   const openFile = useMemo(() => createWorkspaceFileOpener(betterSidebar, sessionId), [betterSidebar, sessionId]);
   const codeLabels = useMemo(() => buildCodeLabels(t), [t]);
   const mermaidLabels = useMemo(() => buildMermaidLabels(t), [t]);
+  const previewLabels = useMemo(() => buildPreviewLabels(t), [t]);
   const scrollToFragment = useCallback(
     targetId => scrollPreviewToFragment(previewRef.current, articleRef.current, targetId),
     [],
@@ -591,14 +578,14 @@ function PlanBody(props) {
   const activeSessionId = tab.visible && state === 'ready' ? sessionId : undefined;
 
   return <section className="dbp-preview" ref={previewRef} tabIndex={0} aria-label={document?.title || t('document')}>
-    <ManagedStyle styleId="dsh-better-plan" cssText={fullPlanCss} />
+    <ManagedStyle styleId={planStyleId} cssText={fullPlanCss} />
     {state === 'ready' ? <>
       <PlanAnnotationBinding articleRef={articleRef} previewRef={previewRef} getAnnotationDraft={getAnnotationDraft}
         t={t} showReceipt={showReceipt} onSent={onSent} sessionId={activeSessionId}
         target={target} markdown={document.markdown} sessionStatus={sessionStatus} />
       <PlanDocument key={address} articleRef={articleRef} markdown={document.markdown} visible={tab.visible}
         openFile={openFile} scrollToFragment={scrollToFragment} workspaceCwd={effectiveCwd}
-        codeLabels={codeLabels} mermaidLabels={mermaidLabels} tableLabel={t('table')}
+        codeLabels={codeLabels} mermaidLabels={mermaidLabels} previewLabels={previewLabels} tableLabel={t('table')}
         footnotesLabel={t('footnotes')} fileErrorLabel={t('fileUnavailable')} />
     </> : <PlanStatus state={state} t={t} />}
   </section>;
@@ -608,9 +595,8 @@ function registerPlanPreview(scope, betterSidebar) {
   const { sessionStatus } = scope.uiSession;
   const getAnnotationDraft = createAnnotationDrafts();
   scope.effect(() => () => {
-    loadedMermaidModule?.disposeMermaidFrame?.();
+    disposeLoadedMermaidFrame();
   }, 'better-plan: mermaid sandbox cleanup');
-  scope.effect(() => scope.locale.register(locale, { en: en.ui, zh: zh.ui }), 'better-plan: dictionaries');
   scope.slots.inject(bodySlot, () => scope.slots.register({
     name: bodySlot, key: id, locale,
     inject: seatSessionId => ({
@@ -647,6 +633,13 @@ function isCompatibleBetterSidebar(betterSidebar) {
 }
 
 export function apply(ctx) {
+  // The Chat fence layer is independent of Better Sidebar: plans and Chat share
+  // one declarative preview contract, so it registers before any sidebar work.
+  ctx.inject(['slots', 'locale'], (scope) => {
+    scope.effect(() => scope.locale.register(locale, { en: en.ui, zh: zh.ui }), 'better-plan: dictionaries');
+    scope.effect(() => registerChatFences(scope, locale, installPlanStyles), 'better-plan: chat fence layers');
+  });
+
   // No static import or second Better Sidebar installation; a missing/disabled
   // service leaves the native plan type in force.
   ctx.inject(['betterSidebar'], (scope) => {

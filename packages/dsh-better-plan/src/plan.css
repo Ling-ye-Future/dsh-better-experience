@@ -302,7 +302,11 @@
   border-radius: 6px;
   overflow: hidden;
 }
-.dbp-preview .dbp-code-header {
+.dbp-chat-flow {
+  --dbp-ink: var(--dsw-alias-label-primary);
+  --dbp-canvas: var(--dsw-alias-bg-base);
+}
+:is(.dbp-preview, .dbp-chat-flow) .dbp-code-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -313,7 +317,7 @@
   font-size: .82em;
   line-height: 1.4;
 }
-.dbp-preview .dbp-code-lang {
+:is(.dbp-preview, .dbp-chat-flow) .dbp-code-lang {
   color: var(--dsw-alias-label-secondary);
   font-family: var(--ds-font-family-code, monospace);
   font-weight: 600;
@@ -321,13 +325,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dbp-preview .dbp-code-actions {
+:is(.dbp-preview, .dbp-chat-flow) .dbp-code-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
 }
-.dbp-preview :is(.dbp-code-btn, .dbp-seg button) {
+:is(.dbp-preview, .dbp-chat-flow) :is(.dbp-code-btn, .dbp-seg button) {
   appearance: none;
   border: 1px solid var(--dsh-hairline, var(--dsw-alias-border-l2));
   background: transparent;
@@ -339,11 +343,11 @@
   line-height: 1.4;
   cursor: pointer;
 }
-.dbp-preview :is(.dbp-code-btn, .dbp-seg button):hover {
+:is(.dbp-preview, .dbp-chat-flow) :is(.dbp-code-btn, .dbp-seg button):hover {
   color: var(--dbp-ink);
   background: var(--dsh-hover-bg);
 }
-.dbp-preview :is(.dbp-code-btn[aria-pressed="true"], .dbp-seg button.is-active) {
+:is(.dbp-preview, .dbp-chat-flow) :is(.dbp-code-btn[aria-pressed="true"], .dbp-seg button.is-active) {
   color: var(--dbp-ink);
   font-weight: 600;
   background: var(--dsh-soft-bg);

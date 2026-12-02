@@ -433,7 +433,10 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
     },
     agents: {
       get: () => ({
-        steer(msg) { steeredMain.push(msg); },
+        steer(msg) {
+          steeredMain.push(msg);
+          sessionEvents.push({ type: 'agent/inbox/spliced', seq: 301, data: { target: 'next-step', inserted: [msg] } });
+        },
       }),
     },
     agentDefaultModel: {
@@ -592,6 +595,9 @@ test('Auto-Advance Bot triggers on turn/end, yields on ask_user/plan/aborted gat
     assert.equal(botDispatchMsg.mainCheckpoint.isBot, true);
     assert.equal(botDispatchMsg.mainCheckpoint.mode, 'steer');
     assert.equal(botDispatchMsg.mainCheckpoint.messageId, steeredMain[0].id);
+    assert.equal(botDispatchMsg.mainCheckpoint.eventSeq, 301);
+    assert.equal(steeredMain[0].source['better-automation-checkpoint'].kind, 'bot');
+    assert.equal(steeredMain[0].source.kind, 'user');
     assert.equal(botDispatchMsg.mainCheckpoint.header, '[自动推进 Bot · 第 1 步任务安排]');
     assert.match(botDispatchMsg.mainCheckpoint.excerpt, /编写边界单元测试/);
     assert.equal(botDispatchMsg.mainCheckpoint.turnBefore, 3);
@@ -763,6 +769,7 @@ test('Scheduled Patrol records busy inject mainCheckpoint and extractRecordMiles
         snapshotEvents: () => [
           { type: 'turn/start', data: { turn: 2 } },
           { type: 'assistant/message', data: { id: 'msg_asst_anchor_2' } },
+          ...injected.map(msg => ({ type: 'agent/inbox/spliced', seq: 201, data: { target: 'next-step', inserted: [msg] } })),
         ],
       }),
     },
@@ -802,6 +809,9 @@ test('Scheduled Patrol records busy inject mainCheckpoint and extractRecordMiles
     assert.ok(ckptMsg?.mainCheckpoint);
     assert.equal(ckptMsg.mainCheckpoint.isBot, false);
     assert.equal(ckptMsg.mainCheckpoint.mode, 'inject');
+    assert.equal(ckptMsg.mainCheckpoint.eventSeq, 201);
+    assert.equal(injected[0].source['better-automation-checkpoint'].mode, 'inject');
+    assert.notEqual(injected[0].source.kind, 'user');
     assert.equal(ckptMsg.mainCheckpoint.anchorMessageId, 'msg_asst_anchor_2');
     assert.equal(ckptMsg.mainCheckpoint.turnBefore, 2);
     assert.equal(ckptMsg.mainCheckpoint.header, '[定时巡检 · 第 1 次巡检跟进提醒]');
