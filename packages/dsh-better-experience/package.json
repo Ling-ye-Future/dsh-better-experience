@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-better-experience",
-  "version": "0.2.26",
+  "version": "0.3.0",
   "private": true,
-  "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Grill, Better Toolkit, Better Automation, Better View, Better Plan, Better SSH, Better Git, Better Notice, Better Presets, Capability Panel, and Context.",
+  "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Grill, Better Toolkit, Better Automation, Better View, Better LaTeX, Better Plan, Better SSH, Better Git, Better Notice, Better Presets, Capability Panel, and Context.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -62,6 +62,7 @@
     "dsh-context": "^0.87.2",
     "@local/dsh-better-grill": "0.2.2",
     "@local/dsh-better-view": "0.1.7",
+    "@local/dsh-better-latex": "0.4.0",
     "@local/dsh-better-plan": "0.1.19",
     "@local/dsh-better-ssh": "0.6.7",
     "@local/dsh-better-git": "0.4.9",
@@ -73,6 +74,7 @@
   "bundledDependencies": [
     "@local/dsh-better-grill",
     "@local/dsh-better-view",
+    "@local/dsh-better-latex",
     "@local/dsh-better-plan",
     "@local/dsh-better-ssh",
     "@local/dsh-better-git",

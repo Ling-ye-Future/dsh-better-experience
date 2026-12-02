@@ -36,6 +36,8 @@
     "modSidebarDesc": "Per-session file tree, editor, diffs, and extensible viewer/tab registry.",
     "modViewTitle": "Better View",
     "modViewDesc": "Antigravity-style Markdown, Workflow, Skill, Rule, and HTML previews with Carousel, Mermaid, KaTeX, and review notes.",
+    "modLatexTitle": "Better LaTeX",
+    "modLatexDesc": "Overleaf-style 3-column LaTeX Studio: multi-recipe builds, outlines & diagnostics, CodeMirror 6 IntelliSense & KaTeX hover, and bidirectional SyncTeX PDF preview.",
     "modGitTitle": "Better Git",
     "modGitDesc": "Visual working-tree review, commit history graph, stage, unstage, discard, and commit in the right sidebar.",
     "modSshTitle": "Better SSH",

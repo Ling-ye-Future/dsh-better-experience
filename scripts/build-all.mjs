@@ -35,11 +35,13 @@ function runStep(args, cwd, label, capture = false) {
 const PARALLEL_BUILD_TARGETS = [
   { name: 'dsh-better-grill', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-view', script: ['scripts/build.mjs'] },
+  { name: 'dsh-better-latex', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-plan', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-ssh', script: ['scripts/build.mjs'] },
+  { name: 'dsh-better-git', script: null },
   { name: 'dsh-better-toolkit', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-automation', script: ['scripts/build.mjs'] },
-];
+].filter(t => t.script);
 
 async function buildGitPackage() {
   const gitRoot = path.join(repoRoot, 'packages', 'dsh-better-git');
@@ -50,7 +52,7 @@ async function buildGitPackage() {
   await runStep(['scripts/build-client.mjs'], gitRoot, 'dsh-better-git:client', true);
 }
 
-console.log('=== [1/4] Building 7 independent sub-packages in parallel ===');
+console.log('=== [1/4] Building 8 independent sub-packages in parallel ===');
 await Promise.all([
   ...PARALLEL_BUILD_TARGETS.map(t =>
     runStep(t.script, path.join(repoRoot, 'packages', t.name), t.name, true),
@@ -58,7 +60,7 @@ await Promise.all([
   buildGitPackage(),
 ]);
 
-console.log('=== [2/4] Packing 9 sub-packages & staging suite bundled modules ===');
+console.log('=== [2/4] Packing 10 sub-packages & staging suite bundled modules ===');
 await runStep(['scripts/stage-vendors.mjs'], repoRoot, 'stage:vendors');
 
 console.log('=== [3/4] Building @local/dsh-better-experience suite ===');

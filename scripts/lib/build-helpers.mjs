@@ -62,12 +62,13 @@ export async function buildStandardPlugin({
   }
 }
 
-async function buildKatexCss(katexCssPath, scopeSelector) {
+export async function buildKatexCss(katexCssPath, scopeSelector = '.dbp-preview') {
   const katexDir = path.dirname(katexCssPath);
   const raw = await readFile(katexCssPath, 'utf8');
-  const stripped = raw
-    .replace(/,url\(fonts\/[^)]+\.(?:woff|ttf)\)\s*format\("[^"]+"\)/g, '')
-    .replace(/(^|[}\s])body\{/g, `$1${scopeSelector}{`);
+  let stripped = raw.replace(/,url\(fonts\/[^)]+\.(?:woff|ttf)\)\s*format\("[^"]+"\)/g, '');
+  if (scopeSelector) {
+    stripped = stripped.replace(/(^|[}\s])body\{/g, `$1${scopeSelector}{`);
+  }
 
   const fontCache = new Map();
   const fontMatches = [...stripped.matchAll(/url\((fonts\/[^)]+\.woff2)\)/g)];
@@ -223,8 +224,28 @@ export async function buildRichDocPlugin({
     }
   }
 
+  await writeThirdPartyNotices({
+    pkgRoot,
+    metafileResults: [hostResult, frameResult, mermaidChunkResult, flowChunkResult, mathChunkResult, clientResult],
+    noticeTitle,
+    katexCssPath,
+    upstreamLicenses: new Map([
+      ['rehype-katex@7.0.1', 'remark-math-MIT.txt'],
+      ['remark-math@6.0.0', 'remark-math-MIT.txt'],
+    ]),
+  });
+}
+
+export async function writeThirdPartyNotices({
+  pkgRoot,
+  metafileResults,
+  noticeTitle = 'Third-party notices for bundled client and host.',
+  katexCssPath,
+  upstreamLicenses = new Map(),
+}) {
   const directories = new Set();
-  for (const result of [hostResult, frameResult, mermaidChunkResult, flowChunkResult, mathChunkResult, clientResult]) {
+  for (const result of metafileResults) {
+    if (!result?.metafile?.inputs) continue;
     for (const file of Object.keys(result.metafile.inputs)) {
       const asPosix = file.replaceAll('\\', '/');
       const resolvedPath = path.isAbsolute(asPosix) ? asPosix : path.resolve(pkgRoot, asPosix).replaceAll('\\', '/');
@@ -239,10 +260,6 @@ export async function buildRichDocPlugin({
     }
   }
 
-  const upstreamLicenses = new Map([
-    ['rehype-katex@7.0.1', 'remark-math-MIT.txt'],
-    ['remark-math@6.0.0', 'remark-math-MIT.txt'],
-  ]);
   const noticeText = async filename => (await readFile(filename, 'utf8')).trim();
   const upstreamNotice = name => noticeText(path.join(pkgRoot, 'third-party', name));
 
@@ -276,11 +293,13 @@ export async function buildRichDocPlugin({
     notices.push(`${identity} (${pkg.license})\n\n${bodies.join('\n\n')}`);
   }
 
-  const katexFontVersion = (await readJson(path.join(path.dirname(katexCssPath), '..', 'package.json'))).version;
-  const fontLicense = await upstreamNotice(`katex-fonts-${katexFontVersion}.txt`);
-  if (!fontLicense) {
-    throw new Error(`Missing KaTeX font license text for ${katexFontVersion}`);
+  if (katexCssPath) {
+    const katexFontVersion = (await readJson(path.join(path.dirname(katexCssPath), '..', 'package.json'))).version;
+    const fontLicense = await upstreamNotice(`katex-fonts-${katexFontVersion}.txt`);
+    if (!fontLicense) {
+      throw new Error(`Missing KaTeX font license text for ${katexFontVersion}`);
+    }
+    notices.push(`KaTeX ${katexFontVersion} fonts (OFL-1.1)\n\n${fontLicense}`);
   }
-  notices.push(`KaTeX ${katexFontVersion} fonts (OFL-1.1)\n\n${fontLicense}`);
   await writeFile(path.join(pkgRoot, 'lib', 'THIRD-PARTY-NOTICES.txt'), notices.join('\n\n' + '-'.repeat(72) + '\n\n') + '\n');
 }

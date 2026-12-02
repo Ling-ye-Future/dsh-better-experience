@@ -13,6 +13,7 @@ export const distDir = path.join(repoRoot, 'dist');
 export const SUBPACKAGE_DIRS = [
   'dsh-better-grill',
   'dsh-better-view',
+  'dsh-better-latex',
   'dsh-better-plan',
   'dsh-better-ssh',
   'dsh-better-git',

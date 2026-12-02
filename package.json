@@ -1,8 +1,8 @@
 {
   "name": "dsh-better-experience-monorepo",
-  "version": "0.2.26",
+  "version": "0.3.0",
   "private": true,
-  "description": "Self-contained monorepo for DSH Better Experience suite and all 9 @local/dsh-better-* plugins.",
+  "description": "Self-contained monorepo for DSH Better Experience suite and all 10 @local/dsh-better-* plugins.",
   "type": "module",
   "license": "MIT",
   "workspaces": [
@@ -14,6 +14,7 @@
   "scripts": {
     "build:grill": "npm --workspace @local/dsh-better-grill run build",
     "build:view": "npm --workspace @local/dsh-better-view run build",
+    "build:latex": "npm --workspace @local/dsh-better-latex run build",
     "build:plan": "npm --workspace @local/dsh-better-plan run build",
     "build:ssh": "npm --workspace @local/dsh-better-ssh run build",
     "build:git": "npm --workspace @local/dsh-better-git run build",
@@ -33,7 +34,17 @@
     "katex": "$katex"
   },
   "devDependencies": {
+    "@codemirror/autocomplete": "^6.18.0",
+    "@codemirror/commands": "^6.7.0",
+    "@codemirror/language": "^6.10.0",
+    "@codemirror/legacy-modes": "^6.4.0",
+    "@codemirror/lint": "^6.8.0",
+    "@codemirror/search": "^6.5.0",
+    "@codemirror/state": "^6.4.0",
+    "@codemirror/view": "^6.34.0",
     "@deepseek-ai/schemastery": "^3.19.0",
+    "@lezer/highlight": "^1.2.1",
+    "@types/katex": "^0.16.7",
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.7",
@@ -46,6 +57,7 @@
     "mermaid": "^11.16.1",
     "micromark-extension-gfm": "^3.0.0",
     "parse5": "^8.1.1",
+    "pdfjs-dist": "^4.8.69",
     "react": "18.2.0",
     "react-dom": "18.2.0",
     "react-markdown": "10.1.0",

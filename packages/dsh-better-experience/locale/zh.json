@@ -36,6 +36,8 @@
     "modSidebarDesc": "每会话独立的文件树、CodeMirror 编辑器、变更对比与侧边对话，并为预览插件提供注册服务。",
     "modViewTitle": "Better View",
     "modViewDesc": "Antigravity 风格 Markdown / Workflow / Skill / Rule / HTML 预览，支持 Carousel、Mermaid、公式、双模编辑与逐块批注。",
+    "modLatexTitle": "Better LaTeX",
+    "modLatexDesc": "Overleaf 风格三栏 LaTeX 工作台：多配方编译、多文件大纲与诊断、CodeMirror 6 智能补全与公式悬停，及 SyncTeX 双向 PDF 预览。",
     "modGitTitle": "Better Git",
     "modGitDesc": "右栏可视化查看工作树变更、提交历史图谱与分支操作，支持暂存、取消暂存、丢弃与提交。",
     "modSshTitle": "Better SSH",

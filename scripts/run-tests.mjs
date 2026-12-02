@@ -58,6 +58,7 @@ const SUITES = [
   },
   { name: 'dsh-better-grill', dir: 'dsh-better-grill', testSubdir: 'test', suffix: '.test.mjs' },
   { name: 'dsh-better-view', dir: 'dsh-better-view', testSubdir: 'test', suffix: '.test.mjs' },
+  { name: 'dsh-better-latex', dir: 'dsh-better-latex', testSubdir: 'test', suffix: '.test.mjs', typecheck: true },
   { name: 'dsh-better-plan', dir: 'dsh-better-plan', testSubdir: 'test', suffix: '.test.mjs' },
   { name: 'dsh-better-ssh', dir: 'dsh-better-ssh', testSubdir: 'tests', suffix: '.test.mjs' },
   { name: 'dsh-better-toolkit', dir: 'dsh-better-toolkit', testSubdir: 'test', suffix: '.test.mjs' },
@@ -65,10 +66,15 @@ const SUITES = [
   { name: 'dsh-better-experience', dir: 'dsh-better-experience', testSubdir: 'test', suffix: '.test.mjs' },
 ];
 
+const tscBin = path.join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
+
 await verifyPresetsSync();
 
 for (const suite of SUITES) {
   const pkgDir = path.join(repoRoot, 'packages', suite.dir);
+  if (suite.typecheck) {
+    await runNode([tscBin, '-p', 'tsconfig.json', '--noEmit'], pkgDir, `${suite.name}:typecheck`);
+  }
   if (suite.preScript) {
     await runNode([suite.preScript], pkgDir, `${suite.name}:contract`);
   }
@@ -77,7 +83,6 @@ for (const suite of SUITES) {
 }
 
 const gitPkgDir = path.join(repoRoot, 'packages', 'dsh-better-git');
-const tscBin = path.join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
 await runNode(['scripts/clean.mjs', 'test'], gitPkgDir, 'dsh-better-git:clean-test');
 await runNode([tscBin, '-p', 'tsconfig.test.json'], gitPkgDir, 'dsh-better-git:compile-test');
 const allGitTestFiles = await collectTestFiles(path.join(gitPkgDir, '.test-build', 'test'), '.test.js');

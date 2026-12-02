@@ -1,0 +1,4 @@
+- insert:
+    - id: better-latex
+      name: '@local/dsh-better-latex'
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'better-latex'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-latex', 'dsh-better-latex'].includes(e.options.name) && e.options.disabled !== true); })()"

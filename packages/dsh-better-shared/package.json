@@ -8,6 +8,7 @@
   "exports": {
     "./host": "./src/host.js",
     "./client": "./src/client.js",
+    "./composer-bridge": "./src/composer-bridge.js",
     "./minimalist.css": "./src/minimalist.css",
     "./workspace-path": "./src/workspace-path.js",
     "./markdown": "./src/markdown.js",

@@ -28,14 +28,14 @@ function evalGuardExpression(rawJsExpr, existingEntries) {
   });
 }
 
-test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and backs off cleanly against both current and legacy standalone entries', async () => {
+test('aggregate cordis.patch.yml mounts all 13 modules + suite overview and backs off cleanly against both current and legacy standalone entries', async () => {
   const patchRaw = await readFile(path.join(pkgRoot, 'cordis.patch.yml'), 'utf8');
   const doc = YAML.parseDocument(patchRaw);
   assert.equal(doc.errors.length, 0, `YAML parse errors: ${doc.errors.map(e => e.message).join('; ')}`);
 
   const insertItems = doc.contents.items[0].get('insert').items;
-  // 12 included plugins + 1 better-experience-suite status entry = 13 rows
-  assert.equal(insertItems.length, 13);
+  // 13 included plugins + 1 better-experience-suite status entry = 14 rows
+  assert.equal(insertItems.length, 14);
 
   // 1. Clean profile (no prior entries): every single row evaluates disabled === false!
   const activeRowsOnCleanProfile = [];
@@ -61,13 +61,14 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
     });
   }
   const cleanStatus = inspectSuiteEntries(activeRowsOnCleanProfile);
-  assert.equal(cleanStatus.length, 12);
+  assert.equal(cleanStatus.length, 13);
   assert.equal(cleanStatus.every(m => m.state === 'bundled'), true);
 
   // 2. Legacy standalone entries check: verifies backward-compatible guards recognize old names too!
   const legacyDesktopEntries = [
     { disabled: false, options: { id: 'better-sidebar', name: 'dsh-better-sidebar' } },
     { disabled: false, options: { id: 'better-plan', name: '@local/dsh-better-plan' } },
+    { disabled: false, options: { id: 'better-latex', name: 'dsh-better-latex', version: '0.3.1' } },
     { disabled: false, options: { id: 'local-dsh-better-ssh', name: '@local/dsh-better-ssh' } },
     { disabled: false, options: { id: 'git-scm', name: '@local/dsh-git-scm', version: '0.9.1' } },
     { disabled: false, options: { id: 'capability-panel', name: 'dsh-capability-panel' } },
@@ -114,17 +115,20 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
   assert.equal(byPkg['@local/dsh-better-toolkit'].state, 'bundled');
   assert.equal(byPkg['@local/dsh-better-automation'].state, 'bundled');
   assert.equal(byPkg['@local/dsh-better-view'].state, 'bundled');
+  assert.equal(byPkg['@local/dsh-better-latex'].state, 'standalone');
+  assert.equal(byPkg['@local/dsh-better-latex'].version, '0.3.1');
   assert.equal(byPkg['@local/dsh-better-git'].state, 'standalone');
   assert.equal(byPkg['@local/dsh-better-git'].version, '0.9.1', 'Standalone entry.options.version should be reported when present');
   assert.equal(byPkg['@local/dsh-better-notice'].state, 'standalone');
   assert.equal(byPkg['@local/dsh-better-presets'].state, 'standalone');
 
-  // 3. Post-insert mutual-evaluation regression check across ALL 9 workspace sub-packages:
+  // 3. Post-insert mutual-evaluation regression check across ALL 10 workspace sub-packages:
   const standaloneSpecs = [
     'dsh-better-grill',
     'dsh-better-toolkit',
     'dsh-better-automation',
     'dsh-better-view',
+    'dsh-better-latex',
     'dsh-better-plan',
     'dsh-better-ssh',
     'dsh-better-git',
@@ -182,6 +186,7 @@ test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and back
       '@local/dsh-better-toolkit',
       '@local/dsh-better-automation',
       '@local/dsh-better-view',
+      '@local/dsh-better-latex',
       '@local/dsh-better-plan',
       '@local/dsh-better-ssh',
       '@local/dsh-better-git',
@@ -206,10 +211,10 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
     .map(d => d.name)
     .sort();
   const pluginDirs = pkgDirs.filter(d => d !== 'dsh-better-shared');
-  assert.equal(pluginDirs.length, 10);
+  assert.equal(pluginDirs.length, 11);
   assert.equal(pkgDirs.every(d => d.startsWith('dsh-better-')), true, `All workspace folders must use dsh-better-*: ${pkgDirs.join(', ')}`);
 
-  // Validate 4 categories and complete zh/en locale keys across all 12 catalog modules
+  // Validate 4 categories and complete zh/en locale keys across all 13 catalog modules
   assert.deepEqual(SUITE_CATEGORIES, ['planning', 'automation', 'workspace', 'context']);
   for (const cat of SUITE_CATEGORIES) {
     assert.equal(typeof zh.ui[`category_${cat}`], 'string');
@@ -224,7 +229,7 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
   }
 
   const suitePkg = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8'));
-  assert.equal(suitePkg.version, '0.2.26');
+  assert.equal(suitePkg.version, '0.3.0');
   assert.equal(
     suitePkg.dsh.client.inject.includes('dsh-better-sidebar'),
     false,
@@ -233,13 +238,13 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
   for (const mod of SUITE_MODULES) {
     assert.equal(typeof suitePkg.dependencies[mod.packageName], 'string', `Missing dependency ${mod.packageName}`);
   }
-  assert.equal(suitePkg.bundledDependencies.length, 9);
+  assert.equal(suitePkg.bundledDependencies.length, 10);
   for (const bundledName of suitePkg.bundledDependencies) {
     await access(path.join(pkgRoot, 'node_modules', ...bundledName.split('/'), 'package.json'));
   }
 
   const distFiles = (await readdir(path.join(repoRoot, 'dist'))).filter(f => f.endsWith('.tgz')).sort();
-  assert.equal(distFiles.length, 10);
+  assert.equal(distFiles.length, 11);
   for (const prefix of pluginDirs) {
     const matched = distFiles.find(f => f.startsWith(`${prefix}-`) && f.endsWith('.tgz'));
     assert.ok(matched, `Expected dist tarball for ${prefix}`);
@@ -252,9 +257,14 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-view\/skills\/flow-diagram\/resources\/workflow_template\.html/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-view\/lib\/client\.flow\.js/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-plan\/lib\/client\.flow\.js/);
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/client-editor\.js/);
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/client-pdf\.js/);
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/pdf\.worker\.js/);
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/THIRD-PARTY-NOTICES\.txt/);
       for (const sub of [
         'dsh-better-grill',
         'dsh-better-view',
+        'dsh-better-latex',
         'dsh-better-plan',
         'dsh-better-ssh',
         'dsh-better-git',
@@ -352,17 +362,17 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
     throw new Error(`Unexpected module require: ${modName}`);
   });
 
-  // 1. Initial loading state (no optimistic 12/12 flash!)
+  // 1. Initial loading state (no optimistic 13/13 flash!)
   exportsObj.resetSuiteStatusStore();
   const loadingHtml = renderToStaticMarkup(React.createElement(exportsObj.SuiteSettingsSection, {}));
-  assert.doesNotMatch(loadingHtml, /12\/12/);
+  assert.doesNotMatch(loadingHtml, /13\/13/);
   assert.match(loadingHtml, /正在读取模块状态/);
 
   // 2. Honest error banner with retry button when fetch fails
   const errorHtml = renderToStaticMarkup(
     React.createElement(exportsObj.SuiteSettingsSection, { initialError: 'HTTP 503' }),
   );
-  assert.doesNotMatch(errorHtml, /12\/12/);
+  assert.doesNotMatch(errorHtml, /13\/13/);
   assert.match(errorHtml, /role="alert"/);
   assert.match(errorHtml, /HTTP 503/);
   assert.match(errorHtml, />重试</);
@@ -375,10 +385,10 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
     }),
   );
   assert.match(hiddenOverviewHtml, /data-overview-disabled="true"/);
-  assert.doesNotMatch(hiddenOverviewHtml, /12\/12/);
+  assert.doesNotMatch(hiddenOverviewHtml, /13\/13/);
   assert.doesNotMatch(hiddenOverviewHtml, /dbe-group/);
 
-  // 4. Grouped 4-category rendering with inline descriptions, workspace version injection (0.2.1), and sidebarMissing tag
+  // 4. Grouped 4-category rendering with inline descriptions, workspace version injection, and sidebarMissing tag
   const modulesWithDisabledSidebar = SUITE_MODULES.map(m => ({
     ...m,
     state: m.packageName === 'dsh-better-sidebar' ? 'disabled' : 'bundled',
@@ -388,12 +398,13 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
       initialModules: modulesWithDisabledSidebar,
     }),
   );
-  assert.match(zhHtml, /11\/12 已生效/);
+  assert.match(zhHtml, /12\/13 已生效/);
   assert.match(zhHtml, />规划与澄清</);
   assert.match(zhHtml, />自动化与工具</);
   assert.match(zhHtml, />文档与工作区</);
   assert.match(zhHtml, />上下文与通知</);
   assert.match(zhHtml, /@local\/dsh-better-grill@0\.2\.2/);
+  assert.match(zhHtml, /@local\/dsh-better-latex@0\.4\.0/);
   assert.match(zhHtml, /dbe-row-desc/);
   assert.match(zhHtml, /需 Better Sidebar/);
   assert.doesNotMatch(zhHtml, /class="dbe-row"[^>]*title=/);
@@ -405,7 +416,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
       initialModules: modulesWithDisabledSidebar,
     }),
   );
-  assert.match(enHtml, /11\/12 active/);
+  assert.match(enHtml, /12\/13 active/);
   assert.match(enHtml, />Planning &amp; Clarification</);
   assert.match(enHtml, />Automation &amp; Toolkit</);
   assert.match(enHtml, />Documents &amp; Workspace</);

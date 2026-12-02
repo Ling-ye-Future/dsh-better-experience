@@ -1,5 +1,5 @@
-# @local/dsh-better-experience aggregate bundle patch (v0.2.26)
-# Mounts all 12 included experience modules plus the suite status overview & composer hub,
+# @local/dsh-better-experience aggregate bundle patch (v0.3.0)
+# Mounts all 13 included experience modules plus the suite status overview & composer hub,
 # with automatic double-mount guards when any module (current or legacy ID) is already active standalone.
 
 - insert:
@@ -18,6 +18,9 @@
     - id: exp-better-view
       name: "@local/dsh-better-view"
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-view'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-view' && e.options.disabled !== true); })()"
+    - id: exp-better-latex
+      name: "@local/dsh-better-latex"
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-latex'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-latex', 'dsh-better-latex'].includes(e.options.name) && e.options.disabled !== true); })()"
     - id: exp-better-plan
       name: "@local/dsh-better-plan"
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-plan'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-plan' && e.options.disabled !== true); })()"

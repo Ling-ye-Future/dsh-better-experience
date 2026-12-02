@@ -1,0 +1,56 @@
+import { useEffect, useState } from 'react';
+import { loadLatexChunk } from './sync-bus.js';
+
+export function LazyTexEditorMount(props: Record<string, any>) {
+  const [ChunkComp, setChunkComp] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadLatexChunk<{ LatexCodeEditor: any }>('editor', props.betterSidebar)
+      .then((mod) => {
+        if (!cancelled && mod?.LatexCodeEditor) setChunkComp(() => mod.LatexCodeEditor);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => { cancelled = true; };
+  }, [props.betterSidebar]);
+
+  if (error) return <div className="dbl-root" style={{ padding: 14, color: 'var(--dbl-err)' }}>{error}</div>;
+  if (!ChunkComp) {
+    return (
+      <div className="dbl-root" style={{ padding: 14, color: 'var(--dbl-muted)' }}>
+        {props.t?.('editorLoading') ?? 'Loading LaTeX IDE Editor...'}
+      </div>
+    );
+  }
+  return <ChunkComp {...props} />;
+}
+
+export function LazyPdfViewerMount(props: Record<string, any>) {
+  const [ChunkComp, setChunkComp] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadLatexChunk<{ LatexPdfViewer: any }>('pdf', props.betterSidebar)
+      .then((mod) => {
+        if (!cancelled && mod?.LatexPdfViewer) setChunkComp(() => mod.LatexPdfViewer);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => { cancelled = true; };
+  }, [props.betterSidebar]);
+
+  if (error) return <div className="dbl-root" style={{ padding: 14, color: 'var(--dbl-err)' }}>{error}</div>;
+  if (!ChunkComp) {
+    return (
+      <div className="dbl-root" style={{ padding: 14, color: 'var(--dbl-muted)' }}>
+        {props.t?.('pdfLoading') ?? 'Loading PDF...'}
+      </div>
+    );
+  }
+  return <ChunkComp {...props} />;
+}

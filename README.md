@@ -12,6 +12,7 @@ DSH Better Experience：DSH的一款体验增强插件。它把需求澄清、�
 | 需求还没说清，先逐项确认设计取舍 | [Better Grill · 澄清访谈](./packages/dsh-better-grill/README.md) | 用 `/grill-me` 开始访谈，或用 `P&G` 同时开启访谈和计划模式。它负责澄清，不代替计划审批。 |
 | 计划已起草，需要逐段审阅和反馈 | [Better Plan · 计划预览](./packages/dsh-better-plan/README.md) | 在 `/plan` 的待审卡片点「查看完整计划」，可读代码块、公式和图表，并带批注返回继续规划。缺少匹配的 Better Sidebar 时回到原生预览。 |
 | 阅读或编辑工作区里的文档 | [Better View · 文档预览](./packages/dsh-better-view/README.md) | 在 Better Sidebar 打开 Markdown、Skill、Workflow、Rule 或本地 HTML，按文件类型查看、引用或批注。编辑由 Better Sidebar 提供；交互 HTML 只打开可信文件。 |
+| 编写、编译与预览 LaTeX 论文 | [Better LaTeX · LaTeX 工作台](./packages/dsh-better-latex/README.md) | 在 Better Sidebar 打开「LaTeX 工作台」进行三栏编译、大纲导航与 SyncTeX PDF 预览，或直接打开 `.tex`/`.bib`/`.pdf` 使用智能补全、公式悬停和引用到对话。 |
 | 查看 Git 状态，自己暂存、提交或管理分支 | [Better Git · 版本控制](./packages/dsh-better-git/README.md) | 在「源代码管理」侧栏查看差异和提交历史，管理暂存、分支及远端。它操作 Git 仓库，不是 Agent 的代码审查命令。 |
 | 在 Agent 执行前留存现场，或请它审查改动 | [Better Toolkit · 执行辅助](./packages/dsh-better-toolkit/README.md) | `/checkpoint` 保存工作区快照，`/rewind` 恢复，`/review` 发起只读审查；还提供 `/remember`、`/init`、`/learn` 管理项目记忆，及 `/boost` 强化验证提示。 |
 | 组织多 Agent 评审，或持续跟进执行 | [Better Automation · 自动化工作台](./packages/dsh-better-automation/README.md) | 在 Better Sidebar 打开「更好的自动化」查看主会话和子代理编排；用 `/debate` 发起群组探讨，用 `/supervise` 开启独立执行督导。自动推进 Bot 和定时巡检在「自动」页签分别配置。 |
@@ -28,7 +29,7 @@ DSH Better Experience：DSH的一款体验增强插件。它把需求澄清、�
 ## 安装
 
 本地安装。套件要求 DSH `>=0.2.2-rc.5 <0.3.0-0`。
-套件内嵌 9 个独立功能包，并从 npm 源解析 `dsh-better-sidebar`（侧栏）、`dsh-capability-panel`（能力面板）、`dsh-context`（上下文）等外部依赖。**本地归档不等于完全离线安装**：没有缓存的外部依赖仍须能从配置的源获取。若 DSH 提示需要重启，完全退出并重新打开桌面端，仅刷新网页不够。
+套件内嵌 10 个独立功能包，并从 npm 源解析 `dsh-better-sidebar`（侧栏）、`dsh-capability-panel`（能力面板）、`dsh-context`（上下文）等外部依赖。**本地归档不等于完全离线安装**：没有缓存的外部依赖仍须能从配置的源获取。若 DSH 提示需要重启，完全退出并重新打开桌面端，仅刷新网页不够。
 
 ## 许可证
 

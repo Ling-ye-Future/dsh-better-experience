@@ -1,0 +1,628 @@
+import * as React from 'react';
+import * as ReactDOM from 'react-dom';
+import * as ReactJSXRuntime from 'react/jsx-runtime';
+import type {
+  BuildState,
+  LatexDiagnostic,
+  LatexRecipeSpec,
+  LatexSessionSnapshot,
+  LatexSseEvent,
+  ProjectIndex,
+  SyncTexForwardBox,
+  WordCountResult,
+  WorkspaceLatexConfig,
+} from '../shared/types.js';
+import { resolveLatexHostUrl } from './composer-bridge.js';
+
+const CHUNK_EXTERNALS: Record<string, unknown> = {
+  react: React,
+  'react/jsx-runtime': ReactJSXRuntime,
+  'react-dom': ReactDOM,
+};
+
+const inFlightChunks = new Map<string, Promise<any>>();
+const resolvedChunks = new Map<string, any>();
+
+function injectScriptTag(src: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = true;
+    script.onload = () => {
+      script.remove();
+      resolve();
+    };
+    script.onerror = () => {
+      script.remove();
+      reject(new Error(`Script load error for ${src}`));
+    };
+    document.head.appendChild(script);
+  });
+}
+
+export function loadLatexChunk<T = any>(chunkName: 'editor' | 'pdf', betterSidebar: any): Promise<T> {
+  if (resolvedChunks.has(chunkName)) {
+    return Promise.resolve(resolvedChunks.get(chunkName) as T);
+  }
+  const existing = inFlightChunks.get(chunkName);
+  if (existing) return existing as Promise<T>;
+
+  const promise = (async (): Promise<T> => {
+    const materialize = (): T => {
+      const registry = (globalThis as any).__dshBetterLatexChunks__;
+      const factory = registry?.[chunkName];
+      if (typeof factory !== 'function') {
+        throw new Error(`Chunk factory "${chunkName}" did not register.`);
+      }
+      const exportsObj = factory((spec: string) => {
+        if (spec in CHUNK_EXTERNALS) return CHUNK_EXTERNALS[spec];
+        throw new Error(`Unsupported chunk external "${spec}"`);
+      });
+      resolvedChunks.set(chunkName, exportsObj);
+      return exportsObj as T;
+    };
+
+    if (typeof (globalThis as any).__dshBetterLatexChunks__?.[chunkName] === 'function') {
+      return materialize();
+    }
+
+    if (typeof document === 'undefined' || !document.head) {
+      throw new Error('DOM unavailable for chunk script loading');
+    }
+
+    const fileName = chunkName === 'editor' ? 'client-editor.js' : 'client-pdf.js';
+    const routeRel = `better-latex/bundle/${fileName}`;
+    const primaryUrl = resolveLatexHostUrl(betterSidebar, routeRel);
+
+    try {
+      await injectScriptTag(primaryUrl);
+      return materialize();
+    } catch {
+      if (typeof window !== 'undefined' && window.location?.origin) {
+        const rootUrl = `${window.location.origin}/${routeRel}`;
+        if (rootUrl !== primaryUrl) {
+          try {
+            await injectScriptTag(rootUrl);
+            return materialize();
+          } catch { /* continue to blob fallback */ }
+        }
+      }
+
+      const res = await fetch(primaryUrl, { credentials: 'same-origin' });
+      if (!res.ok) {
+        throw new Error(`Failed to fetch chunk ${fileName} (HTTP ${res.status})`);
+      }
+      const jsText = await res.text();
+      const blobUrl = URL.createObjectURL(new Blob([jsText], { type: 'text/javascript' }));
+      try {
+        await injectScriptTag(blobUrl);
+        return materialize();
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+    }
+  })().finally(() => {
+    inFlightChunks.delete(chunkName);
+  });
+
+  inFlightChunks.set(chunkName, promise);
+  return promise;
+}
+
+let cachedPdfWorkerUrlPromise: Promise<string> | null = null;
+let createdPdfWorkerBlobUrl: string | null = null;
+
+/**
+ * Resolve a Worker-safe URL for `pdf.worker.js`. Wrapping fetched bytes in a `blob:` URL
+ * avoids Chromium `SecurityError` when DSH Desktop runs on custom `dsh-app://` protocol.
+ */
+export function resolvePdfWorkerUrl(betterSidebar: any): Promise<string> {
+  const custom = (globalThis as any).__dshLatexPdfWorkerSrc__;
+  if (typeof custom === 'string' && custom) return Promise.resolve(custom);
+  if (cachedPdfWorkerUrlPromise) return cachedPdfWorkerUrlPromise;
+
+  const directUrl = resolveLatexHostUrl(betterSidebar, 'better-latex/bundle/pdf.worker.js');
+  cachedPdfWorkerUrlPromise = fetch(directUrl, { credentials: 'same-origin' })
+    .then(async (res) => {
+      if (!res.ok) {
+        cachedPdfWorkerUrlPromise = null;
+        return directUrl;
+      }
+      const code = await res.text();
+      const blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      createdPdfWorkerBlobUrl = blobUrl;
+      return blobUrl;
+    })
+    .catch(() => {
+      cachedPdfWorkerUrlPromise = null;
+      return directUrl;
+    });
+
+  return cachedPdfWorkerUrlPromise;
+}
+
+export interface ActiveEditorHandle {
+  filePath: string;
+  relPath: string;
+  getCursor: () => { line: number; column: number };
+  insertTemplate: (template: string) => boolean;
+}
+
+const DEFAULT_CONFIG: WorkspaceLatexConfig = {
+  defaultRecipe: 'latexmk-xelatex',
+  autoBuildMode: 'onChange',
+  autoBuildDelayMs: 1200,
+  outDir: '',
+  pinnedRootFile: '',
+  enableChktex: true,
+  showBadBoxes: false,
+  allowShellEscape: false,
+  allowCustomTools: false,
+  enableAgentTools: true,
+};
+
+const DEFAULT_INDEX: ProjectIndex = {
+  rootFile: null,
+  activeFile: null,
+  expectedPdfFile: null,
+  rootReason: 'none',
+  candidateRoots: [],
+  texFiles: [],
+  bibFiles: [],
+  linkedBibFiles: [],
+  pdfFiles: [],
+  outline: [],
+  labels: [],
+  citations: [],
+  macros: [],
+  packages: [],
+  updatedAt: 0,
+};
+
+const DEFAULT_BUILD: BuildState = {
+  status: 'idle',
+  recipeId: 'latexmk-xelatex',
+  rootFile: null,
+  pdfPath: null,
+  pdfMtimeMs: null,
+  startedAt: null,
+  finishedAt: null,
+  durationMs: null,
+  stepIndex: 0,
+  stepTotal: 0,
+  currentTool: null,
+  logTail: '',
+};
+
+export interface ClientSessionLatexState {
+  connected: boolean;
+  initialized: boolean;
+  hasLatexProject: boolean;
+  cwd: string;
+  config: WorkspaceLatexConfig;
+  recipes: LatexRecipeSpec[];
+  build: BuildState;
+  diagnostics: LatexDiagnostic[];
+  index: ProjectIndex;
+  pdfRevision: number;
+  fileChangeRevision: number;
+  lastChangedFiles: string[];
+  lastForwardBox: (SyncTexForwardBox & { nonce: number }) | null;
+  activeEditorFile: string | null;
+}
+
+export function isAbsoluteFsPath(p: string): boolean {
+  return /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(p);
+}
+
+export function toRelativePath(filePath: string, cwd?: string): string {
+  const norm = String(filePath ?? '').replaceAll('\\', '/');
+  if (!cwd) return norm.replace(/^\.\//, '');
+  const normCwd = String(cwd).replaceAll('\\', '/').replace(/\/+$/, '');
+  if (norm.toLowerCase().startsWith(`${normCwd.toLowerCase()}/`)) {
+    return norm.slice(normCwd.length + 1);
+  }
+  return norm.replace(/^\.\//, '');
+}
+
+export function resolveWorkspaceAbsPath(cwd: string | undefined, relOrAbs: string): string {
+  const clean = String(relOrAbs ?? '').trim();
+  if (!clean || !cwd || isAbsoluteFsPath(clean)) return clean;
+  const isWinCwd = /^[A-Za-z]:\\/.test(cwd) || cwd.includes('\\');
+  const sep = isWinCwd ? '\\' : '/';
+  const trimmedCwd = cwd.replace(/[\\/]+$/, '');
+  const normRel = clean.replace(/^\.[\\/]/, '').replace(/[\\/]+/g, sep);
+  return `${trimmedCwd}${sep}${normRel}`;
+}
+
+export class SessionLatexStore {
+  private state: ClientSessionLatexState = {
+    connected: false,
+    initialized: false,
+    hasLatexProject: false,
+    cwd: '',
+    config: DEFAULT_CONFIG,
+    recipes: [],
+    build: DEFAULT_BUILD,
+    diagnostics: [],
+    index: DEFAULT_INDEX,
+    pdfRevision: 0,
+    fileChangeRevision: 0,
+    lastChangedFiles: [],
+    lastForwardBox: null,
+    activeEditorFile: null,
+  };
+  private listeners = new Set<() => void>();
+  private eagerListeners = new Set<() => void>();
+  private eventSource: EventSource | null = null;
+  private activeEditor: ActiveEditorHandle | null = null;
+  private forwardNonce = 0;
+  private lastSentActiveTex = '';
+
+  constructor(
+    readonly sessionKey: string,
+    private betterSidebar: any,
+    private scope: { sessionId?: string; cwd?: string },
+  ) {}
+
+  updateScope(betterSidebar: any, scope: { sessionId?: string; cwd?: string }): void {
+    this.betterSidebar = betterSidebar;
+    if (scope?.sessionId || scope?.cwd) {
+      this.scope = {
+        sessionId: scope.sessionId ?? this.scope.sessionId,
+        cwd: scope.cwd ?? this.scope.cwd,
+      };
+    }
+  }
+
+  getEffectiveCwd(): string {
+    return this.scope.cwd || this.state.cwd || '';
+  }
+
+  getEffectiveScope(): { sessionId?: string; cwd?: string } {
+    const cwd = this.getEffectiveCwd();
+    return {
+      ...(this.scope.sessionId ? { sessionId: this.scope.sessionId } : {}),
+      ...(cwd ? { cwd } : {}),
+    };
+  }
+
+  getSnapshot = (): ClientSessionLatexState => this.state;
+
+  /**
+   * Standard subscription used by LaTeX Workbench / Studio / .tex Editor.
+   * Connects SSE immediately and refreshes workspace state.
+   */
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    this.eagerListeners.add(listener);
+    if (this.eagerListeners.size === 1) {
+      this.connectStream();
+      void this.refreshState();
+    }
+    return () => {
+      this.listeners.delete(listener);
+      this.eagerListeners.delete(listener);
+      if (this.listeners.size === 0) {
+        this.disconnectStream();
+      }
+    };
+  };
+
+  /**
+   * Lazy subscription for standalone PDF viewers: probes workspace state once
+   * and ONLY opens an SSE stream if the workspace actually contains `.tex`/`.ltx` files.
+   */
+  subscribeLazy = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    if (!this.state.initialized && this.eagerListeners.size === 0) {
+      void this.refreshState().then(() => {
+        if (this.listeners.size > 0 && this.state.hasLatexProject) {
+          this.connectStream();
+        }
+      });
+    } else if (this.state.hasLatexProject) {
+      this.connectStream();
+    }
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0) {
+        this.disconnectStream();
+      }
+    };
+  };
+
+  private emit(): void {
+    for (const l of this.listeners) l();
+  }
+
+  private patch(next: Partial<ClientSessionLatexState>): void {
+    this.state = { ...this.state, ...next };
+    this.emit();
+  }
+
+  registerActiveEditor(handle: ActiveEditorHandle): () => void {
+    this.activeEditor = handle;
+    this.patch({ activeEditorFile: handle.relPath });
+    return () => {
+      if (this.activeEditor === handle) {
+        this.activeEditor = null;
+        this.patch({ activeEditorFile: null });
+      }
+    };
+  }
+
+  getActiveEditor(): ActiveEditorHandle | null {
+    return this.activeEditor;
+  }
+
+  consumeForwardBox(nonce: number): void {
+    if (this.state.lastForwardBox?.nonce === nonce) {
+      this.patch({ lastForwardBox: null });
+    }
+  }
+
+  applySnapshot(snap: LatexSessionSnapshot): void {
+    if (snap.index?.activeFile) {
+      this.lastSentActiveTex = snap.index.activeFile;
+    }
+    const hasLatexProject = typeof snap.hasLatexProject === 'boolean'
+      ? snap.hasLatexProject
+      : (snap.index?.texFiles?.length ?? 0) > 0;
+    this.patch({
+      connected: true,
+      initialized: true,
+      hasLatexProject,
+      cwd: snap.cwd || this.state.cwd,
+      config: snap.config,
+      recipes: snap.recipes,
+      build: snap.build,
+      diagnostics: snap.diagnostics,
+      index: snap.index,
+    });
+  }
+
+  private connectStream(): void {
+    if (this.eventSource || typeof EventSource === 'undefined') return;
+    if ((globalThis as any).__dshLatexDisableSse__) return;
+    if (!this.scope.sessionId) return;
+    const params = new URLSearchParams();
+    params.set('sessionId', this.scope.sessionId);
+    const url = `${resolveLatexHostUrl(this.betterSidebar, 'better-latex/api/events')}?${params.toString()}`;
+    try {
+      const es = new EventSource(url);
+      this.eventSource = es;
+      es.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data) as LatexSseEvent;
+          this.handleSseEvent(msg);
+        } catch { /* ignore malformed frame */ }
+      };
+      es.onerror = () => {
+        this.patch({ connected: false });
+      };
+    } catch {
+      this.eventSource = null;
+    }
+  }
+
+  private disconnectStream(): void {
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+  }
+
+  handleSseEvent(msg: LatexSseEvent): void {
+    switch (msg.type) {
+      case 'snapshot':
+        this.applySnapshot(msg.snapshot);
+        break;
+      case 'build-state':
+        this.patch({ build: msg.build });
+        break;
+      case 'build-log': {
+        const combined = (this.state.build.logTail + msg.chunk).slice(-128_000);
+        this.patch({ build: { ...this.state.build, logTail: combined } });
+        break;
+      }
+      case 'diagnostics':
+        this.patch({ diagnostics: msg.diagnostics });
+        break;
+      case 'index':
+        if (msg.index.activeFile) this.lastSentActiveTex = msg.index.activeFile;
+        this.patch({
+          index: msg.index,
+          hasLatexProject: (msg.index.texFiles?.length ?? 0) > 0,
+        });
+        break;
+      case 'files-changed':
+        this.patch({
+          fileChangeRevision: this.state.fileChangeRevision + 1,
+          lastChangedFiles: Array.isArray(msg.files) ? msg.files : [],
+        });
+        break;
+      case 'pdf-updated':
+        this.patch({
+          pdfRevision: this.state.pdfRevision + 1,
+          build: { ...this.state.build, pdfPath: msg.pdfPath, pdfMtimeMs: msg.mtimeMs },
+        });
+        break;
+      case 'synctex-forward':
+        this.forwardNonce += 1;
+        this.patch({ lastForwardBox: { ...msg.box, nonce: this.forwardNonce } });
+        break;
+    }
+  }
+
+  async rpc<T = any>(action: string, payload: Record<string, any> = {}): Promise<T> {
+    const previewRpc = (globalThis as any).__dshLatexPreviewRpc__;
+    if (typeof previewRpc === 'function') {
+      return previewRpc(action, payload, this) as Promise<T>;
+    }
+
+    const url = resolveLatexHostUrl(this.betterSidebar, 'better-latex/api/rpc');
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action,
+        sessionId: this.scope.sessionId,
+        ...payload,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) {
+      const err: any = new Error(data?.error || `HTTP ${res.status}`);
+      if (data?.code) err.code = data.code;
+      throw err;
+    }
+    return data as T;
+  }
+
+  async refreshState(activeFile?: string): Promise<void> {
+    try {
+      const res = await this.rpc<{ snapshot: LatexSessionSnapshot }>('state', activeFile ? { activeFile } : {});
+      if (res?.snapshot) this.applySnapshot(res.snapshot);
+    } catch {
+      this.patch({ initialized: true });
+    }
+  }
+
+  async setActiveTexFile(filePath: string): Promise<void> {
+    const rel = toRelativePath(filePath, this.getEffectiveCwd());
+    if (!rel || !/\.(?:tex|ltx)$/i.test(rel)) return;
+    if (rel === this.lastSentActiveTex && this.state.index.activeFile === rel) return;
+    this.lastSentActiveTex = rel;
+    try {
+      const res = await this.rpc<{ snapshot: LatexSessionSnapshot }>('set-active-file', { activeFile: rel });
+      if (res?.snapshot) this.applySnapshot(res.snapshot);
+    } catch {
+      // Ignore transient switch error.
+    }
+  }
+
+  openFileInEditor(fileRelOrAbs: string, line?: number): void {
+    if (!fileRelOrAbs || typeof this.betterSidebar?.openFile !== 'function') return;
+    const effScope = this.getEffectiveScope();
+    const targetPath = resolveWorkspaceAbsPath(effScope.cwd, fileRelOrAbs);
+    const title = String(fileRelOrAbs).replaceAll('\\', '/').split('/').pop();
+    this.betterSidebar.openFile(
+      effScope,
+      targetPath,
+      title,
+      typeof line === 'number' && line >= 1 ? { line } : undefined,
+    );
+    if (/\.(?:tex|ltx)$/i.test(fileRelOrAbs)) {
+      void this.setActiveTexFile(fileRelOrAbs);
+    }
+  }
+
+  async triggerBuild(opts: { rootFile?: string; recipeId?: string } = {}): Promise<void> {
+    const rootFile = opts.rootFile || this.state.index.rootFile || undefined;
+    await this.rpc('build', { ...(rootFile ? { rootFile } : {}), ...(opts.recipeId ? { recipeId: opts.recipeId } : {}) });
+  }
+
+  async cancelBuild(): Promise<void> {
+    await this.rpc('cancel');
+  }
+
+  async cleanAux(): Promise<string[]> {
+    const res = await this.rpc<{ removed: string[] }>('clean', {
+      ...(this.state.index.rootFile ? { rootFile: this.state.index.rootFile } : {}),
+    });
+    return res.removed ?? [];
+  }
+
+  async fetchWordCount(): Promise<WordCountResult> {
+    const res = await this.rpc<{ counts: WordCountResult }>('word-count', {
+      ...(this.state.index.rootFile ? { rootFile: this.state.index.rootFile } : {}),
+    });
+    return res.counts;
+  }
+
+  async updateConfig(patch: Partial<WorkspaceLatexConfig>): Promise<void> {
+    const res = await this.rpc<{ snapshot: LatexSessionSnapshot }>('set-config', patch);
+    if (res?.snapshot) this.applySnapshot(res.snapshot);
+  }
+
+  async requestForwardSync(opts?: { file?: string; line?: number; column?: number; openSplit?: boolean }): Promise<SyncTexForwardBox | null> {
+    const ed = this.activeEditor;
+    const file = opts?.file || ed?.relPath || this.state.index.activeFile || this.state.index.rootFile;
+    if (!file) return null;
+    const cursor = ed && ed.relPath === file ? ed.getCursor() : { line: 1, column: 1 };
+    const line = opts?.line ?? cursor.line;
+    const column = opts?.column ?? cursor.column;
+
+    const res = await this.rpc<{ box: SyncTexForwardBox }>('synctex-forward', { file, line, column });
+    if (res?.box) {
+      this.forwardNonce += 1;
+      this.patch({ lastForwardBox: { ...res.box, nonce: this.forwardNonce } });
+      if (opts?.openSplit !== false) {
+        this.openPdfToSide(res.box.pdfPath);
+      }
+      return res.box;
+    }
+    return null;
+  }
+
+  resolveDefaultTargetPdf(): string | null {
+    return (
+      this.state.index.expectedPdfFile
+      || this.state.index.pdfFiles[0]
+      || this.state.build.pdfPath
+      || (this.state.index.rootFile ? this.state.index.rootFile.replace(/\.(?:tex|ltx)$/i, '.pdf') : null)
+    );
+  }
+
+  openPdfToSide(pdfPathOverride?: string): void {
+    const pdfRelOrAbs = pdfPathOverride || this.resolveDefaultTargetPdf();
+    if (!pdfRelOrAbs || typeof this.betterSidebar?.openTab !== 'function') return;
+    const effScope = this.getEffectiveScope();
+    const absPdfPath = resolveWorkspaceAbsPath(effScope.cwd, pdfRelOrAbs);
+    const title = String(pdfRelOrAbs).replaceAll('\\', '/').split('/').pop();
+    this.betterSidebar.openTab(
+      {
+        type: 'editor',
+        path: absPdfPath,
+        title,
+        target: 'side',
+      },
+      effScope.sessionId ? effScope : undefined,
+    );
+  }
+
+  dispose(): void {
+    this.disconnectStream();
+    this.listeners.clear();
+    this.eagerListeners.clear();
+  }
+}
+
+const sessionStores = new Map<string, SessionLatexStore>();
+
+export function getSessionLatexStore(
+  betterSidebar: any,
+  scope?: { sessionId?: string; cwd?: string },
+): SessionLatexStore {
+  const key = scope?.sessionId || scope?.cwd || 'default';
+  let store = sessionStores.get(key);
+  if (!store) {
+    store = new SessionLatexStore(key, betterSidebar, scope ?? {});
+    sessionStores.set(key, store);
+  } else {
+    store.updateScope(betterSidebar, scope ?? {});
+  }
+  return store;
+}
+
+export function disposeAllSessionStores(): void {
+  for (const s of sessionStores.values()) s.dispose();
+  sessionStores.clear();
+  if (createdPdfWorkerBlobUrl) {
+    try { URL.revokeObjectURL(createdPdfWorkerBlobUrl); } catch { /* ignore */ }
+    createdPdfWorkerBlobUrl = null;
+    cachedPdfWorkerUrlPromise = null;
+  }
+}

@@ -19,7 +19,7 @@ if (!reuseStaged) {
 await mkdir(distDir, { recursive: true });
 
 if (reuseStaged) {
-  // Pack any subpackage missing from dist/ (normally all 9 were already packed by stage-vendors.mjs)
+  // Pack any subpackage missing from dist/ (normally all 10 were already packed by stage-vendors.mjs)
   await Promise.all(
     SUBPACKAGE_DIRS.map(async (dirName) => {
       const meta = await readPackageMeta(dirName);

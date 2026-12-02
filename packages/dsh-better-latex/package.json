@@ -1,0 +1,68 @@
+{
+  "name": "@local/dsh-better-latex",
+  "version": "0.4.0",
+  "private": true,
+  "description": "LaTeX Workshop for DSH with Better Sidebar: multi-recipe TeX build queue, structure outline, ChkTeX & log diagnostics, CodeMirror 6 IDE .tex/.bib editor with IntelliSense & KaTeX hover, SyncTeX PDF.js hot-reload viewer, and DSH Agent tools.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.js",
+  "icon": "./icon.svg",
+  "meta": {
+    "title": "Better LaTeX Workshop",
+    "description": "Build LaTeX projects, browse document outlines & citations, edit .tex/.bib with IntelliSense & formula hover, and preview PDFs with SyncTeX in Better Sidebar."
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./client/editor": "./lib/client-editor.js",
+    "./client/pdf": "./lib/client-pdf.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib/index.js",
+    "lib/client.js",
+    "lib/client-editor.js",
+    "lib/client-pdf.js",
+    "lib/pdf.worker.js",
+    "lib/THIRD-PARTY-NOTICES.txt",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "dsh-better-sidebar",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-connection"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": ">=3.18.5 <4"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "preview": "node scripts/preview-server.mjs"
+  }
+}
