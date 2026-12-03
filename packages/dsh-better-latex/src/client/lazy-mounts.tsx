@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { getSessionLatexStore, loadLatexChunk } from './sync-bus.js';
 
-export function LazyTexEditorMount(props: Record<string, any>) {
+export const LazyTexEditorMount = memo(function LazyTexEditorMount(props: Record<string, any>) {
   const [ChunkComp, setChunkComp] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -26,9 +26,9 @@ export function LazyTexEditorMount(props: Record<string, any>) {
     );
   }
   return <ChunkComp {...props} store={getSessionLatexStore(props.betterSidebar, props.scope)} />;
-}
+});
 
-export function LazyPdfViewerMount(props: Record<string, any>) {
+export const LazyPdfViewerMount = memo(function LazyPdfViewerMount(props: Record<string, any>) {
   const [ChunkComp, setChunkComp] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,4 +53,4 @@ export function LazyPdfViewerMount(props: Record<string, any>) {
     );
   }
   return <ChunkComp {...props} store={getSessionLatexStore(props.betterSidebar, props.scope)} />;
-}
+});

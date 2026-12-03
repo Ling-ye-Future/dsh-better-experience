@@ -157,6 +157,18 @@ export async function preparePreviewFile(target, format, linkPort = codec.port, 
     throw failure('binary');
   }
   if (info.size > spec.maxBytes) throw failure('too_large');
+  if (spec.kind === 'image') {
+    await verifyImageFile(target, spec.ext, spec.maxBytes);
+    return;
+  }
+  if (spec.kind === 'pdf') {
+    await verifyPdfFile(target, spec.maxBytes);
+    return;
+  }
+  if (spec.kind === 'ooxml') {
+    await verifyOoxmlFile(target, spec.ext, spec.maxBytes);
+    return;
+  }
   const bytes = await readBounded(target, spec.maxBytes);
   if (bytes.length > spec.maxBytes) throw failure('too_large');
   const mode = info.mode & 0o777;
@@ -183,15 +195,6 @@ export async function preparePreviewFile(target, format, linkPort = codec.port, 
     case 'text':
       decodeText(bytes);
       return;
-    case 'image':
-      verifyImage(spec.ext, bytes);
-      return;
-    case 'pdf':
-      verifyPdf(bytes);
-      return;
-    case 'ooxml':
-      await verifyOoxml(spec.ext, bytes);
-      return;
     default:
       throw failure('unsupported');
   }
@@ -199,6 +202,17 @@ export async function preparePreviewFile(target, format, linkPort = codec.port, 
   await replaceFile(target, output, mode);
   const after = await lstat(target);
   if (!after.isFile() || after.size !== output.length || after.size > spec.maxBytes) throw failure('invalid');
+}
+
+async function readSlice(handle, position, length) {
+  const buffer = Buffer.allocUnsafe(length);
+  let offset = 0;
+  while (offset < length) {
+    const { bytesRead } = await handle.read(buffer, offset, length - offset, position + offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  return offset === length ? buffer : buffer.subarray(0, offset);
 }
 
 async function readBounded(file, limit) {
@@ -271,6 +285,60 @@ function resolveRelativeRemotePath(baseDir, relHref) {
   return '/' + stack.join('/');
 }
 
+// Zero-allocation CommonMark fence detector at `index` (must be at line start).
+function matchFenceStart(markdown, index, length) {
+  let p = index;
+  const maxSpace = index + 3 < length ? index + 3 : length;
+  while (p < maxSpace && markdown.charCodeAt(p) === 0x20) p++;
+  if (p + 2 >= length) return null;
+  const ch = markdown.charCodeAt(p);
+  if (ch !== 0x60 && ch !== 0x7e) return null;
+  if (markdown.charCodeAt(p + 1) !== ch || markdown.charCodeAt(p + 2) !== ch) return null;
+  let end = p + 3;
+  while (end < length && markdown.charCodeAt(end) === ch) end++;
+  const lineEnd = markdown.indexOf('\n', end);
+  const infoEnd = lineEnd === -1
+    ? length
+    : (lineEnd > end && markdown.charCodeAt(lineEnd - 1) === 0x0d ? lineEnd - 1 : lineEnd);
+  return {
+    markerChar: ch,
+    markerLen: end - p,
+    infoStart: end,
+    infoEnd,
+    nextLine: lineEnd === -1 ? length : lineEnd + 1,
+  };
+}
+
+function isFenceClose(markdown, start, end, markerChar, markerLen) {
+  let p = start;
+  const maxSpace = start + 3 < end ? start + 3 : end;
+  while (p < maxSpace && markdown.charCodeAt(p) === 0x20) p++;
+  let count = 0;
+  while (p < end && markdown.charCodeAt(p) === markerChar) {
+    p++;
+    count++;
+  }
+  if (count < markerLen) return false;
+  while (p < end) {
+    const c = markdown.charCodeAt(p);
+    if (c !== 0x20 && c !== 0x09 && c !== 0x0d) return false;
+    p++;
+  }
+  return true;
+}
+
+function skipFencedBlock(markdown, fence, length) {
+  let cursor = fence.nextLine;
+  while (cursor < length) {
+    const nl = markdown.indexOf('\n', cursor);
+    const lineEnd = nl === -1 ? length : nl;
+    const closed = isFenceClose(markdown, cursor, lineEnd, fence.markerChar, fence.markerLen);
+    cursor = nl === -1 ? length : nl + 1;
+    if (closed) break;
+  }
+  return cursor;
+}
+
 /**
  * Rewrite relative file links into authorized loopback links when rich viewer is active,
  * preserving YAML frontmatter, Mermaid fences, HTML slide comments, and clean URLs.
@@ -282,45 +350,33 @@ export function rewriteRichMarkdownLinks(markdown, linkPort = codec.port, remote
   }
   const slash = remoteCtx.path.lastIndexOf('/');
   const baseDir = slash <= 0 ? '/' : remoteCtx.path.slice(0, slash);
-  let out = '';
+  let chunks = null;
+  let chunkStart = 0;
   let index = 0;
   const length = markdown.length;
 
   // Preserve leading YAML frontmatter untouched.
-  const fm = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u.exec(markdown);
-  if (fm) {
-    out += fm[0];
-    index = fm[0].length;
+  if (length >= 4 && (markdown.charCodeAt(0) === 0x2d || markdown.charCodeAt(0) === 0xfeff)) {
+    const fm = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u.exec(markdown);
+    if (fm) index = fm[0].length;
   }
 
   let lineStart = true;
   while (index < length) {
-    const char = markdown[index];
-    if (lineStart) {
-      const fence = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/u.exec(markdown.slice(index, index + 256));
-      if (fence && fence[1][0] !== '`'.repeat(0) && !fence[2].trim().startsWith('carousel')) {
-        const marker = fence[1];
-        let cursor = markdown.indexOf('\n', index);
-        cursor = cursor === -1 ? length : cursor + 1;
-        while (cursor < length) {
-          const end = markdown.indexOf('\n', cursor);
-          const line = markdown.slice(cursor, end === -1 ? length : end).replace(/\r$/u, '');
-          const close = /^ {0,3}(`{3,}|~{3,})\s*$/u.exec(line);
-          cursor = end === -1 ? length : end + 1;
-          if (close && close[1][0] === marker[0] && close[1].length >= marker.length) break;
-        }
-        out += markdown.slice(index, cursor);
-        index = cursor;
+    const code = markdown.charCodeAt(index);
+    if (lineStart && (code === 0x20 || code === 0x60 || code === 0x7e)) {
+      const fence = matchFenceStart(markdown, index, length);
+      if (fence && !markdown.slice(fence.infoStart, fence.infoEnd).trim().startsWith('carousel')) {
+        index = skipFencedBlock(markdown, fence, length);
         lineStart = true;
         continue;
       }
     }
-    if (char === '`') {
-      let runEnd = index;
-      while (markdown[runEnd] === '`') runEnd++;
+    if (code === 0x60) {
+      let runEnd = index + 1;
+      while (runEnd < length && markdown.charCodeAt(runEnd) === 0x60) runEnd++;
       const run = runEnd - index;
       if (lineStart && run >= 4) {
-        out += markdown.slice(index, runEnd);
         index = runEnd;
         lineStart = false;
         continue;
@@ -330,51 +386,42 @@ export function rewriteRichMarkdownLinks(markdown, linkPort = codec.port, remote
       while (closing === -1) {
         const found = markdown.indexOf('`', search);
         if (found === -1) break;
-        let end = found;
-        while (markdown[end] === '`') end++;
+        let end = found + 1;
+        while (end < length && markdown.charCodeAt(end) === 0x60) end++;
         if (end - found === run) closing = end;
         else search = end;
       }
-      if (closing !== -1) {
-        out += markdown.slice(index, closing);
-        index = closing;
-        lineStart = false;
-        continue;
-      }
-      out += markdown.slice(index, runEnd);
-      index = runEnd;
+      index = closing !== -1 ? closing : runEnd;
       lineStart = false;
       continue;
     }
-    if (char === '<' && markdown.startsWith('<!--', index)) {
+    if (code === 0x3c && markdown.startsWith('<!--', index)) {
       const commentEnd = markdown.indexOf('-->', index + 4);
       const endPos = commentEnd === -1 ? length : commentEnd + 3;
-      const chunk = markdown.slice(index, endPos);
-      out += chunk;
       index = endPos;
-      lineStart = chunk.endsWith('\n');
+      lineStart = endPos > 0 && markdown.charCodeAt(endPos - 1) === 0x0a;
       continue;
     }
-    if (char === '[' && markdown[index - 1] !== '!' && markdown[index - 1] !== '\\') {
+    if (code === 0x5b && (index === 0 || (markdown.charCodeAt(index - 1) !== 0x21 && markdown.charCodeAt(index - 1) !== 0x5c))) {
       let labelEnd = index + 1;
       let depth = 1;
       while (labelEnd < length && depth > 0) {
-        const c = markdown[labelEnd];
-        if (c === '\n') { depth = -1; break; }
-        if (c === '\\') { labelEnd += 2; continue; }
-        if (c === '[') depth++;
-        else if (c === ']') depth--;
+        const c = markdown.charCodeAt(labelEnd);
+        if (c === 0x0a) { depth = -1; break; }
+        if (c === 0x5c) { labelEnd += 2; continue; }
+        if (c === 0x5b) depth++;
+        else if (c === 0x5d) depth--;
         labelEnd++;
       }
-      if (depth === 0 && markdown[labelEnd] === '(') {
+      if (depth === 0 && labelEnd < length && markdown.charCodeAt(labelEnd) === 0x28) {
         let destCursor = labelEnd + 1;
         let parenDepth = 1;
         while (destCursor < length && parenDepth > 0) {
-          const c = markdown[destCursor];
-          if (c === '\n' || c === '\r') { parenDepth = -1; break; }
-          if (c === '\\') { destCursor += 2; continue; }
-          if (c === '(') parenDepth++;
-          else if (c === ')') parenDepth--;
+          const c = markdown.charCodeAt(destCursor);
+          if (c === 0x0a || c === 0x0d) { parenDepth = -1; break; }
+          if (c === 0x5c) { destCursor += 2; continue; }
+          if (c === 0x28) parenDepth++;
+          else if (c === 0x29) parenDepth--;
           destCursor++;
         }
         if (parenDepth === 0) {
@@ -398,7 +445,9 @@ export function rewriteRichMarkdownLinks(markdown, linkPort = codec.port, remote
           if (resolved && pathUnder(remoteCtx.root, resolved) && isValidRemoteTarget(remoteCtx.alias, resolved)) {
             const formatted = codec.format({ alias: remoteCtx.alias, path: resolved }, linkPort);
             if (formatted) {
-              out += markdown.slice(index, labelEnd) + '(' + formatted + titleSuffix + ')';
+              if (!chunks) chunks = [];
+              chunks.push(markdown.slice(chunkStart, labelEnd), '(', formatted, titleSuffix, ')');
+              chunkStart = destCursor;
               index = destCursor;
               lineStart = false;
               continue;
@@ -407,11 +456,12 @@ export function rewriteRichMarkdownLinks(markdown, linkPort = codec.port, remote
         }
       }
     }
-    out += char;
-    lineStart = char === '\n';
+    lineStart = code === 0x0a;
     index += 1;
   }
-  return out;
+  if (!chunks) return markdown;
+  if (chunkStart < length) chunks.push(markdown.slice(chunkStart));
+  return chunks.join('');
 }
 
 // A viewer that re-parses our Markdown may turn bare URLs and e-mail addresses
@@ -573,72 +623,63 @@ function markdownTree(root, linkPort) {
 // A final, parser-independent guard: any `<` that could start a raw HTML tag is
 // escaped, except inside fenced blocks and inline code where it is literal text.
 function escapeRawHtml(markdown) {
-  let out = '';
+  let chunks = null;
+  let chunkStart = 0;
   let index = 0;
   let lineStart = true;
   const length = markdown.length;
   while (index < length) {
-    const char = markdown[index];
-    if (lineStart) {
-      const fence = /^ {0,3}(`{3,}|~{3,})/u.exec(markdown.slice(index, index + 128));
+    const code = markdown.charCodeAt(index);
+    if (lineStart && (code === 0x20 || code === 0x60 || code === 0x7e)) {
+      const fence = matchFenceStart(markdown, index, length);
       if (fence) {
-        const marker = fence[1];
-        let cursor = markdown.indexOf('\n', index);
-        cursor = cursor === -1 ? length : cursor + 1;
-        while (cursor < length) {
-          const end = markdown.indexOf('\n', cursor);
-          const line = markdown.slice(cursor, end === -1 ? length : end);
-          const close = /^ {0,3}(`{3,}|~{3,})\s*$/u.exec(line);
-          cursor = end === -1 ? length : end + 1;
-          if (close && close[1][0] === marker[0] && close[1].length >= marker.length) break;
-        }
-        out += markdown.slice(index, cursor);
-        index = cursor;
+        index = skipFencedBlock(markdown, fence, length);
         lineStart = true;
         continue;
       }
     }
-    if (char === '`') {
-      let runEnd = index;
-      while (markdown[runEnd] === '`') runEnd++;
+    if (code === 0x60) {
+      let runEnd = index + 1;
+      while (runEnd < length && markdown.charCodeAt(runEnd) === 0x60) runEnd++;
       const run = runEnd - index;
       let search = runEnd;
       let closing = -1;
       while (closing === -1) {
         const found = markdown.indexOf('`', search);
         if (found === -1) break;
-        let end = found;
-        while (markdown[end] === '`') end++;
+        let end = found + 1;
+        while (end < length && markdown.charCodeAt(end) === 0x60) end++;
         if (end - found === run) closing = end;
         else search = end;
       }
-      if (closing !== -1) {
-        out += markdown.slice(index, closing);
-        index = closing;
+      index = closing !== -1 ? closing : runEnd;
+      lineStart = false;
+      continue;
+    }
+    if (code === 0x3c && index + 1 < length) {
+      const next = markdown.charCodeAt(index + 1);
+      if ((next >= 0x41 && next <= 0x5a) || (next >= 0x61 && next <= 0x7a) || next === 0x2f || next === 0x21 || next === 0x3f) {
+        // Count the backslashes already written: toMarkdown escapes `<` itself, and
+        // an odd run means the tag start is already inert. Adding another would
+        // leave `\\<`, i.e. an escaped backslash plus a live tag.
+        let run = 0;
+        while (index - 1 - run >= 0 && markdown.charCodeAt(index - 1 - run) === 0x5c) run++;
+        if (run % 2 === 0) {
+          if (!chunks) chunks = [];
+          chunks.push(markdown.slice(chunkStart, index), '\\<');
+          chunkStart = index + 1;
+        }
+        index += 1;
         lineStart = false;
         continue;
       }
-      out += markdown.slice(index, runEnd);
-      index = runEnd;
-      lineStart = false;
-      continue;
     }
-    if (char === '<' && /[A-Za-z/!?]/u.test(markdown[index + 1] ?? '')) {
-      // Count the backslashes already written: toMarkdown escapes `<` itself, and
-      // an odd run means the tag start is already inert. Adding another would
-      // leave `\\<`, i.e. an escaped backslash plus a live tag.
-      let run = 0;
-      while (out.length > run && out[out.length - 1 - run] === '\\') run++;
-      out += run % 2 === 1 ? '<' : '\\<';
-      index += 1;
-      lineStart = false;
-      continue;
-    }
-    out += char;
-    lineStart = char === '\n';
+    lineStart = code === 0x0a;
     index += 1;
   }
-  return out;
+  if (!chunks) return markdown;
+  if (chunkStart < length) chunks.push(markdown.slice(chunkStart));
+  return chunks.join('');
 }
 
 // YAML frontmatter is metadata, not content: it is removed before parsing so no
@@ -943,10 +984,15 @@ export function sanitizeHtml(source, linkPort = codec.port) {
 // Images and PDF
 // ---------------------------------------------------------------------------
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PDF_EOF_MARKER = Buffer.from('%%EOF', 'latin1');
+const PDF_HEADER_BYTES = 1024;
+const PDF_TRAILER_BYTES = 4096;
+
 function verifyImage(ext, bytes) {
   const head = bytes.subarray(0, 12);
   const ascii = head.toString('latin1');
-  const ok = ext === '.png' ? head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  const ok = ext === '.png' ? head.length >= 8 && head.subarray(0, 8).equals(PNG_SIGNATURE)
     : ext === '.jpg' || ext === '.jpeg' ? head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
       : ext === '.gif' ? ascii.startsWith('GIF87a') || ascii.startsWith('GIF89a')
         : ext === '.webp' ? ascii.startsWith('RIFF') && ascii.slice(8, 12) === 'WEBP'
@@ -954,12 +1000,41 @@ function verifyImage(ext, bytes) {
   if (!ok) throw failure('binary');
 }
 
-function verifyPdf(bytes) {
-  if (bytes.length < 8) throw failure('binary');
-  if (!/^%PDF-[12]\.[0-9]/u.test(bytes.subarray(0, 9).toString('latin1'))) throw failure('binary');
-  // A real PDF always terminates an update with %%EOF; its absence marks a
-  // truncated or mislabelled file.
-  if (bytes.indexOf(Buffer.from('%%EOF', 'latin1')) === -1) throw failure('binary');
+async function verifyImageFile(file, ext, limit) {
+  const handle = await open(file, 'r');
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw failure('invalid');
+    if (info.size === 0) throw failure('binary');
+    if (info.size > limit) throw failure('too_large');
+    const head = await readSlice(handle, 0, Math.min(info.size, 16));
+    verifyImage(ext, head);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function verifyPdfFile(file, limit) {
+  const handle = await open(file, 'r');
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw failure('invalid');
+    if (info.size < 8) throw failure('binary');
+    if (info.size > limit) throw failure('too_large');
+    const headLen = Math.min(info.size, PDF_HEADER_BYTES);
+    const head = await readSlice(handle, 0, headLen);
+    if (head.length < 8 || !/^%PDF-[12]\.[0-9]/u.test(head.subarray(0, 9).toString('latin1'))) {
+      throw failure('binary');
+    }
+    // A real PDF always terminates an update with %%EOF near the end of the file;
+    // reading only the trailing slice avoids buffering up to 24 MiB into RAM.
+    const tail = info.size <= headLen
+      ? head
+      : await readSlice(handle, Math.max(0, info.size - PDF_TRAILER_BYTES), Math.min(info.size, PDF_TRAILER_BYTES));
+    if (tail.indexOf(PDF_EOF_MARKER) === -1) throw failure('binary');
+  } finally {
+    await handle.close();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -998,16 +1073,23 @@ function checkZipName(name) {
   if (parts.some(part => part === '' || part === '.' || part === '..')) throw failure('invalid');
 }
 
-function openZip(buffer) {
+function openZipFile(filePath) {
   return new Promise((resolve, reject) => {
-    if (buffer.length < 4 || buffer.readUInt32LE(0) !== ZIP_LOCAL) {
-      reject(failure('binary'));
-      return;
-    }
-    yauzl.fromBuffer(buffer, { lazyEntries: true, decodeStrings: true, validateEntrySizes: true }, (error, zip) => {
+    yauzl.open(filePath, { lazyEntries: true, decodeStrings: true, validateEntrySizes: true, autoClose: false }, (error, zip) => {
       if (error) reject(failure('invalid'));
       else resolve(zip);
     });
+  });
+}
+
+function closeZip(zip) {
+  if (!zip || !zip.isOpen) return Promise.resolve();
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    zip.once('close', finish);
+    try { zip.close(); } catch { finish(); }
+    if (!zip.isOpen) finish();
   });
 }
 
@@ -1080,10 +1162,21 @@ function scanXml(buffer, visit) {
   return parser;
 }
 
-async function verifyOoxml(ext, buffer) {
+async function verifyOoxmlFile(file, ext, limit) {
   const spec = OOXML[ext];
   if (!spec) throw failure('unsupported');
-  const zip = await openZip(buffer);
+  const handle = await open(file, 'r');
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw failure('invalid');
+    if (info.size < 4) throw failure('binary');
+    if (info.size > limit) throw failure('too_large');
+    const head = await readSlice(handle, 0, 4);
+    if (head.length < 4 || head.readUInt32LE(0) !== ZIP_LOCAL) throw failure('binary');
+  } finally {
+    await handle.close();
+  }
+  const zip = await openZipFile(file);
   const names = new Set();
   const seen = new Set();
   const parts = new Map();
@@ -1128,7 +1221,7 @@ async function verifyOoxml(ext, buffer) {
       }
     }
   } finally {
-    try { zip.close(); } catch { /* already closed */ }
+    await closeZip(zip);
   }
 
   const types = parts.get('[Content_Types].xml');

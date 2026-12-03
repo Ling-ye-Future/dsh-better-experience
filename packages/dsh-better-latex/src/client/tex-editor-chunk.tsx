@@ -15,7 +15,7 @@ import {
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import katex from 'katex';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import katexCss from 'virtual:katex-css';
 import { COMMON_LATEX_COMMANDS, COMMON_LATEX_ENVIRONMENTS } from '../shared/symbols-catalog.js';
 import { findLatexHoverTarget } from '../shared/tex-parser.js';
@@ -28,7 +28,12 @@ import {
 } from './composer-bridge.js';
 import { PlayIcon, SearchIcon, SparkleIcon, SyncIcon } from './icons.js';
 import { createLatexSearchPanel, toggleReplaceRowEffect } from './search-panel.js';
-import { formatForwardSyncError, toRelativePath, type SessionLatexStore } from './sync-bus.js';
+import {
+  formatForwardSyncError,
+  toRelativePath,
+  useLatexSelector,
+  type SessionLatexStore,
+} from './sync-bus.js';
 
 const bibtexStreamParser = StreamLanguage.define({
   startState: () => ({ inBraces: 0, inString: false }),
@@ -306,8 +311,12 @@ function buildLatexHoverExtension(opts: {
   jumpLabel: () => string;
 }) {
   return hoverTooltip((view, pos) => {
-    const docText = view.state.doc.toString();
-    const target = findLatexHoverTarget(docText, pos);
+    const doc = view.state.doc;
+    const line = doc.lineAt(pos);
+    const winStart = Math.max(0, Math.min(line.from, pos - 4096));
+    const winEnd = Math.min(doc.length, Math.max(line.to, pos + 4096));
+    const windowText = view.state.sliceDoc(winStart, winEnd);
+    const target = findLatexHoverTarget(windowText, pos - winStart);
     if (!target) return null;
 
     const index = opts.getIndex();
@@ -315,8 +324,8 @@ function buildLatexHoverExtension(opts: {
     if (target.kind === 'math') {
       const { latex, displayMode, from, to } = target.span;
       return {
-        pos: from,
-        end: to,
+        pos: winStart + from,
+        end: winStart + to,
         above: true,
         create() {
           const dom = document.createElement('div');
@@ -342,8 +351,8 @@ function buildLatexHoverExtension(opts: {
     if (target.kind === 'cite') {
       const entry = index.citations.find(c => c.key === target.activeKey);
       return {
-        pos: target.from,
-        end: target.to,
+        pos: winStart + target.from,
+        end: winStart + target.to,
         above: true,
         create() {
           const dom = document.createElement('div');
@@ -393,8 +402,8 @@ function buildLatexHoverExtension(opts: {
     if (target.kind === 'ref') {
       const found = index.labels.find(l => l.label === target.label);
       return {
-        pos: target.from,
-        end: target.to,
+        pos: winStart + target.from,
+        end: winStart + target.to,
         above: true,
         create() {
           const dom = document.createElement('div');
@@ -537,7 +546,12 @@ export function LatexCodeEditor(props: {
     ensureStyles('dsh-better-latex-katex', katexCss);
   }, []);
 
-  const latexState = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  // Sliced selector prevents build-log SSE updates from re-rendering the editor
+  const latexState = useLatexSelector(store, s => ({
+    cwd: s.cwd,
+    index: s.index,
+    diagnostics: s.diagnostics,
+  }));
   const effectiveCwd = scope?.cwd || latexState.cwd;
   const relPath = useMemo(() => toRelativePath(filePath, effectiveCwd), [filePath, effectiveCwd]);
   const isBib = /\.bib$|\.bst$/i.test(filePath);
@@ -551,6 +565,7 @@ export function LatexCodeEditor(props: {
 
   const mtimeRef = useRef<number | undefined>(mtimeMs);
   const baselineTextRef = useRef<string>(content);
+  const lastDirtyRef = useRef(false);
   const savingRef = useRef(false);
 
   const [dirty, setDirty] = useState(false);
@@ -588,10 +603,12 @@ export function LatexCodeEditor(props: {
       if (typeof res.mtimeMs === 'number') mtimeRef.current = res.mtimeMs;
       baselineTextRef.current = text;
       setConflict(false);
-      const liveText = view.state.doc.toString();
-      const nowDirty = liveText !== text;
+      const nowDirty = view.state.doc.length !== text.length || view.state.doc.toString() !== text;
+      if (nowDirty !== lastDirtyRef.current) {
+        lastDirtyRef.current = nowDirty;
+        onDirtyChange?.(nowDirty);
+      }
       setDirty(nowDirty);
-      onDirtyChange?.(nowDirty);
       onContentSaved?.(text, typeof res.mtimeMs === 'number' ? res.mtimeMs : Date.now());
       setSaveState(nowDirty ? 'idle' : 'saved');
     } catch (err: any) {
@@ -671,6 +688,7 @@ export function LatexCodeEditor(props: {
     if (!container || largeFile) return undefined;
 
     baselineTextRef.current = content;
+    lastDirtyRef.current = false;
     setDirty(false);
     setConflict(false);
     setSaveState('idle');
@@ -766,24 +784,34 @@ export function LatexCodeEditor(props: {
         }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            const nowText = update.state.doc.toString();
-            const isNowDirty = nowText !== baselineTextRef.current;
-            setDirty(isNowDirty);
-            onDirtyChangeRef.current?.(isNowDirty);
-            if (isNowDirty) setSaveState('idle');
+            const baseline = baselineTextRef.current;
+            const isNowDirty = update.state.doc.length !== baseline.length
+              || update.state.doc.toString() !== baseline;
+            if (isNowDirty !== lastDirtyRef.current) {
+              lastDirtyRef.current = isNowDirty;
+              setDirty(isNowDirty);
+              onDirtyChangeRef.current?.(isNowDirty);
+            }
+            if (isNowDirty) {
+              setSaveState(prev => (prev === 'idle' ? prev : 'idle'));
+            }
           }
           if (update.selectionSet || update.docChanged) {
             const sel = update.state.selection.main;
             if (sel.empty) {
-              setSelectionQuote(null);
+              setSelectionQuote(prev => (prev === null ? prev : null));
             } else {
               const textSlice = update.state.sliceDoc(sel.from, sel.to);
               if (textSlice.trim().length > 1) {
                 const l1 = update.state.doc.lineAt(sel.from).number;
                 const l2 = update.state.doc.lineAt(sel.to).number;
-                setSelectionQuote({ lineStart: l1, lineEnd: l2, text: textSlice });
+                setSelectionQuote(prev => (
+                  prev && prev.lineStart === l1 && prev.lineEnd === l2 && prev.text === textSlice
+                    ? prev
+                    : { lineStart: l1, lineEnd: l2, text: textSlice }
+                ));
               } else {
-                setSelectionQuote(null);
+                setSelectionQuote(prev => (prev === null ? prev : null));
               }
             }
           }
@@ -953,6 +981,7 @@ export function LatexCodeEditor(props: {
             className="dbl-btn dbl-btn-sm"
             onClick={() => {
               setConflict(false);
+              lastDirtyRef.current = false;
               setDirty(false);
               onReload?.();
             }}

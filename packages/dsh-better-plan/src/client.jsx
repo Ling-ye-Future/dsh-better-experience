@@ -15,7 +15,13 @@ import { buildPreviewLabels } from './ui-preview-labels.js';
 import { UiPreviewBlock, useParsedUiPreview } from './ui-preview-ui.jsx';
 import { registerChatFences } from './client-chat-fence.jsx';
 import {
-  disposeLoadedMermaidFrame, loadFlowChunk, loadMathChunk, loadMermaidChunk, useLazyChunk,
+  disposeLoadedMermaidFrame,
+  loadFlowChunk,
+  loadMathChunk,
+  loadMermaidChunk,
+  useLazyChunk,
+  useLazyChunkStore,
+  useSubscribedChunk,
 } from './client-chunks.js';
 import { fileSession, parsePlanAddress, planLink, selectPlan } from './plan-data.js';
 import { annotationBlockProps, createAnnotationDrafts } from './plan-annotations.js';
@@ -224,9 +230,35 @@ function PlanCodeBlock({ language, rawCode, children, labels, anchorProps }) {
   );
 }
 
+const selectMermaidCss = chunk => chunk?.mermaidCss ?? '';
+const selectFlowCss = chunk => chunk?.flowDiagramCss ?? '';
+
+function ChunkManagedStyle({ store, styleId, selectCss }) {
+  const chunk = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const cssText = chunk ? selectCss(chunk) : '';
+  return cssText ? <ManagedStyle styleId={styleId} cssText={cssText} /> : null;
+}
+
+const MemoizedPlanMarkdown = memo(function MemoizedPlanMarkdown({
+  markdown, remarkPlugins, rehypePlugins, remarkRehypeOptions, components,
+}) {
+  return (
+    <Markdown
+      skipHtml
+      urlTransform={planUrlTransform}
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      remarkRehypeOptions={remarkRehypeOptions}
+      components={components}
+    >
+      {markdown}
+    </Markdown>
+  );
+});
+
 function PlanMermaidBlock({ code, anchorProps }) {
-  const { mermaidLabels: labels, mermaidChunk, requestMermaid } = useContext(PlanRenderContext);
-  useEffect(requestMermaid, [requestMermaid]);
+  const { mermaidLabels: labels, mermaidStore } = useContext(PlanRenderContext);
+  const mermaidChunk = useSubscribedChunk(mermaidStore);
 
   if (mermaidChunk) {
     const LoadedMermaidBlock = mermaidChunk.MermaidBlock;
@@ -250,13 +282,12 @@ function PlanMermaidBlock({ code, anchorProps }) {
 function PlanFlowDiagramBlock({ code, anchorProps }) {
   const {
     mermaidLabels: labels,
-    flowChunk,
-    requestFlow,
+    flowStore,
     workspaceCwd,
     openFile,
     fileErrorLabel,
   } = useContext(PlanRenderContext);
-  useEffect(requestFlow, [requestFlow]);
+  const flowChunk = useSubscribedChunk(flowStore);
 
   if (flowChunk) {
     const LoadedFlowBlock = flowChunk.FlowDiagramBlock;
@@ -426,13 +457,13 @@ const PlanDocument = memo(function PlanDocument({
 }) {
   const prefix = 'dbp-' + useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-';
   const [mathChunk, requestMath] = usePlanChunk(markdown, visible, loadMathChunk);
-  const [mermaidChunk, requestMermaid] = usePlanChunk(markdown, visible, loadMermaidChunk);
-  const [flowChunk, requestFlow] = usePlanChunk(markdown, visible, loadFlowChunk);
+  const mermaidStore = useLazyChunkStore(markdown, visible, loadMermaidChunk);
+  const flowStore = useLazyChunkStore(markdown, visible, loadFlowChunk);
   const renderContext = useMemo(() => ({
     openFile, scrollToFragment, workspaceCwd, prefix, codeLabels, mermaidLabels, previewLabels, tableLabel, fileErrorLabel,
-    requestMath, mermaidChunk, requestMermaid, flowChunk, requestFlow,
+    requestMath, mermaidStore, flowStore,
   }), [openFile, scrollToFragment, workspaceCwd, prefix, codeLabels, mermaidLabels, previewLabels, tableLabel, fileErrorLabel,
-    requestMath, mermaidChunk, requestMermaid, flowChunk, requestFlow]);
+    requestMath, mermaidStore, flowStore]);
   const remarkPlugins = useMemo(() => [
     remarkGfm,
     remarkMath,
@@ -450,12 +481,16 @@ const PlanDocument = memo(function PlanDocument({
   }), [prefix, footnotesLabel]);
   return <PlanRenderContext.Provider value={renderContext}>
     {mathChunk && <ManagedStyle styleId="dsh-better-plan-math" cssText={mathChunk.mathCss} />}
-    {mermaidChunk && <ManagedStyle styleId="dsh-better-shared-mermaid" cssText={mermaidChunk.mermaidCss} />}
-    {flowChunk && <ManagedStyle styleId="dsh-better-shared-flow" cssText={flowChunk.flowDiagramCss} />}
+    <ChunkManagedStyle store={mermaidStore} styleId="dsh-better-shared-mermaid" selectCss={selectMermaidCss} />
+    <ChunkManagedStyle store={flowStore} styleId="dsh-better-shared-flow" selectCss={selectFlowCss} />
     <article className="dbp-document" ref={articleRef}>
-      <Markdown skipHtml urlTransform={planUrlTransform} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} remarkRehypeOptions={rehypeOptions} components={markdownComponents}>
-        {markdown}
-      </Markdown>
+      <MemoizedPlanMarkdown
+        markdown={markdown}
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        remarkRehypeOptions={rehypeOptions}
+        components={markdownComponents}
+      />
     </article>
   </PlanRenderContext.Provider>;
 });

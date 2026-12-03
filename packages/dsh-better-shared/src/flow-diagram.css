@@ -343,6 +343,10 @@
   animation: dbfDashFlow 0.85s linear infinite;
 }
 
+[data-anim-paused="true"] .dbf-edge.is-anim {
+  animation-play-state: paused;
+}
+
 .dbf-bottom-bar {
   padding-block-start: 9px;
   border-block-start: 1px solid var(--dbf-border);

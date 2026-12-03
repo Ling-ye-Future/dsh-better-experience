@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CloseIcon,
   EditorIcon,
@@ -9,7 +9,7 @@ import {
   WorkbenchIcon,
 } from './icons.js';
 import { LazyPdfViewerMount, LazyTexEditorMount } from './lazy-mounts.js';
-import { getSessionLatexStore, sameLatexPath, toRelativePath } from './sync-bus.js';
+import { getSessionLatexStore, sameLatexPath, toRelativePath, useLatexSelector } from './sync-bus.js';
 import { LatexWorkbenchPanel } from './workbench-tab.js';
 
 const LAYOUT_STORAGE_KEY = 'dsh-better-latex:studio-layout:v1';
@@ -82,7 +82,23 @@ export function LatexStudioWorkbench(props: {
 }) {
   const { betterSidebar, scope, contexts, visible = true, pluginToggles, t } = props;
   const store = useMemo(() => getSessionLatexStore(betterSidebar, scope), [betterSidebar, scope?.sessionId, scope?.cwd]);
-  const latexState = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  // Sliced selector ensures build-log SSE chunks never re-render the entire Studio tree
+  const latexSlice = useLatexSelector(store, s => ({
+    initialized: s.initialized,
+    cwd: s.cwd,
+    autoBuildMode: s.config.autoBuildMode,
+    enableChktex: s.config.enableChktex,
+    showBadBoxes: s.config.showBadBoxes,
+    fileChangeRevision: s.fileChangeRevision,
+    lastChangedFiles: s.lastChangedFiles,
+    studioForwardBox: s.studioForwardBox,
+    rootFile: s.index.rootFile,
+    activeFile: s.index.activeFile,
+    expectedPdfFile: s.index.expectedPdfFile,
+    texFiles: s.index.texFiles,
+    pdfFiles: s.index.pdfFiles,
+    buildPdfPath: s.build.pdfPath,
+  }));
 
   const rootRef = useRef<HTMLDivElement>(null);
   const workAreaRef = useRef<HTMLDivElement>(null);
@@ -109,6 +125,8 @@ export function LatexStudioWorkbench(props: {
   const openTabsRef = useRef<StudioOpenFileTab[]>(openTabs);
   openTabsRef.current = openTabs;
   const [activeTabPath, setActiveTabPath] = useState<string>('');
+  const activeTabPathRef = useRef<string>(activeTabPath);
+  activeTabPathRef.current = activeTabPath;
   const [pendingJump, setPendingJump] = useState<{ relPath: string; line: number; nonce: number } | null>(null);
 
   const [manualPdfPath, setManualPdfPath] = useState<string>('');
@@ -120,18 +138,18 @@ export function LatexStudioWorkbench(props: {
 
   // Sync Better Sidebar pluginToggles down to host workspace overrides
   useEffect(() => {
-    if (!pluginToggles || !latexState.initialized) return;
+    if (!pluginToggles || !latexSlice.initialized) return;
     const patch: Record<string, any> = {};
     if (typeof pluginToggles.autoBuildOnSave === 'boolean') {
       const desiredAuto = pluginToggles.autoBuildOnSave ? 'onChange' : 'never';
-      if ((latexState.config.autoBuildMode === 'never') !== !pluginToggles.autoBuildOnSave) {
+      if ((latexSlice.autoBuildMode === 'never') !== !pluginToggles.autoBuildOnSave) {
         patch.autoBuildMode = desiredAuto;
       }
     }
-    if (typeof pluginToggles.enableChktex === 'boolean' && pluginToggles.enableChktex !== latexState.config.enableChktex) {
+    if (typeof pluginToggles.enableChktex === 'boolean' && pluginToggles.enableChktex !== latexSlice.enableChktex) {
       patch.enableChktex = pluginToggles.enableChktex;
     }
-    if (typeof pluginToggles.showBadBoxes === 'boolean' && pluginToggles.showBadBoxes !== latexState.config.showBadBoxes) {
+    if (typeof pluginToggles.showBadBoxes === 'boolean' && pluginToggles.showBadBoxes !== latexSlice.showBadBoxes) {
       patch.showBadBoxes = pluginToggles.showBadBoxes;
     }
     const sig = JSON.stringify(patch);
@@ -143,10 +161,10 @@ export function LatexStudioWorkbench(props: {
     pluginToggles?.autoBuildOnSave,
     pluginToggles?.enableChktex,
     pluginToggles?.showBadBoxes,
-    latexState.initialized,
-    latexState.config.autoBuildMode,
-    latexState.config.enableChktex,
-    latexState.config.showBadBoxes,
+    latexSlice.initialized,
+    latexSlice.autoBuildMode,
+    latexSlice.enableChktex,
+    latexSlice.showBadBoxes,
     store,
   ]);
 
@@ -230,12 +248,12 @@ export function LatexStudioWorkbench(props: {
   // Auto-reload clean open tabs when Agent or external editor modifies files on disk!
   const lastHandledFileRevRef = useRef(0);
   useEffect(() => {
-    if (latexState.fileChangeRevision === lastHandledFileRevRef.current) return;
-    lastHandledFileRevRef.current = latexState.fileChangeRevision;
-    if (latexState.lastChangedFiles.length === 0) return;
+    if (latexSlice.fileChangeRevision === lastHandledFileRevRef.current) return;
+    lastHandledFileRevRef.current = latexSlice.fileChangeRevision;
+    if (latexSlice.lastChangedFiles.length === 0) return;
 
     const changedNormSet = new Set(
-      latexState.lastChangedFiles.map(f => f.replaceAll('\\', '/').replace(/^\.\//, '').toLowerCase()),
+      latexSlice.lastChangedFiles.map(f => f.replaceAll('\\', '/').replace(/^\.\//, '').toLowerCase()),
     );
     const tabs = openTabsRef.current;
     const dirtyHits = new Set<string>();
@@ -253,7 +271,7 @@ export function LatexStudioWorkbench(props: {
         prev.map(tItem => (dirtyHits.has(tItem.relPath) ? { ...tItem, externalModified: true } : tItem)),
       );
     }
-  }, [latexState.fileChangeRevision, latexState.lastChangedFiles, fetchTabFile]);
+  }, [latexSlice.fileChangeRevision, latexSlice.lastChangedFiles, fetchTabFile]);
 
   const openInStudioEditor = useCallback((rawFilePath: string, line?: number) => {
     const relPath = toRelativePath(rawFilePath, store.getEffectiveCwd());
@@ -293,15 +311,15 @@ export function LatexStudioWorkbench(props: {
       const cwd = store.getEffectiveCwd();
       const rel = toRelativePath(pdfRel, cwd);
       forwardPdfPathRef.current = fromSync ? rel : '';
-      setManualPdfPath(!fromSync && latexState.index.expectedPdfFile
-        && sameLatexPath(rel, latexState.index.expectedPdfFile, cwd) ? '' : rel);
+      setManualPdfPath(!fromSync && latexSlice.expectedPdfFile
+        && sameLatexPath(rel, latexSlice.expectedPdfFile, cwd) ? '' : rel);
     }
     setPaneVis(prev => (isNarrow && !manualOverrideRef.current
       ? { workbench: false, editor: false, pdf: true }
       : prev.pdf ? prev : { ...prev, pdf: true }));
-  }, [store, latexState.index.expectedPdfFile, isNarrow]);
+  }, [store, latexSlice.expectedPdfFile, isNarrow]);
 
-  const studioForwardBox = latexState.studioForwardBox;
+  const studioForwardBox = latexSlice.studioForwardBox;
   useEffect(() => {
     if (!visible || !hasMeasuredLayout || !studioForwardBox
       || (revealedForwardNonce.current === studioForwardBox.nonce && paneVis.pdf)) return;
@@ -311,27 +329,31 @@ export function LatexStudioWorkbench(props: {
 
   useEffect(() => {
     if (autoOpenedInitialRef.current) return;
-    const initialTex = latexState.index.activeFile || latexState.index.rootFile || latexState.index.texFiles[0];
+    const initialTex = latexSlice.activeFile || latexSlice.rootFile || latexSlice.texFiles[0];
     if (!initialTex) return;
     autoOpenedInitialRef.current = true;
     setActiveTabPath(initialTex);
     void fetchTabFile(initialTex);
-  }, [latexState.index.activeFile, latexState.index.rootFile, latexState.index.texFiles, fetchTabFile]);
+  }, [latexSlice.activeFile, latexSlice.rootFile, latexSlice.texFiles, fetchTabFile]);
 
   useEffect(() => {
     if (!manualPdfPath) return;
     if (manualPdfPath === forwardPdfPathRef.current) {
-      const expected = latexState.index.expectedPdfFile;
+      const expected = latexSlice.expectedPdfFile;
       if (!studioForwardBox && expected && sameLatexPath(manualPdfPath, expected, store.getEffectiveCwd())) {
         forwardPdfPathRef.current = '';
         setManualPdfPath('');
       }
-    } else if (latexState.index.pdfFiles.length > 0 && !latexState.index.pdfFiles.includes(manualPdfPath)) {
+    } else if (latexSlice.pdfFiles.length > 0 && !latexSlice.pdfFiles.includes(manualPdfPath)) {
       setManualPdfPath('');
     }
-  }, [manualPdfPath, studioForwardBox, latexState.index.expectedPdfFile, latexState.index.pdfFiles, store]);
+  }, [manualPdfPath, studioForwardBox, latexSlice.expectedPdfFile, latexSlice.pdfFiles, store]);
 
-  const activeStudioPdf = manualPdfPath || store.resolveDefaultTargetPdf() || '';
+  const defaultTargetPdf = latexSlice.expectedPdfFile
+    || latexSlice.pdfFiles[0]
+    || latexSlice.buildPdfPath
+    || (latexSlice.rootFile ? latexSlice.rootFile.replace(/\.(?:tex|ltx)$/i, '.pdf') : '');
+  const activeStudioPdf = manualPdfPath || defaultTargetPdf || '';
   const activeTab = openTabs.find(tItem => tItem.relPath === activeTabPath) ?? null;
 
   const handleCloseTab = useCallback((targetRel: string) => {
@@ -434,7 +456,43 @@ export function LatexStudioWorkbench(props: {
   }, []);
 
   const showWorkArea = paneVis.editor || paneVis.pdf;
-  const effectiveScope = store.getEffectiveScope();
+  const effectiveCwd = scope?.cwd || latexSlice.cwd || '';
+  const effectiveScope = useMemo(
+    () => ({
+      ...(scope?.sessionId ? { sessionId: scope.sessionId } : {}),
+      ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+    }),
+    [scope?.sessionId, effectiveCwd],
+  );
+
+  const handleLineConsumed = useCallback(() => setPendingJump(null), []);
+  const handleReloadActiveTab = useCallback(() => {
+    const target = activeTabPathRef.current;
+    if (target) void fetchTabFile(target);
+  }, [fetchTabFile]);
+  const handleOpenPdfInStudio = useCallback((pdfRel?: string) => {
+    openInStudioPdf(pdfRel);
+  }, [openInStudioPdf]);
+  const handleDirtyChange = useCallback((isDirty: boolean) => {
+    const targetPath = activeTabPathRef.current;
+    if (!targetPath) return;
+    setOpenTabs((prev) => {
+      const existing = prev.find(tItem => tItem.relPath === targetPath);
+      if (!existing || existing.dirty === isDirty) return prev;
+      return prev.map(tItem => (tItem.relPath === targetPath ? { ...tItem, dirty: isDirty } : tItem));
+    });
+  }, []);
+  const handleContentSaved = useCallback((savedContent: string, savedMtime: number) => {
+    const targetPath = activeTabPathRef.current;
+    if (!targetPath) return;
+    setOpenTabs(prev =>
+      prev.map(tItem =>
+        tItem.relPath === targetPath
+          ? { ...tItem, content: savedContent, mtimeMs: savedMtime, dirty: false, externalModified: false }
+          : tItem,
+      ),
+    );
+  }, []);
 
   return (
     <div className="dbl-studio dbl-root" ref={rootRef}>
@@ -471,9 +529,9 @@ export function LatexStudioWorkbench(props: {
         </div>
 
         <div className="dbl-inline-control">
-          {latexState.index.rootFile && (
-            <span className="dbl-tree-meta" title={latexState.index.rootFile}>
-              {latexState.index.rootFile}
+          {latexSlice.rootFile && (
+            <span className="dbl-tree-meta" title={latexSlice.rootFile}>
+              {latexSlice.rootFile}
             </span>
           )}
           <button
@@ -598,14 +656,14 @@ export function LatexStudioWorkbench(props: {
                 {!activeTab ? (
                   <div className="dbl-studio-empty">
                     <span>{t('studioEmptyEditor')}</span>
-                    {latexState.index.rootFile && (
+                    {latexSlice.rootFile && (
                       <button
                         type="button"
                         className="dbl-btn is-primary"
-                        onClick={() => openInStudioEditor(latexState.index.rootFile!)}
+                        onClick={() => openInStudioEditor(latexSlice.rootFile!)}
                       >
                         <FolderOpenIcon size={13} />
-                        <span>{latexState.index.rootFile}</span>
+                        <span>{latexSlice.rootFile}</span>
                       </button>
                     )}
                   </div>
@@ -637,24 +695,12 @@ export function LatexStudioWorkbench(props: {
                       line={pendingJump?.relPath === activeTab.relPath ? pendingJump.line : undefined}
                       visible={visible && paneVis.editor}
                       toolbar="self"
-                      onLineConsumed={() => setPendingJump(null)}
-                      onReload={() => void fetchTabFile(activeTab.relPath)}
-                      onNavigateFile={(targetFile: string, targetLine?: number) => openInStudioEditor(targetFile, targetLine)}
-                      onOpenPdf={(pdfRel?: string) => openInStudioPdf(pdfRel)}
-                      onDirtyChange={(isDirty: boolean) => {
-                        setOpenTabs(prev =>
-                          prev.map(tItem => (tItem.relPath === activeTab.relPath ? { ...tItem, dirty: isDirty } : tItem)),
-                        );
-                      }}
-                      onContentSaved={(savedContent: string, savedMtime: number) => {
-                        setOpenTabs(prev =>
-                          prev.map(tItem =>
-                            tItem.relPath === activeTab.relPath
-                              ? { ...tItem, content: savedContent, mtimeMs: savedMtime, dirty: false, externalModified: false }
-                              : tItem,
-                          ),
-                        );
-                      }}
+                      onLineConsumed={handleLineConsumed}
+                      onReload={handleReloadActiveTab}
+                      onNavigateFile={openInStudioEditor}
+                      onOpenPdf={handleOpenPdfInStudio}
+                      onDirtyChange={handleDirtyChange}
+                      onContentSaved={handleContentSaved}
                       t={t}
                     />
                   </div>
@@ -693,7 +739,7 @@ export function LatexStudioWorkbench(props: {
                       defaultDarkPaper={pluginToggles?.defaultDarkPaper}
                       visible={visible && hasMeasuredLayout}
                       inStudio
-                      onInverseNavigate={(fileRel: string, line: number) => openInStudioEditor(fileRel, line)}
+                      onInverseNavigate={openInStudioEditor}
                       t={t}
                     />
                   </div>

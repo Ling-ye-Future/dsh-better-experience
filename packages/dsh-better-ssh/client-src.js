@@ -550,14 +550,20 @@ window.__ModuleLoader__.load({
       .brssh-step-sep{color:var(--dsw-alias-label-tertiary,#8b949e);font-size:11px;user-select:none}
     `;
     const pluginCssId = 'dsh-better-ssh';
+    const styledDocs = typeof WeakMap === 'function' ? new WeakMap() : null;
     function ensurePluginStyles() {
       if (typeof document === 'undefined' || !document?.head || typeof document.createElement !== 'function' || typeof document.head.appendChild !== 'function') {
         return false;
+      }
+      const cached = styledDocs?.get(document);
+      if (cached && cached.isConnected !== false) {
+        return true;
       }
       try {
         const existing = document.head.querySelector?.(`style[data-plugin-css="${pluginCssId}"]`);
         if (existing) {
           if (existing.textContent !== css) existing.textContent = css;
+          styledDocs?.set(document, existing);
           return true;
         }
         const el = document.createElement('style');
@@ -565,6 +571,7 @@ window.__ModuleLoader__.load({
         el.dataset && (el.dataset.pluginCss = pluginCssId);
         el.textContent = css;
         document.head.appendChild(el);
+        styledDocs?.set(document, el);
         return true;
       } catch {
         return false;
@@ -778,13 +785,30 @@ window.__ModuleLoader__.load({
       const searching = useRef();
       const actionLock = useRef(false);
       const rows = useRef(new Map());
+      const rowRefs = useRef(new Map());
       const fileInput = useRef();
       const actionFocus = useRef();
       const focusRequest = useRef(null);
-      const tree = visibleTree(root, lists, expanded, trail);
+      const tree = useMemo(() => visibleTree(root, lists, expanded, trail), [root, lists, expanded, trail]);
       const entry = tree.find(row => row.path === selected) ?? tree[0];
       const currentDir = entry.kind === 'dir' ? entry.path : parent(entry.path);
       const undo = trash.get(undoKey)?.at(-1);
+
+      function refForRow(path) {
+        let cb = rowRefs.current.get(path);
+        if (!cb) {
+          cb = el => {
+            if (el) {
+              rows.current.set(path, el);
+            } else {
+              rows.current.delete(path);
+              rowRefs.current.delete(path);
+            }
+          };
+          rowRefs.current.set(path, cb);
+        }
+        return cb;
+      }
 
       useEffect(() => {
         const controller = life.current = new AbortController();
@@ -793,6 +817,8 @@ window.__ModuleLoader__.load({
           for (const request of listing.current.values()) request.abort();
           listing.current.clear();
           searching.current?.abort();
+          rows.current.clear();
+          rowRefs.current.clear();
         };
       }, []);
 
@@ -821,7 +847,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const row = rows.current.get(focusRequest.current);
         if (row && focusRequest.current === entry.path) { row.focus(); focusRequest.current = null; }
-      });
+      }, [entry.path, tree]);
       useEffect(() => { if (action) actionFocus.current?.focus(); }, [action]);
       useEffect(() => { if (visible === false) setMenu(null); }, [visible]);
 
@@ -1095,7 +1121,7 @@ window.__ModuleLoader__.load({
               style: { paddingInlineStart: `min(${8 + node.depth * 14}px, 55%)` },
               'aria-level': node.depth + 1, 'aria-selected': entry.path === node.path,
               'aria-expanded': dir ? opened : undefined, tabIndex: entry.path === node.path ? 0 : -1,
-              ref: el => { if (el) rows.current.set(node.path, el); else rows.current.delete(node.path); },
+              ref: refForRow(node.path),
               onClick: event => {
                 setMenu(null);
                 focus(node.path);
@@ -1114,7 +1140,58 @@ window.__ModuleLoader__.load({
     }
 
     const normalized = text => text.replace(/\r\n?/g, '\n');
-    const byteLength = text => new TextEncoder().encode(text).length;
+    const detectEol = raw => (typeof raw === 'string' && raw.includes('\r\n') ? '\r\n' : '\n');
+    const restoreEol = (text, eol) => (eol === '\r\n' && !text.includes('\r') ? text.replaceAll('\n', '\r\n') : text);
+
+    // Zero-allocation O(N) UTF-8 byte counter matching TextEncoder().encode(str).length.
+    // When `eol === '\r\n'` and `str` is LF-normalized, each `\n` accounts for 2 bytes (`\r\n`).
+    function utf8ByteLength(str, eol) {
+      const crlf = eol === '\r\n';
+      let bytes = 0;
+      const len = str.length;
+      for (let i = 0; i < len; i++) {
+        const code = str.charCodeAt(i);
+        if (code < 0x80) {
+          bytes += crlf && code === 0x0a ? 2 : 1;
+        } else if (code < 0x800) {
+          bytes += 2;
+        } else if (code >= 0xd800 && code <= 0xdbff) {
+          if (i + 1 < len) {
+            const next = str.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+              bytes += 4;
+              i++;
+              continue;
+            }
+          }
+          bytes += 3;
+        } else {
+          bytes += 3;
+        }
+      }
+      return bytes;
+    }
+    const byteLength = utf8ByteLength;
+
+    const MAX_DRAFT_ENTRIES = 16;
+    const MAX_DRAFT_BYTES = 8 * 1024 * 1024;
+    function putDraft(drafts, key, entry) {
+      drafts.delete(key);
+      drafts.set(key, entry);
+      if (drafts.size <= 1) return;
+      let totalBytes = 0;
+      for (const item of drafts.values()) {
+        totalBytes += utf8ByteLength(item?.doc?.text ?? '', item?.doc?.eol);
+      }
+      if (drafts.size <= MAX_DRAFT_ENTRIES && totalBytes <= MAX_DRAFT_BYTES) return;
+      for (const candidate of drafts.keys()) {
+        if (drafts.size <= MAX_DRAFT_ENTRIES && totalBytes <= MAX_DRAFT_BYTES) break;
+        if (candidate === key) continue;
+        const removed = drafts.get(candidate);
+        totalBytes -= utf8ByteLength(removed?.doc?.text ?? '', removed?.doc?.eol);
+        drafts.delete(candidate);
+      }
+    }
 
     // A textarea exposes LF only. Preserve the original endings outside the edited range.
     function keepEndings(raw, next) {
@@ -1146,13 +1223,15 @@ window.__ModuleLoader__.load({
     }
 
     async function saveDraft(api, drafts, key, target, doc, signal) {
-      if (byteLength(doc.text) > editLimit) fail('too_large');
-      const result = await api.mutate('save', target, { text: doc.text, expectedVersion: doc.version }, signal);
+      const payload = restoreEol(doc.text, doc.eol);
+      const size = utf8ByteLength(payload);
+      if (size > editLimit) fail('too_large');
+      const result = await api.mutate('save', target, { text: payload, expectedVersion: doc.version }, signal);
       aborted(signal);
       // Only an atomic save result can supply the next safe compare-and-swap version.
       if (result.version == null) fail('unknown_outcome');
       drafts.delete(key);
-      return { ...doc, version: result.version, size: byteLength(doc.text) };
+      return { ...doc, version: result.version, size };
     }
 
     function lineAtOffset(text, offset) {
@@ -1232,13 +1311,29 @@ window.__ModuleLoader__.load({
       const findInput = useRef();
       const nextFrom = useRef(0);
       const usedLanding = useRef(null);
-      const text = useMemo(() => normalized(doc?.text ?? ''), [doc?.text]);
+      const selectRaf = useRef(null);
+      const pendingCaretEl = useRef(null);
+      const activeLineRef = useRef(activeLine);
+      activeLineRef.current = activeLine;
+      const baseLine = doc?.line ?? 1;
+      const text = useMemo(() => {
+        const raw = doc?.text ?? '';
+        return raw.includes('\r') ? normalized(raw) : raw;
+      }, [doc?.text]);
+      const latestTextRef = useRef(text);
+      latestTextRef.current = text;
+      const latestBaseLineRef = useRef(baseLine);
+      latestBaseLineRef.current = baseLine;
       const lines = useMemo(() => {
         let count = 1;
         for (let p = text.indexOf('\n'); p >= 0; p = text.indexOf('\n', p + 1)) count++;
         return count;
       }, [text]);
-      const gutter = useMemo(() => Array.from({ length: lines }, (_, index) => (doc?.line ?? 1) + index).join('\n'), [lines, doc?.line]);
+      const gutter = useMemo(() => {
+        const nums = new Array(lines);
+        for (let i = 0; i < lines; i++) nums[i] = baseLine + i;
+        return nums.join('\n');
+      }, [lines, baseLine]);
       const editable = Boolean(doc?.eof && !doc.large);
       const conflict = failure === 'error_conflict';
 
@@ -1270,9 +1365,12 @@ window.__ModuleLoader__.load({
           setDirty(false);
           if (hadDraft) runtime.touchDrafts?.();
           setFailure(null);
-          setDoc({ ...page, large: page.size > editLimit, line: 1 });
+          const eol = detectEol(page.text);
+          const lfText = page.text.includes('\r') ? normalized(page.text) : page.text;
+          setDoc({ ...page, text: lfText, eol, large: page.size > editLimit, line: 1 });
           setReload(false);
           setMatch(null);
+          activeLineRef.current = 1;
           setActiveLine(1);
           nextFrom.current = 0;
           if (area.current) area.current.scrollTo?.(0, 0);
@@ -1283,7 +1381,15 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const controller = life.current = new AbortController();
         void load();
-        return () => { controller.abort(); lock.current = false; };
+        return () => {
+          controller.abort();
+          lock.current = false;
+          if (selectRaf.current !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(selectRaf.current);
+            selectRaf.current = null;
+          }
+          pendingCaretEl.current = null;
+        };
       }, []);
 
       function nextPage() {
@@ -1291,14 +1397,17 @@ window.__ModuleLoader__.load({
           const page = await readPage(api, scopedTarget, doc.nextOffset, doc.version, signal);
           if (signal.aborted) return;
           if (page.size !== doc.size) fail('conflict');
-          const baseLine = doc.large ? doc.line + lines - 1 : 1;
-          setDoc({ ...page, large: doc.large, line: baseLine,
-            text: doc.large ? page.text : doc.text + page.text });
+          const nextBaseLine = doc.large ? doc.line + lines - 1 : 1;
+          const eol = doc.eol ?? detectEol(page.text);
+          const pageText = page.text.includes('\r') ? normalized(page.text) : page.text;
+          setDoc({ ...page, eol, large: doc.large, line: nextBaseLine,
+            text: doc.large ? pageText : text + pageText });
           setFailure(null);
           setMatch(null);
           nextFrom.current = 0;
           if (doc.large) {
-            setActiveLine(baseLine);
+            activeLineRef.current = nextBaseLine;
+            setActiveLine(nextBaseLine);
             if (area.current) area.current.scrollTo?.(0, 0);
             else viewport.current?.scrollTo?.(0, 0);
             if (gutterRef.current) gutterRef.current.scrollTop = 0;
@@ -1307,11 +1416,12 @@ window.__ModuleLoader__.load({
       }
       function edit(next) {
         if (!editable || lock.current) return;
-        const raw = keepEndings(doc.text, next);
-        if (byteLength(raw) > editLimit) { setNotice('error_too_large'); return; }
-        const updated = { ...doc, text: raw };
+        const lfNext = next.includes('\r') ? normalized(next) : next;
+        const eol = doc.eol ?? detectEol(doc.text);
+        if (utf8ByteLength(lfNext, eol) > editLimit) { setNotice('error_too_large'); return; }
+        const updated = { ...doc, text: lfNext, eol };
         const wasDirty = drafts.has(key);
-        drafts.set(key, { doc: updated });
+        putDraft(drafts, key, { doc: updated });
         setDoc(updated);
         setDirty(true);
         if (!wasDirty) runtime.touchDrafts?.();
@@ -1341,14 +1451,34 @@ window.__ModuleLoader__.load({
         area.current?.focus({ preventScroll: true });
         area.current?.setSelectionRange(start, end < 0 ? text.length : end);
         scrollEditorTo(area.current, gutterRef.current, viewport.current, row, 0, lines);
+        activeLineRef.current = landing.line;
         setActiveLine(landing.line);
         usedLanding.current = landing;
       }, [doc, landing, lines, text]);
 
-      function syncCaretLine(el) {
+      function commitCaretLine(el) {
         const pos = el?.selectionStart;
         if (typeof pos !== 'number' || pos < 0) return;
-        setActiveLine((doc?.line ?? 1) + lineAtOffset(text, pos));
+        const nextLine = latestBaseLineRef.current + lineAtOffset(latestTextRef.current, pos);
+        if (nextLine !== activeLineRef.current) {
+          activeLineRef.current = nextLine;
+          setActiveLine(nextLine);
+        }
+      }
+
+      function syncCaretLine(el) {
+        if (typeof requestAnimationFrame !== 'function') {
+          commitCaretLine(el);
+          return;
+        }
+        pendingCaretEl.current = el;
+        if (selectRaf.current !== null) return;
+        selectRaf.current = requestAnimationFrame(() => {
+          selectRaf.current = null;
+          const targetEl = pendingCaretEl.current;
+          pendingCaretEl.current = null;
+          commitCaretLine(targetEl);
+        });
       }
 
       function find(event) {
@@ -1444,8 +1574,8 @@ window.__ModuleLoader__.load({
                 () => runtime.selectEditor(id, path), false, { title, 'aria-pressed': target === current }),
               btn('×', () => runtime.closeEditor(id, path), false, { title: t('closeEditor'), 'aria-label': t('closeEditor') + ': ' + title }));
           })) : null,
-          tabs.map(target => h('div', { className: 'brssh-child', key: draftKey(id, target), hidden: target !== current },
-            h(TextEditor, { runtime, t, scope, target, landing: target === current ? view.landing : null }))));
+          current ? h('div', { className: 'brssh-child', key: draftKey(id, current) },
+            h(TextEditor, { runtime, t, scope, target: current, landing: view.landing })) : null);
       };
     }
 

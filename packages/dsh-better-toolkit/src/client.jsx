@@ -4,9 +4,12 @@ import {
   effectiveProjectionActive as effectiveActive,
   ensureStyles,
   getComposerHubActive,
+  isDocumentVisible,
   resolveComposerSessionId,
   resolveHostApiUrl,
+  shallowEqual,
   subscribeComposerHubActive,
+  subscribeDocumentVisibility,
 } from '@local/dsh-better-shared/client';
 import { copyTextFallback, insertTextIntoComposer } from '@local/dsh-better-shared/composer-bridge';
 import {
@@ -93,6 +96,35 @@ function useComposerHubActive() {
   return useSyncExternalStore(subscribeComposerHubActive, getComposerHubActive, getComposerHubActive);
 }
 
+export function mergeRunEvent(prev, incomingRun, delta) {
+  if (!incomingRun) return prev;
+  if (typeof incomingRun.text === 'string') {
+    return incomingRun;
+  }
+  const chunk = typeof delta === 'string' ? delta : '';
+  if (prev && prev.id === incomingRun.id) {
+    return {
+      ...prev,
+      ...incomingRun,
+      text: `${prev.text || ''}${chunk}`,
+    };
+  }
+  return {
+    ...incomingRun,
+    text: chunk,
+  };
+}
+
+function sameJsonValue(a, b) {
+  if (Object.is(a, b)) return true;
+  if (shallowEqual(a, b)) return true;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
 export function BoostCapsuleControl(props) {
   const {
     sessionId: injectedSessionId,
@@ -115,11 +147,18 @@ export function BoostCapsuleControl(props) {
   const [enabledInConfig, setEnabledInConfig] = useState(true);
   const [showCapsuleInConfig, setShowCapsuleInConfig] = useState(true);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const refreshState = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
     try {
       const data = await callToolkitRpc({ action: 'boost-state', sessionId }, rpcUrl);
+      if (!mountedRef.current) return;
       if (data.config) {
         if (typeof data.config.enableBoost === 'boolean') {
           setEnabledInConfig(data.config.enableBoost);
@@ -128,7 +167,9 @@ export function BoostCapsuleControl(props) {
           setShowCapsuleInConfig(data.config.showBoostCapsule);
         }
       }
-      if (data.boost) setFallbackBoost(data.boost);
+      if (data.boost) {
+        setFallbackBoost(prev => (shallowEqual(prev, data.boost) ? prev : data.boost));
+      }
     } catch {
       // Ignore transient poll errors.
     }
@@ -141,7 +182,7 @@ export function BoostCapsuleControl(props) {
       return undefined;
     }
     const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || (!document.hidden && document.visibilityState === 'visible')) {
+      if (isDocumentVisible()) {
         void refreshState();
       }
     }, 3500);
@@ -161,15 +202,17 @@ export function BoostCapsuleControl(props) {
       if (typeof executeCommand === 'function') {
         const err = await executeCommand(desired ? '/boost' : '/boost off');
         if (err) throw new Error(err);
-        if (!hasLiveProjection) await refreshState();
+        if (!hasLiveProjection && mountedRef.current) await refreshState();
       } else if (typeof fetch === 'function') {
         const data = await callToolkitRpc({ action: 'boost-toggle', sessionId, active: desired }, rpcUrl);
-        if (data.boost) setFallbackBoost(data.boost);
+        if (mountedRef.current && data.boost) {
+          setFallbackBoost(prev => (shallowEqual(prev, data.boost) ? prev : data.boost));
+        }
       }
     } catch {
       // Keep current state on error.
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -311,6 +354,8 @@ export function ToolkitSidebarPanel({
   const mountedRef = useRef(true);
   const diffReqSeqRef = useRef(0);
   const catalogFetchRef = useRef({ sessionId: '', loaded: false, inFlight: false });
+  const overviewInFlightRef = useRef(null);
+  const sseConnectedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -319,30 +364,55 @@ export function ToolkitSidebarPanel({
 
   const loadOverview = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
-    try {
-      const data = await callToolkitRpc({ action: 'overview', sessionId }, rpcUrl);
-      if (!mountedRef.current) return;
-      if (data.config) setConfig(prev => ({ ...prev, ...data.config }));
-      if (data.checkpoints) setCkptState(data.checkpoints);
-      if (data.memory) setMemoryState(data.memory);
-      if (data.modelSettings) setModelSettings(data.modelSettings);
-      if (data.catalog) {
-        setCatalog(prev => ({
-          ...prev,
-          ...data.catalog,
-          providers: data.catalog.providersLoaded
-            ? (data.catalog.providers || [])
-            : (data.catalog.providers?.length ? data.catalog.providers : prev.providers),
-        }));
-        if (data.catalog.providersLoaded) {
-          catalogFetchRef.current = { sessionId, loaded: true, inFlight: false };
+    if (overviewInFlightRef.current?.sessionId === sessionId) {
+      return overviewInFlightRef.current.promise;
+    }
+    const promise = (async () => {
+      try {
+        const data = await callToolkitRpc({ action: 'overview', sessionId }, rpcUrl);
+        if (!mountedRef.current) return;
+        if (data.config) {
+          setConfig((prev) => {
+            const next = { ...prev, ...data.config };
+            return shallowEqual(prev, next) ? prev : next;
+          });
+        }
+        if (data.checkpoints) {
+          setCkptState(prev => (sameJsonValue(prev, data.checkpoints) ? prev : data.checkpoints));
+        }
+        if (data.memory) {
+          setMemoryState(prev => (sameJsonValue(prev, data.memory) ? prev : data.memory));
+        }
+        if (data.modelSettings) {
+          setModelSettings(prev => (sameJsonValue(prev, data.modelSettings) ? prev : data.modelSettings));
+        }
+        if (data.catalog) {
+          setCatalog((prev) => {
+            const next = {
+              ...prev,
+              ...data.catalog,
+              providers: data.catalog.providersLoaded
+                ? (data.catalog.providers || [])
+                : (data.catalog.providers?.length ? data.catalog.providers : prev.providers),
+            };
+            return sameJsonValue(prev, next) ? prev : next;
+          });
+          if (data.catalog.providersLoaded) {
+            catalogFetchRef.current = { sessionId, loaded: true, inFlight: false };
+          }
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
+        }
+      } finally {
+        if (overviewInFlightRef.current?.promise === promise) {
+          overviewInFlightRef.current = null;
         }
       }
-    } catch (err) {
-      if (mountedRef.current) {
-        setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
-      }
-    }
+    })();
+    overviewInFlightRef.current = { sessionId, promise };
+    return promise;
   }, [sessionId, rpcUrl, t]);
 
   const ensureCatalogLoaded = useCallback(async (forceRefresh = false) => {
@@ -391,15 +461,17 @@ export function ToolkitSidebarPanel({
     }
   }, [section, ensureCatalogLoaded]);
 
-  // Real-time SSE stream for custom-model review / memory runs
-  const applyRunUpdate = useCallback((run) => {
+  // Real-time SSE stream for custom-model review / memory runs (supports incremental delta chunks)
+  const applyRunUpdate = useCallback((run, delta) => {
     if (!run || !mountedRef.current) return;
     if (run.kind === 'review') {
-      setReviewRun(run);
+      setReviewRun(prev => mergeRunEvent(prev, run, delta));
     } else if (run.kind === 'memory') {
-      setMemoryRun(run);
+      setMemoryRun(prev => mergeRunEvent(prev, run, delta));
       if (run.status === 'done') {
-        setMemoryDraftText(run.text || '');
+        if (typeof run.text === 'string') {
+          setMemoryDraftText(run.text);
+        }
         if (run.mode === 'learn' && run.suggestedMeta?.fileName) {
           setMemoryDraftFile(run.suggestedMeta.fileName);
         }
@@ -407,8 +479,15 @@ export function ToolkitSidebarPanel({
     }
   }, []);
 
+  const activeRunId = reviewRun?.status === 'running'
+    ? reviewRun.id
+    : (memoryRun?.status === 'running' ? memoryRun.id : '');
+  const hasActiveRun = Boolean(activeRunId);
+
+  // Open SSE lazily only while a review/memory run is active, and close it once idle.
   useEffect(() => {
-    if (!sessionId || typeof EventSource === 'undefined') return undefined;
+    sseConnectedRef.current = false;
+    if (!sessionId || !hasActiveRun || typeof EventSource === 'undefined') return undefined;
     const base = streamUrl || resolveHostApiUrl({ betterSidebar }, STREAM_ROUTE);
     const url = `${base}${base.includes('?') ? '&' : '?'}sessionId=${encodeURIComponent(sessionId)}`;
     let es;
@@ -417,30 +496,42 @@ export function ToolkitSidebarPanel({
     } catch {
       return undefined;
     }
+    const onOpen = () => {
+      sseConnectedRef.current = true;
+    };
+    const onError = () => {
+      sseConnectedRef.current = false;
+    };
     const onMessage = (ev) => {
+      sseConnectedRef.current = true;
       try {
         const parsed = JSON.parse(ev.data);
         if (parsed?.type === 'toolkit/run' && parsed.run) {
-          applyRunUpdate(parsed.run);
+          applyRunUpdate(parsed.run, parsed.delta);
         }
       } catch {
         // Ignore malformed SSE payloads.
       }
     };
+    es.addEventListener('open', onOpen);
+    es.addEventListener('connected', onOpen);
+    es.addEventListener('error', onError);
     es.addEventListener('message', onMessage);
     return () => {
+      sseConnectedRef.current = false;
+      es.removeEventListener('open', onOpen);
+      es.removeEventListener('connected', onOpen);
+      es.removeEventListener('error', onError);
       es.removeEventListener('message', onMessage);
       es.close();
     };
-  }, [sessionId, streamUrl, betterSidebar, applyRunUpdate]);
+  }, [sessionId, hasActiveRun, streamUrl, betterSidebar, applyRunUpdate]);
 
-  // Lightweight fallback poll while a direct LLM run is active (guards against SSE drops)
-  const activeRunId = reviewRun?.status === 'running'
-    ? reviewRun.id
-    : (memoryRun?.status === 'running' ? memoryRun.id : '');
+  // Fallback poll while a direct LLM run is active ONLY when SSE is not connected.
   useEffect(() => {
     if (!sessionId || !activeRunId || typeof window === 'undefined') return undefined;
     const timer = window.setInterval(async () => {
+      if (sseConnectedRef.current) return;
       try {
         const res = await callToolkitRpc({ action: 'run-status', sessionId, runId: activeRunId }, rpcUrl);
         if (res.run) applyRunUpdate(res.run);
@@ -496,25 +587,37 @@ export function ToolkitSidebarPanel({
 
   useEffect(() => {
     if (!sessionId) return undefined;
-    const onFocus = () => { void loadOverview(); };
+    let debounceTimer = null;
+    const scheduleOverview = () => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+      }
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (mountedRef.current && isDocumentVisible()) {
+          void loadOverview();
+        }
+      }, 350);
+    };
+    const onFocus = () => { scheduleOverview(); };
     const onVisibility = () => {
-      if (typeof document !== 'undefined' && !document.hidden && document.visibilityState === 'visible') {
-        void loadOverview();
+      if (isDocumentVisible()) {
+        scheduleOverview();
       }
     };
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('focus', onFocus);
     }
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibility);
-    }
+    const unsubVis = subscribeDocumentVisibility(onVisibility);
     return () => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('focus', onFocus);
       }
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        document.removeEventListener('visibilitychange', onVisibility);
-      }
+      unsubVis();
     };
   }, [sessionId, loadOverview]);
 
@@ -743,7 +846,7 @@ export function ToolkitSidebarPanel({
     }
   };
 
-  const openWorkspaceFile = (relPath, line) => {
+  const openWorkspaceFile = useCallback((relPath, line) => {
     if (scope && typeof betterSidebar?.openFile === 'function') {
       try {
         if (typeof line === 'number' && line >= 1) {
@@ -753,7 +856,12 @@ export function ToolkitSidebarPanel({
         }
       } catch {}
     }
-  };
+  }, [scope, betterSidebar]);
+
+  const renderedReviewReport = useMemo(
+    () => (reviewRun?.text ? renderReportWithFileLinks(reviewRun.text, openWorkspaceFile) : null),
+    [reviewRun?.text, openWorkspaceFile],
+  );
 
   if (!sessionId) {
     return <div className="dat-panel" data-plugin={PLUGIN_ID}><div className="dat-body"><div className="dat-empty">{t('noSession')}</div></div></div>;
@@ -1010,9 +1118,7 @@ export function ToolkitSidebarPanel({
                   <div className="dat-status" data-error="true">{reviewRun.error}</div>
                 ) : (
                   <div className="dat-stream-body">
-                    {reviewRun.text
-                      ? renderReportWithFileLinks(reviewRun.text, openWorkspaceFile)
-                      : <span className="dat-meta">{t('streamingWaiting')}</span>}
+                    {renderedReviewReport || <span className="dat-meta">{t('streamingWaiting')}</span>}
                   </div>
                 )}
               </div>

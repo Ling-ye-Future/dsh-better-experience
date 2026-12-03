@@ -22,6 +22,7 @@ import { expandToolArgs } from './settings-loader.js';
 
 const execFileAsync = promisify(execFile);
 const LOG_RING_MAX_CHARS = 128_000;
+export const BUILD_LOG_BATCH_MS = 80;
 
 const SAFE_AUX_EXTENSIONS = new Set([
   '.aux', '.bbl', '.blg', '.fdb_latexmk', '.fls', '.log', '.out',
@@ -191,13 +192,30 @@ export class WorkspaceBuildRunner {
     this.cancelRequested = false;
     const startedAt = Date.now();
     let logBuffer = '';
+    let pendingLogChunk = '';
+    let logFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushPendingLogs = () => {
+      if (logFlushTimer !== null) {
+        clearTimeout(logFlushTimer);
+        logFlushTimer = null;
+      }
+      if (pendingLogChunk.length > 0) {
+        const batch = pendingLogChunk;
+        pendingLogChunk = '';
+        this.callbacks.onLogChunk(batch);
+      }
+    };
     const appendLog = (chunk: string) => {
+      if (!chunk) return;
       logBuffer += chunk;
       if (logBuffer.length > LOG_RING_MAX_CHARS) {
         logBuffer = logBuffer.slice(logBuffer.length - LOG_RING_MAX_CHARS);
       }
       this.state.logTail = logBuffer;
-      this.callbacks.onLogChunk(chunk);
+      pendingLogChunk += chunk;
+      if (logFlushTimer === null) {
+        logFlushTimer = setTimeout(flushPendingLogs, BUILD_LOG_BATCH_MS);
+      }
     };
 
     this.state = {
@@ -257,6 +275,7 @@ export class WorkspaceBuildRunner {
       appendLog(`\n[Better LaTeX Error] ${failedError}\n`);
     } finally {
       this.activeChild = null;
+      flushPendingLogs();
     }
 
     // Parse .log and .blg diagnostics regardless of exit code (nonstopmode often produces PDF alongside errors)

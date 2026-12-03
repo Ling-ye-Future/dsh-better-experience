@@ -336,7 +336,7 @@ export const LONG_LINE_THRESHOLD = 120
  * @param rows - the rows of one hunk, its own header row excluded.
  * @returns how many old-side and new-side lines the hunk covers.
  */
-function consumedBy(rows: readonly GitDiffRow[]): { readonly old: number; readonly next: number } {
+function consumedBy(rows: readonly (GitDiffLine | GitDiffRow)[]): { readonly old: number; readonly next: number } {
   let old = 0
   let next = 0
   for (const row of rows) {
@@ -374,12 +374,11 @@ function consumedBy(rows: readonly GitDiffRow[]): { readonly old: number; readon
  * ({@link MIN_GAP}), and a caller may want the ranges for other purposes —
  * prefetching, or a count in a summary. Making this function filter would put
  * that policy in two places at once.
- * @param lines - the parser's rows for one file.
+ * @param lines - the parser's rows (or paired rows) for one file.
  * @returns one gap per adjacent hunk pair that actually omits lines, in order;
  *   `[]` for no hunks or a single hunk.
  */
-export function hunkGaps(lines: readonly GitDiffLine[]): readonly GitHunkGap[] {
-  const rows = pairMods(lines)
+export function hunkGaps(lines: readonly (GitDiffLine | GitDiffRow)[]): readonly GitHunkGap[] {
   const gaps: GitHunkGap[] = []
 
   // The hunks are collected per *file section* before any gap is derived, because
@@ -387,8 +386,12 @@ export function hunkGaps(lines: readonly GitDiffLine[]): readonly GitHunkGap[] {
   // different files are numbered against different files, so differencing their
   // line numbers would report a gap that spans both — the bug this grouping
   // exists to prevent rather than to patch over.
+  //
+  // `hunkSpans` and `consumedBy` only inspect `kind === 'meta' | 'hunk'` and
+  // `oldLine`/`newLine`, which `pairMods` never alters, so running directly on
+  // `lines` avoids a redundant clone + pairing pass.
   let section: HunkSpan[] = []
-  for (const span of hunkSpans(rows)) {
+  for (const span of hunkSpans(lines)) {
     if (span.startsSection && section.length > 0) {
       gaps.push(...gapsWithin(section))
       section = []
@@ -400,31 +403,31 @@ export function hunkGaps(lines: readonly GitDiffLine[]): readonly GitHunkGap[] {
 }
 
 /**
- * One hunk located in the paired row list: its header and the rows it covers.
+ * One hunk located in the row list: its header and the rows it covers.
  *
  * `body` excludes the header row and stops before the next hunk header, so a
  * `meta` row such as `\ No newline at end of file` that sits inside the hunk is
  * part of its body and is counted as occupying no line.
  */
 interface HunkSpan {
-  readonly header: GitDiffRow
-  readonly body: readonly GitDiffRow[]
+  readonly header: GitDiffLine | GitDiffRow
+  readonly body: readonly (GitDiffLine | GitDiffRow)[]
   /** True when a new file section begins at or before this hunk. */
   readonly startsSection: boolean
 }
 
 /**
- * Locate every hunk in a paired row list, in order.
+ * Locate every hunk in a row list, in order.
  *
  * A hunk begins a new file section when a file-section header (`diff --git …`)
  * appears between it and the previous hunk. That is read from the rows rather
  * than from a separate parse because the header rows are already in the list:
  * the parser classifies them `meta`, and `diff --git ` is the one meta line that
  * starts a file.
- * @param rows - the paired rows.
+ * @param rows - the parsed or paired rows.
  * @returns one span per hunk, each flagged with whether it starts a file section.
  */
-function hunkSpans(rows: readonly GitDiffRow[]): readonly HunkSpan[] {
+function hunkSpans(rows: readonly (GitDiffLine | GitDiffRow)[]): readonly HunkSpan[] {
   const spans: HunkSpan[] = []
   let sectionSeen = false
   for (let index = 0; index < rows.length; index += 1) {

@@ -1024,6 +1024,8 @@ test('Multi-main-session orchestration discovers hot/cold cross-workspace sessio
 
   const sseBySession = new Map();
   const runtime = createHostRuntime(mockCtx, { globalDir });
+  runtime.sseHub.subscribe('sess-fe', { write() {}, end() {} });
+  runtime.sseHub.subscribe('sess-be', { write() {}, end() {} });
   const origPublish = runtime.sseHub.publish.bind(runtime.sseHub);
   runtime.sseHub.publish = (sid, ev) => {
     const arr = sseBySession.get(sid) || [];

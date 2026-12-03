@@ -208,6 +208,14 @@ export class WorkspaceProjectIndexer {
       }),
     );
 
+    // Prune deleted or renamed files from long-lived caches
+    for (const key of this.texCache.keys()) {
+      if (!texMap.has(key)) this.texCache.delete(key);
+    }
+    for (const key of this.bibCache.keys()) {
+      if (!bibMap.has(key)) this.bibCache.delete(key);
+    }
+
     const candidateRoots = [...texMap.entries()]
       .filter(([, rec]) => rec.scanned.hasDocumentClass || rec.scanned.hasBeginDocument)
       .sort((a, b) => this.scoreRootCandidate(b[0], b[1]) - this.scoreRootCandidate(a[0], a[1]))

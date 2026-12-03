@@ -9,6 +9,7 @@
 
 import {
   createElement,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -74,6 +75,7 @@ import {
   tokenizeLine,
   type GitDiffRow,
   type GitHunkGap,
+  type GitInlineDiff,
   type GitInlineSegment,
 } from './diff-view.js'
 import {
@@ -126,6 +128,7 @@ import {
   GIT_SCM_VIEW_ORDER,
   changeDirKey,
   createGitScmStore,
+  groupKey,
   identityChoiceIsCurrent,
   identityScopeKey,
   showFileKey,
@@ -156,6 +159,40 @@ export type GitScmTranslate = (
 type GitScmGlyph = FunctionComponent<{ readonly size?: number }>
 
 const h = createElement
+
+function safeMemo<P extends object>(
+  component: FunctionComponent<P>,
+  areEqual?: (prev: Readonly<P>, next: Readonly<P>) => boolean,
+): FunctionComponent<P> {
+  return typeof memo === 'function'
+    ? (memo(component, areEqual) as unknown as FunctionComponent<P>)
+    : component
+}
+
+const STYLE_MARKER = 'dsh-better-git'
+const INJECTED_STYLE_ELS =
+  typeof WeakMap === 'function' ? new WeakMap<Document, HTMLStyleElement>() : null
+
+/**
+ * Inject the plugin stylesheet once into `document.head` as a singleton `<style>`
+ * element instead of re-reconciling 52 KB of CSS text inside the React tree.
+ */
+export function ensureGitScmStyles(doc?: Document): void {
+  const targetDoc = doc ?? (typeof document === 'undefined' ? undefined : document)
+  if (targetDoc === undefined || targetDoc.head === null || targetDoc.head === undefined) return
+  const cached = INJECTED_STYLE_ELS?.get(targetDoc)
+  if (cached !== undefined && cached.isConnected) return
+  let el = targetDoc.head.querySelector(`style[data-plugin-css="${STYLE_MARKER}"]`) as HTMLStyleElement | null
+  if (el === null) {
+    el = targetDoc.createElement('style')
+    el.setAttribute('data-plugin-css', STYLE_MARKER)
+    el.textContent = GIT_SCM_CSS
+    targetDoc.head.appendChild(el)
+  } else if (el.textContent !== GIT_SCM_CSS) {
+    el.textContent = GIT_SCM_CSS
+  }
+  INJECTED_STYLE_ELS?.set(targetDoc, el)
+}
 
 type DomProps = Readonly<Record<string, unknown>>
 
@@ -201,7 +238,54 @@ function useFallbackTabInfo(): GitScmTabInfo {
   return FALLBACK_TAB_INFO
 }
 
-const SESSION_STORES = new Map<string, { readonly store: GitScmStore; readonly signal: AbortSignal | undefined }>()
+/** Grace period before an unmounted fallback-signal session store is disposed. */
+export const IDLE_STORE_GRACE_MS = 60_000
+
+/** Maximum idle fallback-signal session stores kept before LRU eviction. */
+export const MAX_IDLE_SESSION_STORES = 8
+
+interface SessionStoreEntry {
+  readonly store: GitScmStore
+  readonly signal: AbortSignal | undefined
+  readonly onAbort: (() => void) | null
+  refs: number
+  idleTimer: ReturnType<typeof setTimeout> | null
+  idleSince: number | null
+}
+
+const SESSION_STORES = new Map<string, SessionStoreEntry>()
+
+function isFallbackSignal(signal: AbortSignal | undefined): boolean {
+  return signal === undefined || signal === FALLBACK_SIGNAL
+}
+
+function evictSessionStore(sessionId: string, entry: SessionStoreEntry): void {
+  if (entry.idleTimer !== null) {
+    clearTimeout(entry.idleTimer)
+    entry.idleTimer = null
+  }
+  if (entry.signal !== undefined && entry.onAbort !== null) {
+    entry.signal.removeEventListener('abort', entry.onAbort)
+  }
+  if (SESSION_STORES.get(sessionId) === entry) {
+    SESSION_STORES.delete(sessionId)
+  }
+  entry.store.dispose()
+}
+
+function pruneIdleSessionStores(): void {
+  const idle: Array<readonly [string, SessionStoreEntry]> = []
+  for (const [id, entry] of SESSION_STORES) {
+    if (entry.refs === 0 && isFallbackSignal(entry.signal) && entry.idleSince !== null) {
+      idle.push([id, entry])
+    }
+  }
+  const excess = idle.length - MAX_IDLE_SESSION_STORES
+  for (let i = 0; i < excess; i += 1) {
+    const pair = idle[i]
+    if (pair !== undefined) evictSessionStore(pair[0], pair[1])
+  }
+}
 
 /**
  * Pure non-hook lookup of total tracked/untracked changes across repositories
@@ -219,39 +303,145 @@ export function sessionChangeCount(sessionId: string): number | null {
   return total > 0 ? total : null
 }
 
-function acquireStore(
+export function acquireSessionStore(
   sessionId: string,
   fetcher: GitScmFetch | undefined,
   signal: AbortSignal | undefined,
   remote?: unknown,
 ): GitScmStore {
   const existing = SESSION_STORES.get(sessionId)
-  if (existing !== undefined && existing.signal === signal) return existing.store
-  if (existing !== undefined) existing.store.dispose()
+  if (existing !== undefined && existing.signal === signal) {
+    if (existing.idleTimer !== null) {
+      clearTimeout(existing.idleTimer)
+      existing.idleTimer = null
+    }
+    existing.idleSince = null
+    // Refresh Map order for LRU.
+    SESSION_STORES.delete(sessionId)
+    SESSION_STORES.set(sessionId, existing)
+    return existing.store
+  }
+  if (existing !== undefined) evictSessionStore(sessionId, existing)
+  const effectiveSignal = isFallbackSignal(signal) ? undefined : signal
   const options: GitScmStoreOptions = {
     sessionId,
     ...(fetcher === undefined ? {} : { fetcher }),
-    ...(signal === undefined ? {} : { signal }),
+    ...(effectiveSignal === undefined ? {} : { signal: effectiveSignal }),
     ...(remote === undefined ? {} : { remote }),
   }
   const store = createGitScmStore(options)
-  SESSION_STORES.set(sessionId, { store, signal })
-  if (signal !== undefined) {
-    signal.addEventListener(
-      'abort',
-      () => {
-        if (SESSION_STORES.get(sessionId)?.store === store) SESSION_STORES.delete(sessionId)
-      },
-      { once: true },
-    )
+  let onAbort: (() => void) | null = null
+  const entry: SessionStoreEntry = {
+    store,
+    signal,
+    onAbort: null,
+    refs: 0,
+    idleTimer: null,
+    idleSince: null,
   }
+  if (effectiveSignal !== undefined) {
+    onAbort = () => {
+      if (SESSION_STORES.get(sessionId) === entry) {
+        if (entry.idleTimer !== null) {
+          clearTimeout(entry.idleTimer)
+          entry.idleTimer = null
+        }
+        SESSION_STORES.delete(sessionId)
+      }
+    }
+    ;(entry as { onAbort: (() => void) | null }).onAbort = onAbort
+    effectiveSignal.addEventListener('abort', onAbort, { once: true })
+  }
+  SESSION_STORES.set(sessionId, entry)
   return store
 }
 
-function useStoreState(store: GitScmStore): ReturnType<GitScmStore['getSnapshot']> {
+export function retainSessionStore(sessionId: string, store: GitScmStore): void {
+  const entry = SESSION_STORES.get(sessionId)
+  if (entry === undefined || entry.store !== store) return
+  entry.refs += 1
+  if (entry.idleTimer !== null) {
+    clearTimeout(entry.idleTimer)
+    entry.idleTimer = null
+  }
+  entry.idleSince = null
+  SESSION_STORES.delete(sessionId)
+  SESSION_STORES.set(sessionId, entry)
+}
+
+export function releaseSessionStore(
+  sessionId: string,
+  store: GitScmStore,
+  graceMs = IDLE_STORE_GRACE_MS,
+): void {
+  const entry = SESSION_STORES.get(sessionId)
+  if (entry === undefined || entry.store !== store) return
+  entry.refs = Math.max(0, entry.refs - 1)
+  if (entry.refs > 0 || !isFallbackSignal(entry.signal)) return
+  entry.idleSince = Date.now()
+  // Move to end (most recently used idle store).
+  SESSION_STORES.delete(sessionId)
+  SESSION_STORES.set(sessionId, entry)
+  if (entry.idleTimer !== null) clearTimeout(entry.idleTimer)
+  const timer = setTimeout(() => {
+    entry.idleTimer = null
+    if (SESSION_STORES.get(sessionId) === entry && entry.refs === 0) {
+      evictSessionStore(sessionId, entry)
+    }
+  }, graceMs)
+  timer.unref?.()
+  entry.idleTimer = timer
+  pruneIdleSessionStores()
+}
+
+export function getSessionStoreCount(): number {
+  return SESSION_STORES.size
+}
+
+export function resetSessionStores(): void {
+  for (const [id, entry] of [...SESSION_STORES.entries()]) {
+    evictSessionStore(id, entry)
+  }
+}
+
+function shallowEqualRecord<T extends Record<string, unknown>>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || !Object.is(a[key], b[key])) return false
+  }
+  return true
+}
+
+/**
+ * Subscribe to a derived slice of `GitScmStore` and only trigger a re-render
+ * when `isEqual(previousSlice, nextSlice)` returns `false`.
+ */
+export function useStoreSelector<T>(
+  store: GitScmStore,
+  selector: (state: GitScmStoreState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const selectorRef = useRef(selector)
+  const isEqualRef = useRef(isEqual)
+  selectorRef.current = selector
+  isEqualRef.current = isEqual
+  const cacheRef = useRef<{ store: GitScmStore | null; value: T }>({
+    store: null,
+    value: undefined as unknown as T,
+  })
   const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store])
-  const snapshot = useCallback(() => store.getSnapshot(), [store])
-  return useSyncExternalStore(subscribe, snapshot, snapshot)
+  const getSnapshot = useCallback((): T => {
+    const next = selectorRef.current(store.getSnapshot())
+    if (cacheRef.current.store === store && isEqualRef.current(cacheRef.current.value, next)) {
+      return cacheRef.current.value
+    }
+    cacheRef.current = { store, value: next }
+    return next
+  }, [store])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 /** Props of one icon button. */
@@ -482,12 +672,18 @@ function CommitIdentityNotices({
   readonly repoId: string
   readonly busy: boolean
 }): ReactNode {
-  const state = store.getSnapshot()
   const key = identityScopeKey(repoId)
-  const lookup: GitIdentityLookup | undefined = state.identityLookups[key]
-  const stale = !identityChoiceIsCurrent(state, repoId)
-  const recovery = state.identityRecovery?.repoId === repoId
-  if (!recovery && !(stale && lookup?.phase !== 'loading')) return null
+  const slice = useStoreSelector(
+    store,
+    (state) => ({
+      lookupPhase: state.identityLookups[key]?.phase,
+      stale: !identityChoiceIsCurrent(state, repoId),
+      recovery: state.identityRecovery?.repoId === repoId,
+    }),
+    shallowEqualRecord,
+  )
+  const { lookupPhase, stale, recovery } = slice
+  if (!recovery && !(stale && lookupPhase !== 'loading')) return null
   return dom(
     'div',
     { className: 'git-scm-identity-notices' },
@@ -508,7 +704,7 @@ function CommitIdentityNotices({
           ),
         )
       : null,
-    stale && lookup?.phase !== 'loading'
+    stale && lookupPhase !== 'loading'
       ? dom('p', { className: 'git-scm-commit-hint git-scm-identity-stale', role: 'status' }, t('identity.reselect'))
       : null,
   )
@@ -536,12 +732,19 @@ export function CommitIdentityControl({
   const [open, setOpen] = useState(false)
   const [managing, setManaging] = useState(false)
   const container = useRef<HTMLDivElement | null>(null)
-  const state = store.getSnapshot()
   const key = identityScopeKey(repoId)
-  const lookup: GitIdentityLookup | undefined = state.identityLookups[key]
-  const library = state.identityLibrary
-  const selected = state.identityChoices[key]
-  const stale = !identityChoiceIsCurrent(state, repoId)
+  const slice = useStoreSelector(
+    store,
+    (state) => ({
+      lookup: state.identityLookups[key] as GitIdentityLookup | undefined,
+      library: state.identityLibrary,
+      selected: state.identityChoices[key],
+      stale: !identityChoiceIsCurrent(state, repoId),
+      savingIdentities: state.savingIdentities,
+    }),
+    shallowEqualRecord,
+  )
+  const { lookup, library, selected, stale, savingIdentities } = slice
   const defaultIdentity = lookup?.phase === 'ready' ? lookup.defaultIdentity : null
   const load = () => store.loadIdentities(repoId, true)
 
@@ -787,7 +990,7 @@ export function CommitIdentityControl({
                     {
                       type: 'button',
                       className: 'git-scm-button git-scm-button--small',
-                      disabled: busy || state.savingIdentities,
+                      disabled: busy || savingIdentities,
                       onClick: () => {
                         setOpen(false)
                         setManaging(true)
@@ -807,7 +1010,7 @@ export function CommitIdentityControl({
           repoId,
           library,
           defaultIdentity,
-          busy: state.savingIdentities,
+          busy: savingIdentities,
           onCancel: () => setManaging(false),
         }),
   )
@@ -818,7 +1021,7 @@ interface CommitBoxProps {
   readonly store: GitScmStore
   readonly t: GitScmTranslate
   readonly snapshot: GitRepositorySnapshot
-  readonly draft: string
+  readonly draft?: string
   readonly busy: boolean
   readonly onDraft: (message: string) => void
   readonly onCommit: () => void
@@ -833,8 +1036,20 @@ interface CommitBoxProps {
 export function CommitBox(props: CommitBoxProps): ReactNode {
   const { t, snapshot, busy } = props
   const repoId = snapshot.repoId
-  const state = props.store.getSnapshot()
-  const bodyValue = props.store.bodyOf(repoId)
+  const slice = useStoreSelector(
+    props.store,
+    (state) => ({
+      draft: state.drafts[repoId] ?? '',
+      bodyValue: state.draftBodies[repoId] ?? '',
+      generation: state.commitGenerations[repoId],
+      identityCurrent: identityChoiceIsCurrent(state, repoId),
+      sessionId: state.sessionId,
+      workspaceRoot: state.workspaceRoot,
+    }),
+    shallowEqualRecord,
+  )
+  const draft = props.draft ?? slice.draft
+  const bodyValue = slice.bodyValue
   const [bodyExpanded, setBodyExpanded] = useState(() => bodyValue !== '')
   const canStageAll =
     !snapshot.hasStagedChanges &&
@@ -843,11 +1058,11 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
     snapshot.counts.worktree + snapshot.counts.untracked > 0
   const draftReady =
     !busy &&
-    props.draft.trim() !== '' &&
-    identityChoiceIsCurrent(state, repoId)
+    draft.trim() !== '' &&
+    slice.identityCurrent
   const ready = snapshot.hasStagedChanges && draftReady
   const readyStageAll = canStageAll && draftReady
-  const generation = state.commitGenerations[repoId]
+  const generation = slice.generation
   const generateButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
@@ -879,7 +1094,7 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
   const titleAttributes: Record<string, unknown> = {
     className: 'git-scm-commit-input',
     rows: 1,
-    value: props.draft,
+    value: draft,
     placeholder: t('commit.placeholder'),
     'aria-label': t('commit.label'),
     spellCheck: false,
@@ -943,7 +1158,7 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
         t(showBody ? 'commit.hideBody' : 'commit.addBody'),
       ),
       h(CommitIdentityControl, {
-        key: JSON.stringify([state.sessionId, state.workspaceRoot, repoId]),
+        key: JSON.stringify([slice.sessionId, slice.workspaceRoot, repoId]),
         t,
         store: props.store,
         repoId,
@@ -1021,7 +1236,7 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
           ),
         )
       : null,
-    !snapshot.hasStagedChanges && !canStageAll && props.draft.trim() !== ''
+    !snapshot.hasStagedChanges && !canStageAll && draft.trim() !== ''
       ? dom('span', { className: 'git-scm-commit-hint' }, t('state.noStaged'))
       : null,
     dom(
@@ -1049,10 +1264,10 @@ interface ChangeRowProps {
   readonly busy: boolean
   readonly depth?: number
   readonly showFullPath?: boolean
-  readonly onOpen: () => void
-  readonly onStage: () => void
-  readonly onUnstage: () => void
-  readonly onDiscard: () => void
+  readonly onOpen: (entry: GitChangeEntry) => void
+  readonly onStage: (entry: GitChangeEntry) => void
+  readonly onUnstage: (entry: GitChangeEntry) => void
+  readonly onDiscard: (entry: GitChangeEntry) => void
 }
 
 /**
@@ -1072,7 +1287,7 @@ function ChangeRow(props: ChangeRowProps): ReactNode {
         label: `${t('action.stage')}: ${entry.path}`,
         glyph: IconPlus,
         disabled: busy,
-        onClick: props.onStage,
+        onClick: () => props.onStage(entry),
       }),
     )
   }
@@ -1083,7 +1298,7 @@ function ChangeRow(props: ChangeRowProps): ReactNode {
         label: `${t('action.unstage')}: ${entry.path}`,
         glyph: IconMinus,
         disabled: busy,
-        onClick: props.onUnstage,
+        onClick: () => props.onUnstage(entry),
       }),
     )
   }
@@ -1095,7 +1310,7 @@ function ChangeRow(props: ChangeRowProps): ReactNode {
         glyph: IconDiscard,
         danger: true,
         disabled: busy,
-        onClick: props.onDiscard,
+        onClick: () => props.onDiscard(entry),
       }),
     )
   }
@@ -1113,7 +1328,7 @@ function ChangeRow(props: ChangeRowProps): ReactNode {
         className: 'git-scm-row-open',
         'aria-label': `${t('diff.heading')}: ${entry.path}`,
         title: renameNote ?? entry.path,
-        onClick: props.onOpen,
+        onClick: () => props.onOpen(entry),
       },
       dom(
         'span',
@@ -1136,6 +1351,8 @@ function ChangeRow(props: ChangeRowProps): ReactNode {
     dom('span', { className: 'git-scm-row-actions' }, buttons),
   )
 }
+
+const MemoChangeRow = safeMemo(ChangeRow)
 
 function ChangeDirRow(props: {
   readonly t: GitScmTranslate
@@ -1184,11 +1401,12 @@ interface ChangeGroupProps {
   readonly busy: boolean
   readonly listing: GitCommitFileListing
   readonly collapsedDirs: ReadonlySet<string>
-  readonly onToggle: () => void
-  readonly onToggleDir: (dirPath: string) => void
-  readonly onStageAll: () => void
-  readonly onUnstageAll: () => void
-  readonly onDiscardAll: (() => void) | undefined
+  readonly hasDiscardable: boolean
+  readonly onToggle: (groupId: GitChangeGroupId) => void
+  readonly onToggleDir: (groupId: GitChangeGroupId, dirPath: string) => void
+  readonly onStageAll: (group: GitChangeGroup) => void
+  readonly onUnstageAll: (group: GitChangeGroup) => void
+  readonly onDiscardAll: (group: GitChangeGroup) => void
   readonly onOpen: (entry: GitChangeEntry) => void
   readonly onStage: (entry: GitChangeEntry) => void
   readonly onUnstage: (entry: GitChangeEntry) => void
@@ -1198,12 +1416,19 @@ interface ChangeGroupProps {
 function ChangeGroupSection(props: ChangeGroupProps): ReactNode {
   const { t, group, expanded } = props
   const label = t(groupLabelKey(group.id))
+  const pathTree = useMemo(
+    () => (props.listing === 'tree' ? buildPathTree(group.entries) : null),
+    [group.entries, props.listing],
+  )
+  const visibleTreeRows = useMemo(
+    () => (expanded && pathTree !== null ? visiblePathTreeRows(pathTree, props.collapsedDirs) : []),
+    [expanded, pathTree, props.collapsedDirs],
+  )
 
   let rows: ReactNode[] = []
   if (expanded) {
     if (props.listing === 'tree') {
-      const treeRows = visiblePathTreeRows(buildPathTree(group.entries), props.collapsedDirs)
-      rows = treeRows.map((row) => {
+      rows = visibleTreeRows.map((row) => {
         const node = row.node
         if (node.kind === 'dir') {
           return h(ChangeDirRow, {
@@ -1213,42 +1438,42 @@ function ChangeGroupSection(props: ChangeGroupProps): ReactNode {
             name: node.name,
             depth: row.depth,
             collapsed: row.collapsed,
-            onToggle: () => props.onToggleDir(node.path),
+            onToggle: () => props.onToggleDir(group.id, node.path),
           })
         }
         const entry = node.entry
         if (entry === undefined) return null
-        return h(ChangeRow, {
+        return h(MemoChangeRow, {
           key: changeIdentity(entry),
           t,
           entry,
           busy: props.busy,
           depth: row.depth,
           showFullPath: false,
-          onOpen: () => props.onOpen(entry),
-          onStage: () => props.onStage(entry),
-          onUnstage: () => props.onUnstage(entry),
-          onDiscard: () => props.onDiscard(entry),
+          onOpen: props.onOpen,
+          onStage: props.onStage,
+          onUnstage: props.onUnstage,
+          onDiscard: props.onDiscard,
         })
       })
     } else {
       rows = group.entries.map((entry) =>
-        h(ChangeRow, {
+        h(MemoChangeRow, {
           key: changeIdentity(entry),
           t,
           entry,
           busy: props.busy,
-          onOpen: () => props.onOpen(entry),
-          onStage: () => props.onStage(entry),
-          onUnstage: () => props.onUnstage(entry),
-          onDiscard: () => props.onDiscard(entry),
+          onOpen: props.onOpen,
+          onStage: props.onStage,
+          onUnstage: props.onUnstage,
+          onDiscard: props.onDiscard,
         }),
       )
     }
   }
 
   const actions: ReactNode[] = []
-  if (group.id === 'worktree' && props.onDiscardAll !== undefined) {
+  if (group.id === 'worktree' && props.hasDiscardable) {
     actions.push(
       h(IconButton, {
         key: 'discardAll',
@@ -1256,7 +1481,7 @@ function ChangeGroupSection(props: ChangeGroupProps): ReactNode {
         glyph: IconDiscard,
         danger: true,
         disabled: props.busy,
-        onClick: props.onDiscardAll,
+        onClick: () => props.onDiscardAll(group),
       }),
     )
   }
@@ -1267,7 +1492,7 @@ function ChangeGroupSection(props: ChangeGroupProps): ReactNode {
         label: `${t('action.stageAll')}: ${label}`,
         glyph: IconPlus,
         disabled: props.busy,
-        onClick: props.onStageAll,
+        onClick: () => props.onStageAll(group),
       }),
     )
   }
@@ -1278,7 +1503,7 @@ function ChangeGroupSection(props: ChangeGroupProps): ReactNode {
         label: `${t('action.unstageAll')}: ${label}`,
         glyph: IconMinus,
         disabled: props.busy,
-        onClick: props.onUnstageAll,
+        onClick: () => props.onUnstageAll(group),
       }),
     )
   }
@@ -1294,7 +1519,7 @@ function ChangeGroupSection(props: ChangeGroupProps): ReactNode {
           type: 'button',
           className: 'git-scm-row-open',
           'aria-expanded': expanded,
-          onClick: props.onToggle,
+          onClick: () => props.onToggle(group.id),
         },
         dom(
           'span',
@@ -1313,6 +1538,10 @@ function ChangeGroupSection(props: ChangeGroupProps): ReactNode {
   )
 }
 
+const MemoChangeGroupSection = safeMemo(ChangeGroupSection)
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>()
+
 interface RepositorySectionProps {
   readonly t: GitScmTranslate
   readonly snapshot: GitRepositorySnapshot
@@ -1321,32 +1550,97 @@ interface RepositorySectionProps {
 }
 
 function RepositorySection(props: RepositorySectionProps): ReactNode {
-  const { t, snapshot, store } = props
+  const { t, snapshot, store, onRequestDiscard } = props
   const repoId = snapshot.repoId
-  const state = store.getSnapshot()
-  const expanded = store.isRepositoryExpanded(repoId)
-  const busy = store.isBusy(repoId)
+  const slice = useStoreSelector(
+    store,
+    (state) => ({
+      expanded: state.collapsedRepositories[repoId] !== true,
+      busy: state.busy[repoId] === true,
+      error: state.repositoryErrors[repoId] ?? null,
+      listing: (state.changeListing ?? 'list') as GitCommitFileListing,
+      collapsedConflicted: state.collapsedGroups[groupKey(repoId, 'conflicted')] === true,
+      collapsedStaged: state.collapsedGroups[groupKey(repoId, 'staged')] === true,
+      collapsedWorktree: state.collapsedGroups[groupKey(repoId, 'worktree')] === true,
+      collapsedUntracked: state.collapsedGroups[groupKey(repoId, 'untracked')] === true,
+      collapsedChangeDirs: state.collapsedChangeDirs,
+    }),
+    shallowEqualRecord,
+  )
+  const { expanded, busy, listing } = slice
   const branch = branchLabel(snapshot)
   const groups = useMemo(() => groupChanges(snapshot.changes), [snapshot.changes])
-  const error = store.errorDisplayOf(repoId)
+  const error = useMemo(
+    () => (slice.error === null ? null : describeError(slice.error)),
+    [slice.error],
+  )
   const total = changeCount(snapshot.changes)
-  const listing: GitCommitFileListing = state.changeListing ?? 'list'
 
-  const requestDiscard = (paths: readonly string[]): void => {
-    const allowed = discardablePaths(snapshot.changes, paths)
-    if (allowed.length > 0) props.onRequestDiscard(repoId, allowed)
-  }
+  const requestDiscard = useCallback(
+    (paths: readonly string[]): void => {
+      const allowed = discardablePaths(snapshot.changes, paths)
+      if (allowed.length > 0) onRequestDiscard(repoId, allowed)
+    },
+    [snapshot.changes, onRequestDiscard, repoId],
+  )
 
-  const collapsedDirsFor = (groupId: GitChangeGroupId): ReadonlySet<string> => {
-    const map = state.collapsedChangeDirs ?? {}
-    const prefix = `${repoId}\u0000${groupId}\u0000`
-    const out = new Set<string>()
+  const collapsedDirsByGroup = useMemo(() => {
+    const map = slice.collapsedChangeDirs
+    const out: Record<GitChangeGroupId, ReadonlySet<string>> = {
+      conflicted: EMPTY_STRING_SET,
+      staged: EMPTY_STRING_SET,
+      worktree: EMPTY_STRING_SET,
+      untracked: EMPTY_STRING_SET,
+    }
+    if (map === undefined) return out
+    const repoPrefix = `${repoId}\u0000`
+    const buckets: Partial<Record<GitChangeGroupId, Set<string>>> = {}
     for (const key of Object.keys(map)) {
-      if (key.startsWith(prefix) && map[key] === true) {
-        out.add(key.slice(prefix.length))
+      if (map[key] !== true || !key.startsWith(repoPrefix)) continue
+      const rest = key.slice(repoPrefix.length)
+      const sep = rest.indexOf('\u0000')
+      if (sep < 0) continue
+      const groupId = rest.slice(0, sep) as GitChangeGroupId
+      if (groupId !== 'conflicted' && groupId !== 'staged' && groupId !== 'worktree' && groupId !== 'untracked') {
+        continue
       }
+      let set = buckets[groupId]
+      if (set === undefined) {
+        set = new Set<string>()
+        buckets[groupId] = set
+      }
+      set.add(rest.slice(sep + 1))
+    }
+    for (const id of ['conflicted', 'staged', 'worktree', 'untracked'] as const) {
+      if (buckets[id] !== undefined) out[id] = buckets[id]!
     }
     return out
+  }, [slice.collapsedChangeDirs, repoId])
+
+  const onDraft = useCallback((message: string) => store.setDraft(repoId, message), [store, repoId])
+  const onCommit = useCallback(() => store.commit(repoId), [store, repoId])
+  const onStageAllAndCommit = useCallback(() => store.stageAllAndCommit(repoId), [store, repoId])
+  const onToggleGroup = useCallback((groupId: GitChangeGroupId) => store.toggleGroup(repoId, groupId), [store, repoId])
+  const onToggleDir = useCallback(
+    (groupId: GitChangeGroupId, dirPath: string) => store.toggleChangeDir(repoId, groupId, dirPath),
+    [store, repoId],
+  )
+  const onStageAll = useCallback((group: GitChangeGroup) => store.stage(repoId, groupPaths(group)), [store, repoId])
+  const onUnstageAll = useCallback((group: GitChangeGroup) => store.unstage(repoId, groupPaths(group)), [store, repoId])
+  const onDiscardAll = useCallback((group: GitChangeGroup) => requestDiscard(groupPaths(group)), [requestDiscard])
+  const onOpenEntry = useCallback(
+    (entry: GitChangeEntry) => store.openDiff(repoId, entry.path, entry.area),
+    [store, repoId],
+  )
+  const onStageEntry = useCallback((entry: GitChangeEntry) => store.stage(repoId, [entry.path]), [store, repoId])
+  const onUnstageEntry = useCallback((entry: GitChangeEntry) => store.unstage(repoId, [entry.path]), [store, repoId])
+  const onDiscardEntry = useCallback((entry: GitChangeEntry) => requestDiscard([entry.path]), [requestDiscard])
+
+  const groupExpanded = (id: GitChangeGroupId): boolean => {
+    if (id === 'conflicted') return !slice.collapsedConflicted
+    if (id === 'staged') return !slice.collapsedStaged
+    if (id === 'worktree') return !slice.collapsedWorktree
+    return !slice.collapsedUntracked
   }
 
   const body = expanded
@@ -1357,58 +1651,35 @@ function RepositorySection(props: RepositorySectionProps): ReactNode {
           store,
           t,
           snapshot,
-          draft: store.draftOf(repoId),
           busy,
-          onDraft: (message) => {
-            store.setDraft(repoId, message)
-          },
-          onCommit: () => {
-            store.commit(repoId)
-          },
-          onStageAllAndCommit: () => {
-            store.stageAllAndCommit(repoId)
-          },
+          onDraft,
+          onCommit,
+          onStageAllAndCommit,
         }),
         error === null ? null : h(ErrorNotice, { display: error, t }),
         groups.length === 0
           ? dom('div', { className: 'git-scm-notice' }, t('state.clean'))
           : groups.map((group) => {
-              const allGroupPaths = groupPaths(group)
               const hasDiscardable =
-                group.id === 'worktree' && discardablePaths(snapshot.changes, allGroupPaths).length > 0
-              return h(ChangeGroupSection, {
+                group.id === 'worktree' && discardablePaths(snapshot.changes, groupPaths(group)).length > 0
+              return h(MemoChangeGroupSection, {
                 key: group.id,
                 t,
                 group,
-                expanded: store.isGroupExpanded(repoId, group.id),
+                expanded: groupExpanded(group.id),
                 busy,
                 listing,
-                collapsedDirs: collapsedDirsFor(group.id),
-                onToggle: () => {
-                  store.toggleGroup(repoId, group.id)
-                },
-                onToggleDir: (dirPath) => {
-                  store.toggleChangeDir(repoId, group.id, dirPath)
-                },
-                onStageAll: () => {
-                  store.stage(repoId, allGroupPaths)
-                },
-                onUnstageAll: () => {
-                  store.unstage(repoId, allGroupPaths)
-                },
-                onDiscardAll: hasDiscardable ? () => requestDiscard(allGroupPaths) : undefined,
-                onOpen: (entry) => {
-                  store.openDiff(repoId, entry.path, entry.area)
-                },
-                onStage: (entry) => {
-                  store.stage(repoId, [entry.path])
-                },
-                onUnstage: (entry) => {
-                  store.unstage(repoId, [entry.path])
-                },
-                onDiscard: (entry) => {
-                  requestDiscard([entry.path])
-                },
+                collapsedDirs: collapsedDirsByGroup[group.id],
+                hasDiscardable,
+                onToggle: onToggleGroup,
+                onToggleDir,
+                onStageAll,
+                onUnstageAll,
+                onDiscardAll,
+                onOpen: onOpenEntry,
+                onStage: onStageEntry,
+                onUnstage: onUnstageEntry,
+                onDiscard: onDiscardEntry,
               })
             }),
       )
@@ -1474,6 +1745,8 @@ function RepositorySection(props: RepositorySectionProps): ReactNode {
   )
 }
 
+const MemoRepositorySection = safeMemo(RepositorySection)
+
 // ── Diff panel & file selector ───────────────────────────────────────────────
 
 export interface DiffPanelProps {
@@ -1500,14 +1773,25 @@ export function gapKey(rev: string, path: string, gap: GitHunkGap): string {
   return [rev, path, String(gap.oldStart), String(gap.newStart), String(gap.count)].join('\u0000')
 }
 
+const SHOW_FILE_LINES_CACHE =
+  typeof WeakMap === 'function' ? new WeakMap<GitShowFileValue, readonly string[]>() : null
+
+function linesOfShowFile(file: GitShowFileValue): readonly string[] {
+  const cached = SHOW_FILE_LINES_CACHE?.get(file)
+  if (cached !== undefined) return cached
+  const lines = file.text.split('\n')
+  SHOW_FILE_LINES_CACHE?.set(file, lines)
+  return lines
+}
+
 function gapSlices(
   gap: GitHunkGap,
   before: GitShowFileValue,
   after: GitShowFileValue,
 ): { readonly old: readonly string[]; readonly next: readonly string[] } | null {
   if (before.truncated || after.truncated) return null
-  const old = before.text.split('\n').slice(gap.oldStart - 1, gap.oldStart - 1 + gap.count)
-  const next = after.text.split('\n').slice(gap.newStart - 1, gap.newStart - 1 + gap.count)
+  const old = linesOfShowFile(before).slice(gap.oldStart - 1, gap.oldStart - 1 + gap.count)
+  const next = linesOfShowFile(after).slice(gap.newStart - 1, gap.newStart - 1 + gap.count)
   if (old.length < gap.count || next.length < gap.count) return null
   return { old, next }
 }
@@ -1758,40 +2042,150 @@ function partnerOf(rows: readonly GitDiffRow[], index: number): number {
   return -1
 }
 
-function unitRows(rows: readonly GitDiffRow[], context: DiffRowContext): readonly RenderedDiffRow[] {
-  const out: RenderedDiffRow[] = []
+/**
+ * Compute intra-line diffs once per modified pair, keyed by the pair's lower
+ * row index so the deleted and added halves share a single `inlineDiff` call.
+ */
+export function computeInlineDiffs(
+  rows: readonly GitDiffRow[],
+  diffFn: (oldText: string, newText: string) => GitInlineDiff = inlineDiff,
+): ReadonlyMap<number, GitInlineDiff> {
+  const out = new Map<number, GitInlineDiff>()
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]
+    if (row === undefined || row.kind !== 'mod') continue
+    const partner = partnerOf(rows, index)
+    if (partner < 0) continue
+    const pairKey = index < partner ? index : partner
+    if (out.has(pairKey)) continue
+    const isDelSide = row.modSide !== undefined ? row.modSide === 'del' : index < partner
+    const removed = isDelSide ? row : rows[partner]
+    const added = isDelSide ? rows[partner] : row
+    if (removed === undefined || added === undefined) continue
+    out.set(pairKey, diffFn(removed.text, added.text))
+  }
+  return out
+}
+
+interface PreparedDiffRow {
+  readonly key: string
+  readonly index: number
+  readonly kind: GitDiffRow['kind']
+  readonly oldLine: number | null
+  readonly newLine: number | null
+  readonly marker: string
+  readonly text: string
+  readonly long: boolean
+  readonly segments: readonly GitInlineSegment[] | null
+  readonly contentClass: string
+  /** Precomputed body for short lines (`!long`). */
+  readonly staticBody: ReactNode | null
+  /** Lazy cache for long lines keyed by mode (`folded` | `unfolded` | `wrapped`). */
+  readonly variants: {
+    folded?: ReactNode
+    unfolded?: ReactNode
+    wrapped?: ReactNode
+  } | null
+}
+
+function prepareDiffRows(
+  rows: readonly GitDiffRow[],
+  inlineDiffs: ReadonlyMap<number, GitInlineDiff>,
+  lang: string | undefined,
+  t: GitScmTranslate,
+): readonly PreparedDiffRow[] {
+  const staticCtx: DiffRowContext = {
+    lang,
+    wordWrap: false,
+    unfolded: EMPTY_NUMBER_SET,
+    onToggleFold: NOOP_FOLD,
+    t,
+  }
+  const out: PreparedDiffRow[] = []
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index]
     if (row === undefined) continue
     const partner = partnerOf(rows, index)
     if (row.kind !== 'mod' || partner < 0) {
+      const long = row.text.length > LONG_LINE_THRESHOLD
       out.push({
         key: String(index),
+        index,
         kind: row.kind,
         oldLine: row.oldLine,
         newLine: row.newLine,
         marker: diffMarker(row.kind),
-        body: diffContent(row.text, index, context),
+        text: row.text,
+        long,
+        segments: null,
+        contentClass: 'git-scm-diff-content',
+        staticBody: long ? null : diffContent(row.text, index, staticCtx),
+        variants: long ? {} : null,
       })
       continue
     }
     const isDelSide = row.modSide !== undefined ? row.modSide === 'del' : index < partner
-    const removed = isDelSide ? row : rows[partner]
-    const added = isDelSide ? rows[partner] : row
-    if (removed === undefined || added === undefined) continue
-    const diff = inlineDiff(removed.text, added.text)
+    const pairKey = index < partner ? index : partner
+    const diff = inlineDiffs.get(pairKey)
+    if (diff === undefined) continue
+    const segments = isDelSide ? diff.old : diff.next
+    const text = segments.map((segment) => segment.text).join('')
+    const long = text.length > LONG_LINE_THRESHOLD
+    const contentClass = isDelSide ? 'git-scm-diff-content' : 'git-scm-diff-content git-scm-diff-content--add'
     out.push({
       key: String(index),
+      index,
       kind: isDelSide ? 'mod' : 'add',
       oldLine: row.oldLine,
       newLine: row.newLine,
       marker: isDelSide ? diffMarker('mod') : '+',
-      body: pairedContent(
-        isDelSide ? diff.old : diff.next,
-        index,
-        isDelSide ? 'git-scm-diff-content' : 'git-scm-diff-content git-scm-diff-content--add',
-        context,
-      ),
+      text,
+      long,
+      segments,
+      contentClass,
+      staticBody: long ? null : pairedContent(segments, index, contentClass, staticCtx),
+      variants: long ? {} : null,
+    })
+  }
+  return out
+}
+
+const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set<number>()
+const NOOP_FOLD = (_index: number): void => {}
+
+function resolvePreparedRows(
+  prepared: readonly PreparedDiffRow[],
+  context: DiffRowContext,
+): readonly RenderedDiffRow[] {
+  const out: RenderedDiffRow[] = []
+  for (const item of prepared) {
+    let body: ReactNode
+    if (!item.long) {
+      body = item.staticBody
+    } else {
+      const variantKey: 'wrapped' | 'unfolded' | 'folded' = context.wordWrap
+        ? 'wrapped'
+        : context.unfolded.has(item.index)
+          ? 'unfolded'
+          : 'folded'
+      const cached = item.variants?.[variantKey]
+      if (cached !== undefined) {
+        body = cached
+      } else {
+        body =
+          item.segments !== null
+            ? pairedContent(item.segments, item.index, item.contentClass, context)
+            : diffContent(item.text, item.index, context)
+        if (item.variants !== null) item.variants[variantKey] = body
+      }
+    }
+    out.push({
+      key: item.key,
+      kind: item.kind,
+      oldLine: item.oldLine,
+      newLine: item.newLine,
+      marker: item.marker,
+      body,
     })
   }
   return out
@@ -2153,7 +2547,8 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
   const parsed = useMemo(() => {
     const lines = value !== null && !value.binary ? parseUnifiedDiff(value.text) : []
     const rows = pairMods(lines)
-    const gaps = truncated || rev === null ? [] : hunkGaps(lines)
+    const gaps = truncated || rev === null ? [] : hunkGaps(rows)
+    const inlineDiffs = computeInlineDiffs(rows)
     let addedCount = 0
     let deletedCount = 0
     for (const line of lines) {
@@ -2168,10 +2563,10 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
       .map((gap, position) => ({ gap, position, at: starts[position] ?? -1 }))
       .filter((entry) => entry.at >= 0)
       .sort((left, right) => left.at - right.at)
-    return { lines, rows, gaps, addedCount, deletedCount, ordered }
+    return { lines, rows, gaps, inlineDiffs, addedCount, deletedCount, ordered }
   }, [value, truncated, rev])
 
-  const { lines, rows, addedCount, deletedCount, ordered } = parsed
+  const { lines, rows, inlineDiffs, addedCount, deletedCount, ordered } = parsed
 
   const [unfolded, setUnfolded] = useState<ReadonlySet<number>>(() => new Set<number>())
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(props.expandedGaps ?? []))
@@ -2198,9 +2593,13 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
     if (rev !== null) props.onExpandGap?.(rev, revBefore, diff.path)
   }
 
+  const preparedRows = useMemo(
+    () => prepareDiffRows(rows, inlineDiffs, lang, t),
+    [rows, inlineDiffs, lang, t],
+  )
   const rendered = useMemo(
-    () => unitRows(rows, { lang, wordWrap, unfolded, onToggleFold, t }),
-    [rows, lang, wordWrap, unfolded, onToggleFold, t],
+    () => resolvePreparedRows(preparedRows, { lang, wordWrap, unfolded, onToggleFold, t }),
+    [preparedRows, lang, wordWrap, unfolded, onToggleFold, t],
   )
   const gapContext: DiffGapContext = {
     t,
@@ -2364,6 +2763,19 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
   )
 }
 
+const MemoDiffPanel = safeMemo(DiffPanel)
+
+interface MainPaneProps {
+  readonly hidden: boolean
+  readonly renderContent: () => readonly ReactNode[]
+}
+
+function MainPane(props: MainPaneProps): ReactNode {
+  return dom('div', { className: 'git-scm-main', hidden: props.hidden }, ...props.renderContent())
+}
+
+const MemoMainPane = safeMemo(MainPane, (prev, next) => prev.hidden && next.hidden)
+
 /** One pending Stage-3 / Stage-5 dialog. */
 export type GitScmPendingAction =
   | { readonly kind: 'new-branch'; readonly repoId: string; readonly startOptions: readonly string[] }
@@ -2401,13 +2813,38 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
   const tabInfo = useTabInfo()
   const signal = tabInfo.tab.signal
   const store = useMemo(
-    () => acquireStore(props.sessionId, props.fetcher, signal, props.remote),
+    () => acquireSessionStore(props.sessionId, props.fetcher, signal, props.remote),
     [props.sessionId, props.fetcher, signal, props.remote],
   )
-  const state = useStoreState(store)
+  const state = useStoreSelector(
+    store,
+    (s) => ({
+      loaded: s.loaded,
+      discovering: s.discovering,
+      live: s.live,
+      workspaceRoot: s.workspaceRoot,
+      repositories: s.repositories,
+      scanTruncated: s.scanTruncated,
+      error: s.error,
+      browse: s.browse,
+      diff: s.diff,
+      showFiles: s.showFiles,
+      diffWordWrap: s.diffWordWrap,
+      busy: s.busy,
+      repositoryErrors: s.repositoryErrors,
+      remoteOperations: s.remoteOperations,
+      initializing: s.initializing,
+      refreshIntervalMs: s.refreshIntervalMs,
+    }),
+    shallowEqualRecord,
+  )
 
   useEffect(() => {
-    if (state.loaded) store.refresh()
+    ensureGitScmStyles()
+  }, [])
+
+  useEffect(() => {
+    if (store.getSnapshot().loaded) store.refresh()
   }, [store])
 
   const [discard, setDiscard] = useState<GitScmDiscardRequest | null>(null)
@@ -2422,9 +2859,14 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
   const t = props.t
 
   useEffect(() => {
+    retainSessionStore(props.sessionId, store)
     store.start()
     store.resumeBrowse()
-  }, [store])
+    return () => {
+      store.abort()
+      releaseSessionStore(props.sessionId, store)
+    }
+  }, [props.sessionId, store])
 
   useEffect(() => {
     const doc = typeof document === 'undefined' ? undefined : document
@@ -2434,8 +2876,6 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
     store.setPageVisible(doc.hidden !== true)
     return () => doc.removeEventListener('visibilitychange', onVisibility)
   }, [store])
-
-  useEffect(() => () => store.abort(), [store])
 
   const onCancelDiscard = useCallback(() => {
     setDiscard(null)
@@ -2602,7 +3042,7 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
       {},
       state.scanTruncated ? dom('div', { className: 'git-scm-notice' }, t('state.scanTruncated')) : null,
       state.repositories.map((snapshot) =>
-        h(RepositorySection, {
+        h(MemoRepositorySection, {
           key: snapshot.repoId,
           t,
           snapshot,
@@ -2841,89 +3281,130 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
           countOf,
         })
 
+  const onToggleDiffWordWrap = useCallback(() => {
+    store.toggleDiffWordWrap()
+  }, [store])
+
+  const onCloseDiff = useCallback(() => {
+    store.closeDiff()
+  }, [store])
+
+  const onExpandDiffGap = useCallback(
+    (rev: string, parent: string | null, path: string) => {
+      const repoId = store.getSnapshot().browse.repoId
+      if (repoId !== null) {
+        store.showFile(repoId, rev, path)
+        if (parent !== null && parent !== rev) store.showFile(repoId, parent, path)
+      }
+    },
+    [store],
+  )
+
+  const onSelectDiffFile = useCallback(
+    (path: string) => {
+      const current = store.getSnapshot().diff
+      if (current === null) return
+      if (current.commit !== null) {
+        const repoId = store.getSnapshot().browse.repoId ?? current.repoId
+        store.openCommitDiff(repoId, current.commit, path)
+        return
+      }
+      if (current.area !== null) {
+        store.openDiff(current.repoId, path, current.area)
+      }
+    },
+    [store],
+  )
+
+  const onDiffStage = useMemo(
+    () =>
+      diff !== null && diff.commit === null && diff.area === 'worktree'
+        ? () => store.stage(diff.repoId, [diff.path])
+        : undefined,
+    [diff, store],
+  )
+
+  const onDiffUnstage = useMemo(
+    () =>
+      diff !== null && diff.commit === null && diff.area === 'staged'
+        ? () => store.unstage(diff.repoId, [diff.path])
+        : undefined,
+    [diff, store],
+  )
+
+  const onDiffDiscard = useMemo(
+    () =>
+      diff !== null &&
+      diff.commit === null &&
+      currentDiffEntry !== undefined &&
+      canDiscard(currentDiffEntry) &&
+      diffRepo !== null
+        ? () => {
+            const allowed = discardablePaths(diffRepo.changes, [diff.path])
+            if (allowed.length > 0) onRequestDiscard(diff.repoId, allowed)
+          }
+        : undefined,
+    [diff, currentDiffEntry, diffRepo, onRequestDiscard],
+  )
+
+  const isPanelBusy =
+    state.discovering ||
+    browse.historyPhase === 'loading' ||
+    browse.refsPhase === 'loading' ||
+    browse.outputPhase === 'loading' ||
+    browse.stashPhase === 'loading'
+
+  const renderMainContent = (): readonly ReactNode[] => [
+    h(TitleBar, {
+      t,
+      busy: isPanelBusy,
+      live: state.live,
+      workspaceRoot: state.workspaceRoot,
+      onRefresh: () => {
+        if (browse.view === 'changes') store.refresh()
+        else store.refreshBrowse()
+      },
+      onExpandAll: () => {
+        store.setAllExpanded(true)
+      },
+      onCollapseAll: () => {
+        store.setAllExpanded(false)
+      },
+      treeActionsApply: browse.view === 'changes',
+      refreshIntervalMs: state.refreshIntervalMs,
+      onRefreshInterval: (ms) => {
+        store.setRefreshInterval(ms)
+      },
+    }),
+    switchRow,
+    browse.view === 'changes' ? null : repositoryPicker(),
+    dom('div', { className: 'git-scm-scroll' }, browse.view === 'changes' ? changes() : browseBody()),
+  ]
+
   return dom(
     'div',
     { className: 'git-scm-root' },
-    dom('style', {}, GIT_SCM_CSS),
     diff !== null
-      ? h(DiffPanel, {
+      ? h(MemoDiffPanel, {
           t,
           diff,
           showFiles: state.showFiles,
           siblingFiles: diff.commit === null ? diffSiblingFiles : undefined,
           wordWrap: state.diffWordWrap === true,
-          onToggleWordWrap: () => {
-            store.toggleDiffWordWrap()
-          },
-          busy: store.isBusy(diff.repoId),
-          onStage:
-            diff.commit === null && diff.area === 'worktree'
-              ? () => store.stage(diff.repoId, [diff.path])
-              : undefined,
-          onUnstage:
-            diff.commit === null && diff.area === 'staged'
-              ? () => store.unstage(diff.repoId, [diff.path])
-              : undefined,
-          onDiscard:
-            diff.commit === null &&
-            currentDiffEntry !== undefined &&
-            canDiscard(currentDiffEntry) &&
-            diffRepo !== null
-              ? () => {
-                  const allowed = discardablePaths(diffRepo.changes, [diff.path])
-                  if (allowed.length > 0) onRequestDiscard(diff.repoId, allowed)
-                }
-              : undefined,
-          onBack: () => {
-            store.closeDiff()
-          },
-          onExpandGap: (rev, parent, path) => {
-            const repoId = repoIdOf()
-            if (repoId !== null) {
-              store.showFile(repoId, rev, path)
-              if (parent !== null && parent !== rev) store.showFile(repoId, parent, path)
-            }
-          },
-          onSelectFile: (path) => {
-            if (diff.commit !== null) {
-              const repoId = repoIdOf() ?? diff.repoId
-              store.openCommitDiff(repoId, diff.commit, path)
-              return
-            }
-            if (diff.area !== null) {
-              store.openDiff(diff.repoId, path, diff.area)
-            }
-          },
+          onToggleWordWrap: onToggleDiffWordWrap,
+          busy: state.busy[diff.repoId] === true,
+          onStage: onDiffStage,
+          onUnstage: onDiffUnstage,
+          onDiscard: onDiffDiscard,
+          onBack: onCloseDiff,
+          onExpandGap: onExpandDiffGap,
+          onSelectFile: onSelectDiffFile,
         })
       : null,
-    dom(
-      'div',
-      { className: 'git-scm-main', hidden: diff !== null },
-      h(TitleBar, {
-        t,
-        busy: panelBusy(state),
-        live: state.live,
-        workspaceRoot: state.workspaceRoot,
-        onRefresh: () => {
-          if (browse.view === 'changes') store.refresh()
-          else store.refreshBrowse()
-        },
-        onExpandAll: () => {
-          store.setAllExpanded(true)
-        },
-        onCollapseAll: () => {
-          store.setAllExpanded(false)
-        },
-        treeActionsApply: browse.view === 'changes',
-        refreshIntervalMs: state.refreshIntervalMs,
-        onRefreshInterval: (ms) => {
-          store.setRefreshInterval(ms)
-        },
-      }),
-      switchRow,
-      browse.view === 'changes' ? null : repositoryPicker(),
-      dom('div', { className: 'git-scm-scroll' }, browse.view === 'changes' ? changes() : browseBody()),
-    ),
+    h(MemoMainPane, {
+      hidden: diff !== null,
+      renderContent: renderMainContent,
+    }),
     state.repositories.length === 0
       ? null
       : h(OutputDock, {

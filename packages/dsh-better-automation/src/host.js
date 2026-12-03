@@ -582,10 +582,17 @@ class SessionLineageTracker {
   }
 }
 
-class LiveSseHub {
+export class LiveSseHub {
   constructor() {
     /** sessionId -> Set<res> */
     this.clientsBySession = new Map();
+  }
+
+  hasSubscribers(sessionId) {
+    const exact = sessionId ? this.clientsBySession.get(sessionId) : null;
+    if (exact && exact.size > 0) return true;
+    const wild = this.clientsBySession.get('*');
+    return Boolean(wild && wild.size > 0);
   }
 
   subscribe(sessionId, res) {
@@ -603,16 +610,21 @@ class LiveSseHub {
   }
 
   publish(sessionId, event) {
+    if (!this.hasSubscribers(sessionId)) return;
     const frame = `data: ${JSON.stringify({ sessionId, ...event })}\n\n`;
-    for (const key of [sessionId, '*']) {
+    const keys = sessionId && sessionId !== '*' ? [sessionId, '*'] : ['*'];
+    for (const key of keys) {
       const set = this.clientsBySession.get(key);
-      if (!set) continue;
-      for (const res of set) {
+      if (!set || set.size === 0) continue;
+      for (const res of [...set]) {
         try {
           res.write(frame);
         } catch {
           set.delete(res);
         }
+      }
+      if (set.size === 0) {
+        this.clientsBySession.delete(key);
       }
     }
   }
@@ -1125,7 +1137,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     return snap;
   };
 
-  const publishOrchestrationCluster = async (seedSessionId, extraSessionIds = [], webScope = ctx) => {
+  const collectClusterSessionIds = (seedSessionId, extraSessionIds = []) => {
     const notifySet = new Set();
     if (seedSessionId) notifySet.add(seedSessionId);
     for (const sid of extraSessionIds) {
@@ -1145,7 +1157,23 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
         }
       }
     }
-    await Promise.all([...notifySet].map(async (sid) => {
+    return notifySet;
+  };
+
+  const hasClusterSubscribers = (seedSessionId, extraSessionIds = []) => {
+    if (sseHub.hasSubscribers(seedSessionId)) return true;
+    const clusterIds = collectClusterSessionIds(seedSessionId, extraSessionIds);
+    for (const sid of clusterIds) {
+      if (sseHub.hasSubscribers(sid)) return true;
+    }
+    return false;
+  };
+
+  const publishOrchestrationCluster = async (seedSessionId, extraSessionIds = [], webScope = ctx) => {
+    const notifySet = collectClusterSessionIds(seedSessionId, extraSessionIds);
+    const subscribedSids = [...notifySet].filter(sid => sseHub.hasSubscribers(sid));
+    if (subscribedSids.length === 0) return;
+    await Promise.all(subscribedSids.map(async (sid) => {
       const orch = await buildSessionOrchestration(sid, { webScope }).catch(() => getSyncSessionOrchestration(sid, webScope));
       sseHub.publish(sid, { type: 'orchestration/session', sessionOrchestration: orch });
     }));
@@ -1437,6 +1465,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     cancelPendingHandoff,
     buildSessionOrchestration,
     getSyncSessionOrchestration,
+    hasClusterSubscribers,
     publishOrchestrationCluster,
     scheduleClusterRefresh,
     clearClusterRefreshTimers,
@@ -1464,6 +1493,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
     cancelPendingHandoff,
     buildSessionOrchestration,
     getSyncSessionOrchestration,
+    hasClusterSubscribers,
     publishOrchestrationCluster,
     scheduleClusterRefresh,
     clearClusterRefreshTimers,
@@ -1509,12 +1539,14 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
           },
         });
       }
-      if (observed.shouldPublish && observed.rootSessionId) {
-        const rootSync = getSyncSessionOrchestration(observed.rootSessionId);
-        sseHub.publish(observed.rootSessionId, {
-          type: 'orchestration/session',
-          sessionOrchestration: rootSync,
-        });
+      if (observed.shouldPublish && observed.rootSessionId && hasClusterSubscribers(observed.rootSessionId)) {
+        if (sseHub.hasSubscribers(observed.rootSessionId)) {
+          const rootSync = getSyncSessionOrchestration(observed.rootSessionId);
+          sseHub.publish(observed.rootSessionId, {
+            type: 'orchestration/session',
+            sessionOrchestration: rootSync,
+          });
+        }
         scheduleClusterRefresh(observed.rootSessionId);
       }
     }, { global: true });
@@ -2149,20 +2181,24 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
         res.write(`data: ${JSON.stringify({ type: 'connected', sessionId })}\n\n`);
 
         const unsubscribe = sseHub.subscribe(sessionId, res);
+        let closed = false;
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          clearInterval(timer);
+          unsubscribe();
+        };
         const timer = setInterval(() => {
           try {
             res.write(': heartbeat\n\n');
           } catch {
-            clearInterval(timer);
-            unsubscribe();
+            cleanup();
           }
         }, 15_000);
         timer.unref?.();
 
-        req.on?.('close', () => {
-          clearInterval(timer);
-          unsubscribe();
-        });
+        req.on?.('close', cleanup);
+        res.on?.('close', cleanup);
       },
     });
 

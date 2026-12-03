@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createRafCoalescer } from '@local/dsh-better-shared/client';
 import {
   computeWholeBlockHoverPosition,
   resolveHoverAnnotationBlock,
@@ -168,13 +169,33 @@ function attachWholeShortcutListeners(preview, article, view, move, clear, cance
   };
 }
 
+function createWholeBlockMoveProcessor({ article, preview, panel, doc, view, buttonRef, lastBlockRef, clear, cancel, leave, setHover }) {
+  return (target, pointerType, buttons) => {
+    if (pointerType === 'touch' || buttons) return clear();
+    if (buttonRef.current?.contains(target)) return cancel();
+    if (panel.contains?.(target)) return clear();
+    const block = resolveHoverAnnotationBlock(target, article);
+    if (!block) return leave();
+    if (hasUncollapsedSelection(doc)) return clear();
+    cancel();
+    if (block === lastBlockRef.current) return undefined;
+    const next = computeWholeBlockHoverPosition(block, article, preview, panel, view);
+    if (!next) return clear();
+    lastBlockRef.current = block;
+    setHover(previous => isSameHover(previous, next) ? previous : next);
+    return undefined;
+  };
+}
+
 function useWholeBlockShortcut({ enabled, previewRef, panelRef, articleRef, buttonRef }) {
   const [hover, setHover] = useState(null);
+  const lastBlockRef = useRef(null);
   useEffect(() => {
     const preview = previewRef.current;
     const article = articleRef.current;
     const panel = panelRef.current;
     if (!enabled || !preview || !article || !panel) {
+      lastBlockRef.current = null;
       setHover(null);
       return;
     }
@@ -182,21 +203,27 @@ function useWholeBlockShortcut({ enabled, previewRef, panelRef, articleRef, butt
     const view = doc.defaultView;
     let timer;
     const cancel = () => { clearTimeout(timer); timer = undefined; };
-    const clear = () => { cancel(); setHover(null); };
-    const leave = () => { if (timer === undefined) timer = setTimeout(clear, 180); };
-    const move = event => {
-      if (event.pointerType === 'touch' || event.buttons) return clear();
-      if (buttonRef.current?.contains(event.target)) return cancel();
-      if (panel.contains?.(event.target)) return clear();
-      const block = resolveHoverAnnotationBlock(event.target, article);
-      if (!block) return leave();
-      if (hasUncollapsedSelection(doc)) return clear();
-      const next = computeWholeBlockHoverPosition(block, article, preview, panel, view);
-      if (!next) return clear();
+    const clear = () => {
+      moveCoalescer.cancel();
       cancel();
-      setHover(previous => isSameHover(previous, next) ? previous : next);
+      lastBlockRef.current = null;
+      setHover(null);
     };
-    return attachWholeShortcutListeners(preview, article, view, move, clear, cancel);
+    const leave = () => { if (timer === undefined) timer = setTimeout(clear, 180); };
+    const processMove = createWholeBlockMoveProcessor({
+      article, preview, panel, doc, view, buttonRef, lastBlockRef, clear, cancel, leave, setHover,
+    });
+    const moveCoalescer = createRafCoalescer(processMove);
+    const move = event => {
+      moveCoalescer.schedule(event.target, event.pointerType, event.buttons);
+      if (typeof requestAnimationFrame !== 'function') moveCoalescer.flush();
+    };
+    const cleanup = () => {
+      moveCoalescer.cancel();
+      cancel();
+      lastBlockRef.current = null;
+    };
+    return attachWholeShortcutListeners(preview, article, view, move, clear, cleanup);
   }, [enabled, previewRef, panelRef, articleRef, buttonRef]);
   return enabled ? hover : null;
 }
@@ -223,10 +250,20 @@ function revealAnnotationInScroller(scroller, rect) {
   if (rect.top < top || rect.bottom > bottom) scroller.scrollTop += rect.top - top;
 }
 
+function isEmptySelectionState(state) {
+  return !state.anchor && !state.error && !state.hasRange;
+}
+
 function reduceCollapsedSelection(previous, clearCollapsed) {
-  if (clearCollapsed) return {};
+  if (clearCollapsed) return isEmptySelectionState(previous) ? previous : {};
   if (!previous.hasRange) return previous;
   return previous.anchor ? { anchor: previous.anchor } : {};
+}
+
+function applyCapturedSelection(previous, next) {
+  const hasRange = Boolean(next.anchor || next.error);
+  if (!hasRange) return isEmptySelectionState(previous) ? previous : {};
+  return { ...next, hasRange: true };
 }
 
 function stripFloatingRangeFlag(previous) {
@@ -274,7 +311,7 @@ function useArticleSelection(articleRef) {
         setSelection(previous => reduceCollapsedSelection(previous, clearCollapsed));
         return;
       }
-      setSelection({ ...next, hasRange: Boolean(next.anchor || next.error) });
+      setSelection(previous => applyCapturedSelection(previous, next));
     };
     const onDocPointerDown = event => { if (!article.contains(event.target)) clearNextCollapse = false; };
     const onDocKeyDown = event => { if (event.key === 'Tab') clearNextCollapse = false; };
@@ -347,7 +384,11 @@ function useAnnotationJump(articleRef, previewRef, panelRef) {
     scrollAnnotationJumpIntoView(preview, panel, jump);
     const clearMark = () => block.removeAttribute('data-dbp-annotation-located');
     block.setAttribute('data-dbp-annotation-located', '');
-    const timer = setTimeout(clearMark, 1200);
+    const finishJump = () => {
+      clearMark();
+      setJump(current => (current === jump ? null : current));
+    };
+    const timer = setTimeout(finishJump, 1200);
     return () => {
       clearTimeout(timer);
       clearMark();

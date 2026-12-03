@@ -234,7 +234,15 @@ export function createLatexSearchPanel(t: (key: string) => string): (view: Edito
       countTimer = window.setTimeout(() => {
         countTimer = null;
         syncButtonsAndCount();
-      }, 30);
+      }, 50);
+    };
+
+    const flushCountNow = () => {
+      if (countTimer !== null) {
+        window.clearTimeout(countTimer);
+        countTimer = null;
+      }
+      syncButtonsAndCount();
     };
 
     const commitQuery = (patch?: Partial<{
@@ -255,7 +263,6 @@ export function createLatexSearchPanel(t: (key: string) => string): (view: Edito
         query = next;
         view.dispatch({ effects: setSearchQuery.of(next) });
       }
-      syncButtonsAndCount();
     };
 
     expandBtn.addEventListener('click', () => setReplaceOpen(!replaceOpen, !replaceOpen));
@@ -269,22 +276,22 @@ export function createLatexSearchPanel(t: (key: string) => string): (view: Edito
     prevBtn.addEventListener('click', () => {
       commitQuery();
       findPrevious(view);
-      syncButtonsAndCount();
+      flushCountNow();
     });
     nextBtn.addEventListener('click', () => {
       commitQuery();
       findNext(view);
-      syncButtonsAndCount();
+      flushCountNow();
     });
     replaceOneBtn.addEventListener('click', () => {
       commitQuery();
       replaceNext(view);
-      syncButtonsAndCount();
+      flushCountNow();
     });
     replaceAllBtn.addEventListener('click', () => {
       commitQuery();
       replaceAll(view);
-      syncButtonsAndCount();
+      flushCountNow();
     });
     closeBtn.addEventListener('click', () => {
       closeSearchPanel(view);
@@ -304,13 +311,13 @@ export function createLatexSearchPanel(t: (key: string) => string): (view: Edito
           commitQuery();
           if (event.shiftKey) findPrevious(view);
           else findNext(view);
-          syncButtonsAndCount();
+          flushCountNow();
         } else if (event.target === replaceInput) {
           event.preventDefault();
           commitQuery();
           if (event.metaKey || event.ctrlKey || event.altKey) replaceAll(view);
           else replaceNext(view);
-          syncButtonsAndCount();
+          flushCountNow();
         }
       }
     });
@@ -322,7 +329,7 @@ export function createLatexSearchPanel(t: (key: string) => string): (view: Edito
       top: true,
       mount() {
         searchInput.select();
-        syncButtonsAndCount();
+        flushCountNow();
       },
       update(update: ViewUpdate) {
         let queryChanged = false;
@@ -338,9 +345,9 @@ export function createLatexSearchPanel(t: (key: string) => string): (view: Edito
             }
           }
         }
-        if (queryChanged || update.selectionSet) {
-          syncButtonsAndCount();
-        } else if (update.docChanged) {
+        if (queryChanged) {
+          flushCountNow();
+        } else if (update.docChanged || update.selectionSet) {
           scheduleCount();
         }
       },

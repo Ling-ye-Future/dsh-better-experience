@@ -130,9 +130,14 @@ export function apply(ctx, rawConfig) {
   if (typeof ctx?.inject !== 'function') return;
 
   const lastAutoSeqBySession = new Map();
+  const inFlightAutoBySession = new Map();
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
       lastAutoSeqBySession.clear();
+      for (const entry of inFlightAutoBySession.values()) {
+        try { entry.controller.abort(); } catch {}
+      }
+      inFlightAutoBySession.clear();
     }, 'dsh-agent-toolkit: clear session sequence cache');
   }
 
@@ -152,22 +157,30 @@ export function apply(ctx, rawConfig) {
         const seqKey = `${session.seq ?? '0'}`;
         if (lastAutoSeqBySession.get(sessionId) !== seqKey) {
           setBoundedMap(lastAutoSeqBySession, sessionId, seqKey);
-          let timeoutHandle;
-          try {
-            await Promise.race([
-              createCheckpoint(cwd, sessionId, {
-                kind: 'auto',
-                label: `Auto snapshot (seq ${seqKey})`,
-                maxCheckpoints: cfg.maxCheckpointsPerSession,
-                dedupeIfUnchanged: true,
-              }).catch(() => {}),
-              new Promise((resolve) => {
-                timeoutHandle = setTimeout(resolve, 2500);
-                timeoutHandle.unref?.();
-              }),
-            ]);
-          } finally {
-            if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+          const existingFlight = inFlightAutoBySession.get(sessionId);
+          if (existingFlight && existingFlight.seqKey === seqKey) {
+            await existingFlight.promise;
+          } else {
+            if (existingFlight) {
+              try { existingFlight.controller.abort(); } catch {}
+            }
+            const controller = new AbortController();
+            const timeoutHandle = setTimeout(() => controller.abort(), 2500);
+            timeoutHandle.unref?.();
+            const promise = createCheckpoint(cwd, sessionId, {
+              kind: 'auto',
+              label: `Auto snapshot (seq ${seqKey})`,
+              maxCheckpoints: cfg.maxCheckpointsPerSession,
+              dedupeIfUnchanged: true,
+              signal: controller.signal,
+            }).catch(() => {}).finally(() => {
+              clearTimeout(timeoutHandle);
+              if (inFlightAutoBySession.get(sessionId)?.promise === promise) {
+                inFlightAutoBySession.delete(sessionId);
+              }
+            });
+            inFlightAutoBySession.set(sessionId, { seqKey, controller, promise });
+            await promise;
           }
         }
       }
@@ -336,7 +349,7 @@ export function apply(ctx, rawConfig) {
     const sseClientsBySession = new Map();
     let runSeq = 0;
 
-    const serializeRun = (run) => {
+    const serializeRunMeta = (run) => {
       if (!run) return null;
       return {
         id: run.id,
@@ -346,7 +359,6 @@ export function apply(ctx, rawConfig) {
         title: run.title || '',
         status: run.status,
         route: run.route,
-        text: run.text,
         error: run.error || '',
         suggestedMeta: run.suggestedMeta || null,
         startedAt: run.startedAt,
@@ -354,10 +366,21 @@ export function apply(ctx, rawConfig) {
       };
     };
 
-    const publishRunEvent = (sessionId, run) => {
+    const serializeRun = (run) => {
+      if (!run) return null;
+      return {
+        ...serializeRunMeta(run),
+        text: run.text,
+      };
+    };
+
+    const publishRunEvent = (sessionId, run, { delta } = {}) => {
       const clients = sseClientsBySession.get(sessionId);
       if (!clients || clients.size === 0) return;
-      const frame = `data: ${JSON.stringify({ type: 'toolkit/run', run: serializeRun(run) })}\n\n`;
+      const payload = typeof delta === 'string'
+        ? { type: 'toolkit/run', run: serializeRunMeta(run), delta }
+        : { type: 'toolkit/run', run: serializeRun(run) };
+      const frame = `data: ${JSON.stringify(payload)}\n\n`;
       for (const res of [...clients]) {
         try {
           res.write(frame);
@@ -394,12 +417,14 @@ export function apply(ctx, rawConfig) {
         suggestedMeta: null,
         startedAt: now,
         updatedAt: now,
+        updatedMs: Date.now(),
         controller,
       };
       setBoundedMap(runsById, id, run, 40);
       publishRunEvent(sessionId, run);
 
       let lastPushAt = 0;
+      let pushedText = '';
       void streamRoleLlm(webScope, {
         route,
         system,
@@ -410,11 +435,19 @@ export function apply(ctx, rawConfig) {
         purpose: `agent-toolkit:${kind}${mode ? `:${mode}` : ''}`,
         onDelta: (assembled) => {
           run.text = assembled;
-          run.updatedAt = new Date().toISOString();
           const tNow = Date.now();
+          run.updatedAt = new Date(tNow).toISOString();
+          run.updatedMs = tNow;
           if (tNow - lastPushAt >= 70) {
             lastPushAt = tNow;
-            publishRunEvent(sessionId, run);
+            if (assembled.startsWith(pushedText)) {
+              const delta = assembled.slice(pushedText.length);
+              pushedText = assembled;
+              if (delta) publishRunEvent(sessionId, run, { delta });
+            } else {
+              pushedText = assembled;
+              publishRunEvent(sessionId, run);
+            }
           }
         },
       }).then((result) => {
@@ -427,12 +460,16 @@ export function apply(ctx, rawConfig) {
             run.suggestedMeta = extractSuggestedRuleMeta(run.text, fallbackTopic);
           }
         }
-        run.updatedAt = new Date().toISOString();
+        const tNow = Date.now();
+        run.updatedAt = new Date(tNow).toISOString();
+        run.updatedMs = tNow;
         publishRunEvent(sessionId, run);
       }).catch((err) => {
         run.status = controller.signal.aborted ? 'cancelled' : 'error';
         run.error = controller.signal.aborted ? '' : (err instanceof Error ? err.message : String(err));
-        run.updatedAt = new Date().toISOString();
+        const tNow = Date.now();
+        run.updatedAt = new Date(tNow).toISOString();
+        run.updatedMs = tNow;
         publishRunEvent(sessionId, run);
       });
 
@@ -462,6 +499,20 @@ export function apply(ctx, rawConfig) {
           sseClientsBySession.set(sessionId, clients);
         }
         clients.add(res);
+
+        // Catch up lazy-connecting clients with any active or just-settled runs for this session.
+        const nowMs = Date.now();
+        for (const run of runsById.values()) {
+          if (run.sessionId !== sessionId) continue;
+          if (run.status === 'running' || (nowMs - (run.updatedMs || 0)) <= 5000) {
+            try {
+              res.write(`data: ${JSON.stringify({ type: 'toolkit/run', run: serializeRun(run) })}\n\n`);
+            } catch {
+              clients.delete(res);
+              break;
+            }
+          }
+        }
 
         const cleanup = () => {
           clients.delete(res);

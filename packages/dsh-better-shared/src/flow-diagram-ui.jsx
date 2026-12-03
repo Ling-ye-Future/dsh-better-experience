@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { computeFlowLayoutRoutes, parseFlowDiagramSpec } from './flow-diagram-router.js';
 import {
   useCopyFeedback,
+  useDocumentVisible,
+  useElementInView,
   useHostDarkTheme,
   useModalFocusRestore,
   useModalInteractions,
@@ -69,11 +71,58 @@ function FlowNodeFileButton({ resolvedLink, openFile, errorLabel, onStatusMessag
   );
 }
 
-function FlowDiagramSurface({
+function createCaptionStore() {
+  let hoverTip = '';
+  let fileError = '';
+  const listeners = new Set();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    getOverride: () => fileError || hoverTip,
+    setHoverTip(next) {
+      const value = next || '';
+      if (hoverTip === value) return;
+      hoverTip = value;
+      notify();
+    },
+    setFileError(next) {
+      const value = next || '';
+      if (fileError === value) return;
+      fileError = value;
+      notify();
+    },
+    reset() {
+      if (!hoverTip && !fileError) return;
+      hoverTip = '';
+      fileError = '';
+      notify();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+const FlowBottomBar = memo(function FlowBottomBar({ store, fallbackDesc, tag }) {
+  const override = useSyncExternalStore(store.subscribe, store.getOverride, store.getOverride);
+  const captionText = override || fallbackDesc || '';
+  if (!captionText && !tag) return null;
+  return (
+    <div className="dbf-bottom-bar">
+      <span className="dbf-caption">{captionText}</span>
+      {tag && <span className="dbf-tag">{tag}</span>}
+    </div>
+  );
+});
+
+const FlowDiagramSurface = memo(function FlowDiagramSurface({
   graph,
   activeView,
   setActiveView,
   scale = 1,
+  zoomScaleRef,
   density = 'balanced',
   workspaceCwd,
   filePath,
@@ -85,6 +134,12 @@ function FlowDiagramSurface({
   const markerPrefix = useMemo(() => `dbf-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId]);
   const stageRef = useRef(null);
   const nodeRefs = useRef(new Map());
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const captionStore = useMemo(() => createCaptionStore(), []);
+  const docVisible = useDocumentVisible();
+  const inView = useElementInView(stageRef);
+  const animPaused = !docVisible || !inView;
   const isSpacious = density === 'spacious';
   const basePadRight = isSpacious ? 34 : 30;
   const basePadBottom = isSpacious ? 26 : 22;
@@ -94,8 +149,6 @@ function FlowDiagramSurface({
     stageH: 0,
     padBottom: basePadBottom,
   });
-  const [hoverTip, setHoverTip] = useState('');
-  const [fileError, setFileError] = useState('');
 
   const numCols = graph.columns.length;
   const views = graph.views;
@@ -118,7 +171,8 @@ function FlowDiagramSurface({
     const stageRect = stageEl.getBoundingClientRect();
     if (stageRect.width < 10) return;
 
-    const liveScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : (scale || 1);
+    const fallbackScale = zoomScaleRef?.current?.scale ?? scaleRef.current ?? 1;
+    const liveScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : (fallbackScale || 1);
     const invScale = liveScale > 0 ? 1 / liveScale : 1;
     const rects = new Map();
     let maxNodeBottom = 0;
@@ -174,12 +228,11 @@ function FlowDiagramSurface({
         padBottom: nextPadBottom,
       };
     });
-  }, [basePadBottom, density, graph.edges, nodeColLookup, numCols, scale]);
+  }, [basePadBottom, density, graph.edges, nodeColLookup, numCols, zoomScaleRef]);
 
   useEffect(() => {
-    setHoverTip('');
-    setFileError('');
-  }, [graph]);
+    captionStore.reset();
+  }, [captionStore, graph]);
 
   useEffect(() => {
     const stageEl = stageRef.current;
@@ -229,8 +282,6 @@ function FlowDiagramSurface({
   }, [activeView, isAllView, routeState.paths]);
 
   const showViewBar = views.length > 1 || Boolean(currentView?.badge);
-  const captionText = fileError || hoverTip || currentView?.desc || '';
-  const showBottomBar = Boolean(captionText || currentView?.tag);
   const colGapPx = isSpacious ? 52 : 36;
   const minColPx = isSpacious ? 192 : 168;
   const minStageWidth = numCols >= 3
@@ -269,6 +320,7 @@ function FlowDiagramSurface({
           ref={stageRef}
           className="dbf-stage"
           data-density={density}
+          data-anim-paused={animPaused ? 'true' : undefined}
           style={{
             minInlineSize: minStageWidth,
             paddingInlineEnd: `${basePadRight}px`,
@@ -307,8 +359,8 @@ function FlowDiagramSurface({
                     gridColumn: `${colIdx + 1}`,
                     gridRow: node.rowSpan > 1 ? `${node.row} / span ${node.rowSpan}` : `${node.row}`,
                   }}
-                  onMouseEnter={() => { if (node.tip) setHoverTip(node.tip); }}
-                  onMouseLeave={() => { if (node.tip) setHoverTip(''); }}
+                  onMouseEnter={() => { if (node.tip) captionStore.setHoverTip(node.tip); }}
+                  onMouseLeave={() => { if (node.tip) captionStore.setHoverTip(''); }}
                 >
                   <div className="dbf-node-head">
                     <span className="dbf-node-title">{node.title}</span>
@@ -327,7 +379,7 @@ function FlowDiagramSurface({
                         resolvedLink={resolvedLink}
                         openFile={openFile}
                         errorLabel={fileErrorLabel}
-                        onStatusMessage={setFileError}
+                        onStatusMessage={captionStore.setFileError}
                       />
                     </div>
                   )}
@@ -408,15 +460,14 @@ function FlowDiagramSurface({
         </div>
       </div>
 
-      {showBottomBar && (
-        <div className="dbf-bottom-bar">
-          <span className="dbf-caption">{captionText}</span>
-          {currentView?.tag && <span className="dbf-tag">{currentView.tag}</span>}
-        </div>
-      )}
+      <FlowBottomBar
+        store={captionStore}
+        fallbackDesc={currentView?.desc || ''}
+        tag={currentView?.tag}
+      />
     </div>
   );
-}
+});
 
 function FlowZoomModal({
   graph,
@@ -507,7 +558,7 @@ function FlowZoomModal({
               graph={graph}
               activeView={activeView}
               setActiveView={setActiveView}
-              scale={scaleReadout / 100}
+              zoomScaleRef={zoomRef}
               density="spacious"
               workspaceCwd={workspaceCwd}
               filePath={filePath}

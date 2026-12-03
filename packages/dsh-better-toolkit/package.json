@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-toolkit",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "Port of Claude Code /rewind checkpoints & /remember+/init memory, Codex /review workflows, and Antigravity /learn & /boost deep reasoning for DSH.",
   "type": "module",

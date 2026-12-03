@@ -109,36 +109,51 @@ export function loadLatexChunk<T = any>(chunkName: 'editor' | 'pdf', betterSideb
   return promise;
 }
 
-let cachedPdfWorkerUrlPromise: Promise<string> | null = null;
-let createdPdfWorkerBlobUrl: string | null = null;
+const PDF_WORKER_BLOB_URL_KEY = '__dshBetterLatexPdfWorkerBlobUrl__';
+const PDF_WORKER_PROMISE_KEY = '__dshBetterLatexPdfWorkerPromise__';
 
 /**
  * Resolve a Worker-safe URL for `pdf.worker.js`. Wrapping fetched bytes in a `blob:` URL
  * avoids Chromium `SecurityError` when DSH Desktop runs on custom `dsh-app://` protocol.
+ * Stored on `globalThis` so `client.js` and lazy `client-pdf.js` share cleanup ownership.
  */
 export function resolvePdfWorkerUrl(betterSidebar: any): Promise<string> {
-  const custom = (globalThis as any).__dshLatexPdfWorkerSrc__;
+  const g = globalThis as Record<string, any>;
+  const custom = g.__dshLatexPdfWorkerSrc__;
   if (typeof custom === 'string' && custom) return Promise.resolve(custom);
-  if (cachedPdfWorkerUrlPromise) return cachedPdfWorkerUrlPromise;
+  if (typeof g[PDF_WORKER_BLOB_URL_KEY] === 'string' && g[PDF_WORKER_BLOB_URL_KEY]) {
+    return Promise.resolve(g[PDF_WORKER_BLOB_URL_KEY]);
+  }
+  if (g[PDF_WORKER_PROMISE_KEY]) return g[PDF_WORKER_PROMISE_KEY] as Promise<string>;
 
   const directUrl = resolveLatexHostUrl(betterSidebar, 'better-latex/bundle/pdf.worker.js');
-  cachedPdfWorkerUrlPromise = fetch(directUrl, { credentials: 'same-origin' })
+  const pending = fetch(directUrl, { credentials: 'same-origin' })
     .then(async (res) => {
       if (!res.ok) {
-        cachedPdfWorkerUrlPromise = null;
+        if (g[PDF_WORKER_PROMISE_KEY] === pending) delete g[PDF_WORKER_PROMISE_KEY];
         return directUrl;
       }
-      const code = await res.text();
-      const blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-      createdPdfWorkerBlobUrl = blobUrl;
+      let jsBlob: Blob;
+      if (typeof res.blob === 'function') {
+        const rawBlob = await res.blob();
+        jsBlob = rawBlob.type && rawBlob.type.toLowerCase().includes('javascript')
+          ? rawBlob
+          : new Blob([rawBlob], { type: 'text/javascript' });
+      } else {
+        const code = await res.text();
+        jsBlob = new Blob([code], { type: 'text/javascript' });
+      }
+      const blobUrl = URL.createObjectURL(jsBlob);
+      g[PDF_WORKER_BLOB_URL_KEY] = blobUrl;
       return blobUrl;
     })
     .catch(() => {
-      cachedPdfWorkerUrlPromise = null;
+      if (g[PDF_WORKER_PROMISE_KEY] === pending) delete g[PDF_WORKER_PROMISE_KEY];
       return directUrl;
     });
 
-  return cachedPdfWorkerUrlPromise;
+  g[PDF_WORKER_PROMISE_KEY] = pending;
+  return pending;
 }
 
 export const WORKBENCH_TAB_ID = 'better-latex:workbench';
@@ -708,11 +723,68 @@ export class SessionLatexStore {
   dispose(): void {
     this.forwardRequest += 1;
     this.sourceEditors.clear();
+    this.studioEditors.clear();
     this.activeEditor = null;
     this.disconnectStream();
     this.listeners.clear();
     this.eagerListeners.clear();
   }
+}
+
+export function shallowEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
+  const keysA = Object.keys(a as Record<string, unknown>);
+  const keysB = Object.keys(b as Record<string, unknown>);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (
+      !Object.prototype.hasOwnProperty.call(b, key)
+      || !Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function useLatexSelector<T>(
+  store: SessionLatexStore,
+  selector: (state: ClientSessionLatexState) => T,
+  isEqual: (a: T, b: T) => boolean = shallowEqual,
+  opts?: { lazy?: boolean },
+): T {
+  const selectorRef = React.useRef(selector);
+  selectorRef.current = selector;
+  const isEqualRef = React.useRef(isEqual);
+  isEqualRef.current = isEqual;
+  const cacheRef = React.useRef<{
+    store?: SessionLatexStore;
+    hasValue: boolean;
+    state?: ClientSessionLatexState;
+    value?: T;
+  }>({ hasValue: false });
+
+  const getSnapshot = React.useCallback((): T => {
+    const nextState = store.getSnapshot();
+    const cache = cacheRef.current;
+    if (cache.store === store && cache.hasValue && cache.state === nextState) {
+      return cache.value as T;
+    }
+    const nextValue = selectorRef.current(nextState);
+    if (cache.store === store && cache.hasValue && isEqualRef.current(cache.value as T, nextValue)) {
+      cache.state = nextState;
+      return cache.value as T;
+    }
+    cache.store = store;
+    cache.hasValue = true;
+    cache.state = nextState;
+    cache.value = nextValue;
+    return nextValue;
+  }, [store]);
+
+  const subscribe = opts?.lazy ? store.subscribeLazy : store.subscribe;
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 const sessionStores = new Map<string, SessionLatexStore>();
@@ -735,9 +807,11 @@ export function getSessionLatexStore(
 export function disposeAllSessionStores(): void {
   for (const s of sessionStores.values()) s.dispose();
   sessionStores.clear();
-  if (createdPdfWorkerBlobUrl) {
-    try { URL.revokeObjectURL(createdPdfWorkerBlobUrl); } catch { /* ignore */ }
-    createdPdfWorkerBlobUrl = null;
-    cachedPdfWorkerUrlPromise = null;
+  const g = globalThis as Record<string, any>;
+  const blobUrl = g[PDF_WORKER_BLOB_URL_KEY];
+  if (typeof blobUrl === 'string' && blobUrl) {
+    try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
   }
+  delete g[PDF_WORKER_BLOB_URL_KEY];
+  delete g[PDF_WORKER_PROMISE_KEY];
 }

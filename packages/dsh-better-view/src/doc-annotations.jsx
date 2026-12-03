@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createRafCoalescer } from '@local/dsh-better-shared/client';
 import { HOVERABLE_KINDS } from '@local/dsh-better-shared/markdown';
 import {
   annotationCodeRange,
@@ -108,7 +109,7 @@ function FloatingSelectionBar({ articleRef, previewRef, panelRef, selection, can
     const place = () => {
       const rects = selectionRectsOf(article, doc.getSelection());
       if (rects.length === 0) {
-        setPos(null);
+        setPos(prev => (prev === null ? prev : null));
         return;
       }
       const paneRect = preview.getBoundingClientRect();
@@ -123,22 +124,27 @@ function FloatingSelectionBar({ articleRef, previewRef, panelRef, selection, can
       };
       const point = selectionPopupPosition(rects, bounds, popup.getBoundingClientRect());
       if (!point) {
-        setPos(null);
+        setPos(prev => (prev === null ? prev : null));
         return;
       }
-      setPos({
-        left: point.left - panelRect.left - (panel.clientLeft || 0),
-        top: point.top - panelRect.top - (panel.clientTop || 0),
-      });
+      const left = point.left - panelRect.left - (panel.clientLeft || 0);
+      const top = point.top - panelRect.top - (panel.clientTop || 0);
+      setPos(prev => (prev && prev.left === left && prev.top === top ? prev : { left, top }));
+    };
+    const scrollCoalescer = createRafCoalescer(place);
+    const schedulePlace = () => {
+      scrollCoalescer.schedule();
+      if (typeof requestAnimationFrame !== 'function') scrollCoalescer.flush();
     };
     place();
     doc.addEventListener('selectionchange', place);
-    preview.addEventListener('scroll', place, { passive: true });
-    view?.addEventListener('resize', place);
+    preview.addEventListener('scroll', schedulePlace, { passive: true });
+    view?.addEventListener('resize', schedulePlace);
     return () => {
+      scrollCoalescer.cancel();
       doc.removeEventListener('selectionchange', place);
-      preview.removeEventListener('scroll', place);
-      view?.removeEventListener('resize', place);
+      preview.removeEventListener('scroll', schedulePlace);
+      view?.removeEventListener('resize', schedulePlace);
     };
   }, [articleRef, previewRef, panelRef, selection]);
 
@@ -193,6 +199,7 @@ export function DocAnnotationsBar({
 
   const panelRef = useRef(null);
   const wholeButtonRef = useRef(null);
+  const lastBlockRef = useRef(null);
   const textareaRef = useRef(null);
   const nextIdRef = useRef(1);
   const prevDocRef = useRef({ path: relativePath, raw: rawMarkdown });
@@ -268,11 +275,14 @@ export function DocAnnotationsBar({
       if (article.closest?.('[hidden]')) return;
       const parsed = readDocSelection(article, doc.getSelection());
       if (!parsed) {
-        setSelection(prev => (prev.anchor ? { anchor: prev.anchor } : {}));
+        setSelection((prev) => {
+          if (prev.anchor) return prev.live || prev.error ? { anchor: prev.anchor } : prev;
+          return prev.live || prev.error ? {} : prev;
+        });
         return;
       }
       if (parsed.clear) {
-        setSelection({});
+        setSelection(prev => (prev.anchor || prev.error || prev.live ? {} : prev));
         return;
       }
       setSelection({ ...parsed, live: true });
@@ -289,6 +299,7 @@ export function DocAnnotationsBar({
     const article = articleRef.current;
     const panel = panelRef.current;
     if (!hoverEnabled || !preview || !article || !panel) {
+      lastBlockRef.current = null;
       setHover(null);
       return undefined;
     }
@@ -302,7 +313,9 @@ export function DocAnnotationsBar({
       }
     };
     const clear = () => {
+      moveCoalescer.cancel();
       cancelLeave();
+      lastBlockRef.current = null;
       setHover(null);
     };
     const scheduleLeave = () => {
@@ -310,16 +323,16 @@ export function DocAnnotationsBar({
         leaveTimer = setTimeout(clear, 180);
       }
     };
-    const onMove = (event) => {
-      if (event.pointerType === 'touch' || event.buttons) {
+    const processMove = (target, pointerType, buttons) => {
+      if (pointerType === 'touch' || buttons) {
         clear();
         return;
       }
-      if (wholeButtonRef.current?.contains(event.target)) {
+      if (wholeButtonRef.current?.contains(target)) {
         cancelLeave();
         return;
       }
-      if (panel.contains(event.target)) {
+      if (panel.contains(target)) {
         clear();
         return;
       }
@@ -328,18 +341,25 @@ export function DocAnnotationsBar({
         clear();
         return;
       }
-      const block = resolveHoverAnnotationBlock(event.target, article);
+      const block = resolveHoverAnnotationBlock(target, article);
       if (!block) {
         scheduleLeave();
         return;
       }
+      cancelLeave();
+      if (block === lastBlockRef.current) return;
       const next = computeWholeBlockHoverPosition(block, article, preview, panel, view);
       if (!next) {
         clear();
         return;
       }
-      cancelLeave();
+      lastBlockRef.current = block;
       setHover(prev => (isSameHover(prev, next) ? prev : next));
+    };
+    const moveCoalescer = createRafCoalescer(processMove);
+    const onMove = (event) => {
+      moveCoalescer.schedule(event.target, event.pointerType, event.buttons);
+      if (typeof requestAnimationFrame !== 'function') moveCoalescer.flush();
     };
     preview.addEventListener('pointermove', onMove);
     preview.addEventListener('pointerleave', clear);
@@ -348,7 +368,9 @@ export function DocAnnotationsBar({
     view?.addEventListener('blur', clear);
     view?.addEventListener('resize', clear);
     return () => {
+      moveCoalescer.cancel();
       cancelLeave();
+      lastBlockRef.current = null;
       preview.removeEventListener('pointermove', onMove);
       preview.removeEventListener('pointerleave', clear);
       article.removeEventListener('pointerdown', clear);

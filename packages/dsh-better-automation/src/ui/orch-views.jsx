@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createRafCoalescer } from '@local/dsh-better-shared/client';
 import {
   CountdownBadge,
   getDebatePhaseLabel,
@@ -112,8 +113,13 @@ export function CanvasViewportToolbar({
   );
 }
 
+function formatViewportTransform(vp) {
+  return `translate3d(${Math.round(vp.x)}px, ${Math.round(vp.y)}px, 0) scale(${vp.scale})`;
+}
+
 export function useCanvasViewport({
   shellRef,
+  worldRef = null,
   worldW = 640,
   worldH = 320,
   minScale = CANVAS_MIN_SCALE,
@@ -125,15 +131,52 @@ export function useCanvasViewport({
 }) {
   const [viewport, setViewport] = useState({ x: 0, y: 0, scale: 1 });
   const [isPanning, setIsPanning] = useState(false);
+  const viewportRef = useRef(viewport);
   const panRef = useRef(null);
   const userAdjustedRef = useRef(false);
   const prevAutoFitKeyRef = useRef(autoFitKey);
   const suppressClickUntilRef = useRef(0);
+  const wheelCommitTimerRef = useRef(null);
+
+  const applyTransform = useCallback((vp) => {
+    const worldEl = worldRef?.current;
+    if (worldEl) {
+      worldEl.style.transform = formatViewportTransform(vp);
+    }
+  }, [worldRef]);
+
+  const applyTransformRef = useRef(applyTransform);
+  applyTransformRef.current = applyTransform;
+
+  const rafCoalescerRef = useRef(null);
+  if (!rafCoalescerRef.current) {
+    rafCoalescerRef.current = createRafCoalescer(() => {
+      if (worldRef?.current) {
+        applyTransformRef.current(viewportRef.current);
+      } else {
+        setViewport({ ...viewportRef.current });
+      }
+    });
+  }
+
+  useEffect(() => () => {
+    rafCoalescerRef.current?.cancel();
+    if (wheelCommitTimerRef.current !== null) {
+      clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = null;
+    }
+  }, []);
+
+  const commitViewport = useCallback((next) => {
+    viewportRef.current = next;
+    applyTransform(next);
+    setViewport(next);
+  }, [applyTransform]);
 
   const fitView = useCallback(() => {
     const el = shellRef.current;
     if (!el) {
-      setViewport({ x: 0, y: 0, scale: 1 });
+      commitViewport({ x: 0, y: 0, scale: 1 });
       return;
     }
     const cw = el.clientWidth || worldW;
@@ -147,8 +190,8 @@ export function useCanvasViewport({
     const scale = Number(Math.min(1, Math.max(Math.max(minScale, 0.45), rawScale)).toFixed(3));
     const x = Math.round((cw - gw * scale) / 2);
     const y = Math.round((ch - gh * scale) / 2);
-    setViewport({ x, y, scale });
-  }, [shellRef, worldW, worldH, fitPadding, minScale]);
+    commitViewport({ x, y, scale });
+  }, [shellRef, worldW, worldH, fitPadding, minScale, commitViewport]);
 
   useEffect(() => {
     if (resetOnKeyChange && prevAutoFitKeyRef.current !== autoFitKey) {
@@ -179,19 +222,33 @@ export function useCanvasViewport({
       const rect = el.getBoundingClientRect();
       const cx = ev.clientX - rect.left;
       const cy = ev.clientY - rect.top;
-      setViewport((prev) => {
-        const factor = ev.deltaY < 0 ? 1.11 : 0.9;
-        const nextScale = Math.min(maxScale, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
-        const ratio = nextScale / prev.scale;
-        return {
-          scale: nextScale,
-          x: Math.round(cx - (cx - prev.x) * ratio),
-          y: Math.round(cy - (cy - prev.y) * ratio),
-        };
-      });
+      const prev = viewportRef.current;
+      const factor = ev.deltaY < 0 ? 1.11 : 0.9;
+      const nextScale = Math.min(maxScale, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
+      const ratio = nextScale / prev.scale;
+      viewportRef.current = {
+        scale: nextScale,
+        x: Math.round(cx - (cx - prev.x) * ratio),
+        y: Math.round(cy - (cy - prev.y) * ratio),
+      };
+      rafCoalescerRef.current.schedule();
+      if (wheelCommitTimerRef.current !== null) {
+        clearTimeout(wheelCommitTimerRef.current);
+      }
+      wheelCommitTimerRef.current = setTimeout(() => {
+        wheelCommitTimerRef.current = null;
+        rafCoalescerRef.current.flush();
+        setViewport({ ...viewportRef.current });
+      }, 120);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      if (wheelCommitTimerRef.current !== null) {
+        clearTimeout(wheelCommitTimerRef.current);
+        wheelCommitTimerRef.current = null;
+      }
+    };
   }, [shellRef, minScale, maxScale]);
 
   const zoomBy = useCallback((factor) => {
@@ -199,16 +256,15 @@ export function useCanvasViewport({
     const cw = (el?.clientWidth || worldW) / 2;
     const ch = (el?.clientHeight || worldH) / 2;
     userAdjustedRef.current = true;
-    setViewport((prev) => {
-      const nextScale = Math.min(maxScale, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
-      const ratio = nextScale / prev.scale;
-      return {
-        scale: nextScale,
-        x: Math.round(cw - (cw - prev.x) * ratio),
-        y: Math.round(ch - (ch - prev.y) * ratio),
-      };
+    const prev = viewportRef.current;
+    const nextScale = Math.min(maxScale, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
+    const ratio = nextScale / prev.scale;
+    commitViewport({
+      scale: nextScale,
+      x: Math.round(cw - (cw - prev.x) * ratio),
+      y: Math.round(ch - (ch - prev.y) * ratio),
     });
-  }, [shellRef, worldW, worldH, minScale, maxScale]);
+  }, [shellRef, worldW, worldH, minScale, maxScale, commitViewport]);
 
   const resetView = useCallback(() => {
     userAdjustedRef.current = false;
@@ -222,12 +278,12 @@ export function useCanvasViewport({
       pointerId: ev.pointerId,
       startX: ev.clientX,
       startY: ev.clientY,
-      origX: viewport.x,
-      origY: viewport.y,
+      origX: viewportRef.current.x,
+      origY: viewportRef.current.y,
       moved: false,
       captured: false,
     };
-  }, [viewport.x, viewport.y]);
+  }, []);
 
   const onPointerMove = useCallback((ev) => {
     const p = panRef.current;
@@ -248,11 +304,12 @@ export function useCanvasViewport({
       }
     }
     if (p.moved) {
-      setViewport(prev => ({
-        ...prev,
+      viewportRef.current = {
+        ...viewportRef.current,
         x: Math.round(p.origX + dx),
         y: Math.round(p.origY + dy),
-      }));
+      };
+      rafCoalescerRef.current.schedule();
     }
   }, [shellRef]);
 
@@ -269,6 +326,8 @@ export function useCanvasViewport({
     }
     setIsPanning(false);
     if (p.moved) {
+      rafCoalescerRef.current.flush();
+      setViewport({ ...viewportRef.current });
       suppressClickUntilRef.current = Date.now() + 140;
     } else if (!ev.target?.closest?.('.dad-syn-node, .dad-metro-stop, .dad-wf-toolbar, .dad-syn-back-btn')) {
       onBlankClick?.();
@@ -1505,6 +1564,10 @@ function useOrchSelection(model) {
   const [hoveredId, setHoveredId] = useState('');
   const [lockedId, setLockedId] = useState('');
   const [archiveIdx, setArchiveIdx] = useState(0);
+  const lockedIdRef = useRef(lockedId);
+  lockedIdRef.current = lockedId;
+  const archiveIdxRef = useRef(archiveIdx);
+  archiveIdxRef.current = archiveIdx;
 
   useEffect(() => {
     if (lockedId && !model.byId.has(lockedId)) {
@@ -1517,12 +1580,12 @@ function useOrchSelection(model) {
   const rawActiveNode = model.byId.get(activeId) || model.mainNode;
   const isLocked = Boolean(lockedId && model.byId.has(lockedId));
 
-  const bindItemEvents = (node, onDoubleOpen) => ({
+  const bindItemEvents = useCallback((node, onDoubleOpen) => ({
     onMouseEnter: () => {
-      if (!lockedId) setHoveredId(node.id);
+      if (!lockedIdRef.current) setHoveredId(node.id);
     },
     onMouseLeave: () => {
-      if (!lockedId) setHoveredId(prev => (prev === node.id ? '' : prev));
+      if (!lockedIdRef.current) setHoveredId(prev => (prev === node.id ? '' : prev));
     },
     onClick: (ev) => {
       ev.stopPropagation();
@@ -1536,8 +1599,8 @@ function useOrchSelection(model) {
     onDoubleClick: (ev) => {
       ev.stopPropagation();
       if (node.kind === 'archive' && Array.isArray(node.archivedItems) && node.archivedItems.length > 0) {
-        const picked = (lockedId === node.id && node.archivedItems[archiveIdx])
-          ? node.archivedItems[archiveIdx]
+        const picked = (lockedIdRef.current === node.id && node.archivedItems[archiveIdxRef.current])
+          ? node.archivedItems[archiveIdxRef.current]
           : node.archivedItems[0];
         onDoubleOpen?.(picked);
       } else {
@@ -1551,7 +1614,7 @@ function useOrchSelection(model) {
         setLockedId(prev => (prev === node.id ? '' : node.id));
       }
     },
-  });
+  }), []);
 
   return {
     activeId,
@@ -1740,24 +1803,23 @@ function buildDirect45HubPath(supExitX, sy, hubX, gy, ringRadius, supSafeRight) 
 }
 
 /**
- * Pure-vector crisp pan & zoom frame for SVG maps:
- * Sizes the SVG directly in physical CSS pixels (`worldW * scale` × `worldH * scale`)
- * and applies integer-pixel `translate(x, y)` WITHOUT CSS `scale()` so strokes & text
- * rasterize natively at 100% sharpness at any zoom level.
+ * GPU-composited pan & zoom frame for SVG maps:
+ * Keeps `.dad-orch-pan-world` at fixed base `worldW × worldH` dimensions and
+ * updates `transform: translate3d(x, y, 0) scale(s)` directly during gestures
+ * via rAF coalescing without mutating layout width/height.
  */
 function PanZoomSvgFrame({ t, worldW, worldH, autoFitKey, onBlankClick, children }) {
   const shellRef = useRef(null);
+  const worldRef = useRef(null);
   const { viewport, isPanning, zoomBy, resetView, bindCanvasHandlers } = useCanvasViewport({
     shellRef,
+    worldRef,
     worldW,
     worldH,
     fitPadding: 12,
     autoFitKey,
     onBlankClick,
   });
-
-  const scaledW = Math.max(64, Math.round(worldW * viewport.scale));
-  const scaledH = Math.max(48, Math.round(worldH * viewport.scale));
 
   return (
     <div
@@ -1774,11 +1836,12 @@ function PanZoomSvgFrame({ t, worldW, worldH, autoFitKey, onBlankClick, children
         onReset={resetView}
       />
       <div
+        ref={worldRef}
         className="dad-orch-pan-world"
         style={{
-          width: `${scaledW}px`,
-          height: `${scaledH}px`,
-          transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px)`,
+          width: `${worldW}px`,
+          height: `${worldH}px`,
+          transform: formatViewportTransform(viewport),
         }}
       >
         {children}
@@ -1787,194 +1850,346 @@ function PanZoomSvgFrame({ t, worldW, worldH, autoFitKey, onBlankClick, children
   );
 }
 
-function MetroLineageStage({ t, model, selection, onOpenNode }) {
-  const { activeId, bindItemEvents, setLockedId } = selection;
-  const {
-    mainNode,
-    superviseNode,
-    orderedSubsystems = [],
-    metroConvergedGroups = [],
-    convergedGroups = [],
-    localSingleGroups = [],
-    hasMultiSessionConvergence,
-    triggers,
-    sidechats,
-    subagents,
-  } = model;
+const MetroLineageStage = memo(function MetroLineageStage({ t, model, activeId, bindItemEvents, setLockedId, onOpenNode }) {
+  const onBlankClick = useCallback(() => setLockedId(''), [setLockedId]);
 
-  // Build unified corridor list:
-  // - Sidechats stay strictly on the upper-right 45° dead-end fork (`upperBranches`)
-  // - Single-session Group Chats (`localGroups`) sit on an Inline Multi-Track Parallel Council Island
-  //   AFTER the fork zone and BEFORE `◆ 独立执行督导` (Option A)
-  // - Converged Multi-Session Group Chats (`metroConvergedGroups`, up to 4 completed + archive) sit AFTER `◆ 独立执行督导`
-  const corridors = hasMultiSessionConvergence
-    ? orderedSubsystems.map(sys => ({
-      id: sys.id,
-      isCurrent: sys.isCurrent,
-      unit: sys.unit,
-      mainNode: sys.mainNode,
-      triggers: sys.triggers,
-      upperBranches: sys.sidechats,
-      subagents: sys.subagents,
-      localGroups: sys.localGroups,
-      superviseNode: sys.superviseNode,
-    }))
-    : [{
-      id: mainNode.sessionId || 'single',
-      isCurrent: true,
-      unit: null,
+  const metroLayout = useMemo(() => {
+    const {
       mainNode,
-      triggers,
-      upperBranches: sidechats,
-      subagents,
-      localGroups: localSingleGroups,
       superviseNode,
-    }];
+      orderedSubsystems = [],
+      metroConvergedGroups = [],
+      convergedGroups = [],
+      localSingleGroups = [],
+      hasMultiSessionConvergence,
+      triggers,
+      sidechats,
+      subagents,
+    } = model;
 
-  const rawDownstreamGroups = hasMultiSessionConvergence
-    ? (metroConvergedGroups.length > 0 ? metroConvergedGroups : convergedGroups)
-    : [];
-  const hasDownstreamHub = rawDownstreamGroups.length > 0;
-  const hasAnyLocalGroups = corridors.some(cor => cor.localGroups.length > 0);
+    // Build unified corridor list:
+    // - Sidechats stay strictly on the upper-right 45° dead-end fork (`upperBranches`)
+    // - Single-session Group Chats (`localGroups`) sit on an Inline Multi-Track Parallel Council Island
+    //   AFTER the fork zone and BEFORE `◆ 独立执行督导` (Option A)
+    // - Converged Multi-Session Group Chats (`metroConvergedGroups`, up to 4 completed + archive) sit AFTER `◆ 独立执行督导`
+    const corridors = hasMultiSessionConvergence
+      ? orderedSubsystems.map(sys => ({
+        id: sys.id,
+        isCurrent: sys.isCurrent,
+        unit: sys.unit,
+        mainNode: sys.mainNode,
+        triggers: sys.triggers,
+        upperBranches: sys.sidechats,
+        subagents: sys.subagents,
+        localGroups: sys.localGroups,
+        superviseNode: sys.superviseNode,
+      }))
+      : [{
+        id: mainNode.sessionId || 'single',
+        isCurrent: true,
+        unit: null,
+        mainNode,
+        triggers,
+        upperBranches: sidechats,
+        subagents,
+        localGroups: localSingleGroups,
+        superviseNode,
+      }];
 
-  const feederPitch = 50;
-  const branchPitch = 50;
-  const subPitch = 54;
-  const localGroupPitch = 38;
-  const corridorGap = 32;
-  let cursorY = 46;
+    const rawDownstreamGroups = hasMultiSessionConvergence
+      ? (metroConvergedGroups.length > 0 ? metroConvergedGroups : convergedGroups)
+      : [];
+    const hasDownstreamHub = rawDownstreamGroups.length > 0;
+    const hasAnyLocalGroups = corridors.some(cor => cor.localGroups.length > 0);
 
-  const laidCorridors = corridors.map((cor) => {
-    const feederHalf = cor.triggers.length > 0
-      ? Math.ceil(((cor.triggers.length - 1) * feederPitch) / 2) + 32
-      : 32;
-    const localGroupHalf = cor.localGroups.length > 0
-      ? Math.ceil(((cor.localGroups.length - 1) * localGroupPitch) / 2) + 28
-      : 0;
-    const upperHalf = Math.max(
-      feederHalf,
-      localGroupHalf,
-      cor.upperBranches.length > 0 ? cor.upperBranches.length * branchPitch + 36 : 46,
+    const feederPitch = 50;
+    const branchPitch = 50;
+    const subPitch = 54;
+    const localGroupPitch = 38;
+    const corridorGap = 32;
+    let cursorY = 46;
+
+    const laidCorridors = corridors.map((cor) => {
+      const feederHalf = cor.triggers.length > 0
+        ? Math.ceil(((cor.triggers.length - 1) * feederPitch) / 2) + 32
+        : 32;
+      const localGroupHalf = cor.localGroups.length > 0
+        ? Math.ceil(((cor.localGroups.length - 1) * localGroupPitch) / 2) + 28
+        : 0;
+      const upperHalf = Math.max(
+        feederHalf,
+        localGroupHalf,
+        cor.upperBranches.length > 0 ? cor.upperBranches.length * branchPitch + 36 : 46,
+      );
+      const lowerHalf = Math.max(
+        feederHalf,
+        localGroupHalf,
+        cor.subagents.length > 0 ? cor.subagents.length * subPitch + 34 : 44,
+      );
+      const trunkY = cursorY + upperHalf;
+      const bottomY = trunkY + lowerHalf;
+      cursorY = bottomY + corridorGap;
+      return {
+        ...cor,
+        trunkY,
+        topY: trunkY - upperHalf,
+        bottomY,
+      };
+    });
+
+    const corridorById = new Map(laidCorridors.map(cor => [cor.id, cor]));
+    const firstTrunkY = laidCorridors[0]?.trunkY || 110;
+    const lastTrunkY = laidCorridors[laidCorridors.length - 1]?.trunkY || firstTrunkY;
+    const midHubY = Math.round((firstTrunkY + lastTrunkY) / 2);
+
+    // Order downstream convergence hubs by barycenter of their participating corridors (keep archive at bottom)
+    const sortedDownstream = rawDownstreamGroups
+      .map((grp, origIdx) => {
+        const pIds = (Array.isArray(grp.participantSessionIds) && grp.participantSessionIds.length > 0)
+          ? grp.participantSessionIds.filter(id => corridorById.has(id))
+          : resolveGroupParticipantSessionIds(grp, laidCorridors);
+        const validIds = pIds.length > 0 ? pIds : laidCorridors.map(c => c.id);
+        const avgY = validIds.reduce((acc, sid) => acc + (corridorById.get(sid)?.trunkY ?? midHubY), 0) / validIds.length;
+        return {
+          ...grp,
+          origIdx,
+          isArchivedHub: grp.kind === 'archive' || Boolean(grp.isConvergedArchive),
+          participantIds: validIds,
+          participantIdSet: new Set(validIds),
+          barycenterY: avgY,
+        };
+      })
+      .sort((a, b) => {
+        if (a.isArchivedHub !== b.isArchivedHub) return a.isArchivedHub ? 1 : -1;
+        if (Math.abs(a.barycenterY - b.barycenterY) > 1) return a.barycenterY - b.barycenterY;
+        return a.origIdx - b.origIdx;
+      });
+
+    const groupPitch = 68;
+    const groupStartTop = Math.max(
+      62,
+      Math.round(midHubY - ((Math.max(1, sortedDownstream.length) - 1) * groupPitch) / 2),
     );
-    const lowerHalf = Math.max(
-      feederHalf,
-      localGroupHalf,
-      cor.subagents.length > 0 ? cor.subagents.length * subPitch + 34 : 44,
-    );
-    const trunkY = cursorY + upperHalf;
-    const bottomY = trunkY + lowerHalf;
-    cursorY = bottomY + corridorGap;
-    return {
-      ...cor,
-      trunkY,
-      topY: trunkY - upperHalf,
-      bottomY,
-    };
-  });
-
-  const corridorById = new Map(laidCorridors.map(cor => [cor.id, cor]));
-  const firstTrunkY = laidCorridors[0]?.trunkY || 110;
-  const lastTrunkY = laidCorridors[laidCorridors.length - 1]?.trunkY || firstTrunkY;
-  const midHubY = Math.round((firstTrunkY + lastTrunkY) / 2);
-
-  // Order downstream convergence hubs by barycenter of their participating corridors (keep archive at bottom)
-  const sortedDownstream = rawDownstreamGroups
-    .map((grp, origIdx) => {
-      const pIds = (Array.isArray(grp.participantSessionIds) && grp.participantSessionIds.length > 0)
-        ? grp.participantSessionIds.filter(id => corridorById.has(id))
-        : resolveGroupParticipantSessionIds(grp, laidCorridors);
-      const validIds = pIds.length > 0 ? pIds : laidCorridors.map(c => c.id);
-      const avgY = validIds.reduce((acc, sid) => acc + (corridorById.get(sid)?.trunkY ?? midHubY), 0) / validIds.length;
+    const laidDownstreamHubs = sortedDownstream.map((grp, gIdx) => {
+      const gy = Math.round(groupStartTop + gIdx * groupPitch);
+      const grpTitle = grp.isArchivedHub
+        ? truncateChars(grp.shortTitle, 18)
+        : truncateChars(`⇄ ${grp.shortTitle}`, 18);
+      const titleW = estimateSvgTextWidth(grpTitle, 12);
+      const subText = truncateChars(grp.sub, 22);
+      const subW = estimateSvgTextWidth(subText, 11);
+      const grpPillW = Math.min(224, Math.max(110, titleW + 22));
       return {
         ...grp,
-        origIdx,
-        isArchivedHub: grp.kind === 'archive' || Boolean(grp.isConvergedArchive),
-        participantIds: validIds,
-        participantIdSet: new Set(validIds),
-        barycenterY: avgY,
+        gy,
+        grpTitle,
+        subText,
+        grpPillW,
+        rightExtent: Math.max(grpPillW, subW + 12),
       };
-    })
-    .sort((a, b) => {
-      if (a.isArchivedHub !== b.isArchivedHub) return a.isArchivedHub ? 1 : -1;
-      if (Math.abs(a.barycenterY - b.barycenterY) > 1) return a.barycenterY - b.barycenterY;
-      return a.origIdx - b.origIdx;
     });
 
-  const groupPitch = 68;
-  const groupStartTop = Math.max(
-    62,
-    Math.round(midHubY - ((Math.max(1, sortedDownstream.length) - 1) * groupPitch) / 2),
-  );
-  const laidDownstreamHubs = sortedDownstream.map((grp, gIdx) => {
-    const gy = Math.round(groupStartTop + gIdx * groupPitch);
-    const grpTitle = grp.isArchivedHub
-      ? truncateChars(grp.shortTitle, 18)
-      : truncateChars(`⇄ ${grp.shortTitle}`, 18);
-    const titleW = estimateSvgTextWidth(grpTitle, 12);
-    const subText = truncateChars(grp.sub, 22);
-    const subW = estimateSvgTextWidth(subText, 11);
-    const grpPillW = Math.min(224, Math.max(110, titleW + 22));
-    return {
-      ...grp,
-      gy,
-      grpTitle,
-      subText,
-      grpPillW,
-      rightExtent: Math.max(grpPillW, subW + 12),
-    };
-  });
+    const groupMaxBottom = hasDownstreamHub
+      ? Math.round(groupStartTop + (laidDownstreamHubs.length - 1) * groupPitch + 40)
+      : 0;
+    const svgH = Math.max(244, cursorY - corridorGap + 30, groupMaxBottom + 18);
 
-  const groupMaxBottom = hasDownstreamHub
-    ? Math.round(groupStartTop + (laidDownstreamHubs.length - 1) * groupPitch + 40)
-    : 0;
-  const svgH = Math.max(244, cursorY - corridorGap + 30, groupMaxBottom + 18);
+    const feederDotX = 180;
+    const stubStartX = 208;
+    const mergeX = 238;
+    const mainX = 356;
+    const forkStartX = 472;
+    const upperBaseX = 532;
+    const subMidX = 580;
+    const subZoneEndX = 720;
 
-  const feederDotX = 180;
-  const stubStartX = 208;
-  const mergeX = 238;
-  const mainX = 356;
-  const forkStartX = 472;
-  const upperBaseX = 532;
-  const subMidX = 580;
-  const subZoneEndX = 720;
-
-  let maxSideTextRight = subZoneEndX;
-  let maxSupLabelHalfW = 54;
-  for (const cor of laidCorridors) {
-    cor.upperBranches.forEach((ub, idx) => {
-      const uStopX = upperBaseX + idx * 14;
-      const tW = estimateSvgTextWidth(truncateChars(`↖ ${ub.shortTitle}`, 15), 12);
-      const sW = estimateSvgTextWidth(truncateChars(ub.sub, 17), 11);
-      maxSideTextRight = Math.max(maxSideTextRight, uStopX + 11 + Math.max(tW, sW) + 12);
-    });
-    const supTitleHalf = Math.ceil(estimateSvgTextWidth(cor.superviseNode.shortTitle, 12) / 2);
-    const supSubHalf = Math.ceil(estimateSvgTextWidth(truncateChars(cor.superviseNode.sub, 16), 11) / 2);
-    maxSupLabelHalfW = Math.max(maxSupLabelHalfW, supTitleHalf, supSubHalf);
-  }
-
-  const capW = 164;
-  const capH = 30;
-  const yardIn = hasAnyLocalGroups ? Math.max(732, Math.ceil(maxSideTextRight)) : subZoneEndX;
-  const yardCx = hasAnyLocalGroups ? yardIn + 110 : subZoneEndX;
-  const yardOut = hasAnyLocalGroups ? yardIn + 220 : subZoneEndX;
-  const supX = hasAnyLocalGroups
-    ? Math.max(yardOut + 70, Math.ceil(yardOut + maxSupLabelHalfW + 16))
-    : Math.max(780, Math.ceil(maxSideTextRight + maxSupLabelHalfW + 14));
-  const supSafeRight = Math.ceil(supX + maxSupLabelHalfW + 10);
-
-  let maxEdgeDy = 0;
-  for (const hub of laidDownstreamHubs) {
-    for (const sid of hub.participantIds) {
-      const cor = corridorById.get(sid);
-      if (cor) maxEdgeDy = Math.max(maxEdgeDy, Math.abs(hub.gy - cor.trunkY));
+    let maxSideTextRight = subZoneEndX;
+    let maxSupLabelHalfW = 54;
+    for (const cor of laidCorridors) {
+      cor.upperBranches.forEach((ub, idx) => {
+        const uStopX = upperBaseX + idx * 14;
+        const tW = estimateSvgTextWidth(truncateChars(`↖ ${ub.shortTitle}`, 15), 12);
+        const sW = estimateSvgTextWidth(truncateChars(ub.sub, 17), 11);
+        maxSideTextRight = Math.max(maxSideTextRight, uStopX + 11 + Math.max(tW, sW) + 12);
+      });
+      const supTitleHalf = Math.ceil(estimateSvgTextWidth(cor.superviseNode.shortTitle, 12) / 2);
+      const supSubHalf = Math.ceil(estimateSvgTextWidth(truncateChars(cor.superviseNode.sub, 16), 11) / 2);
+      maxSupLabelHalfW = Math.max(maxSupLabelHalfW, supTitleHalf, supSubHalf);
     }
-  }
-  const diagSpanX = Math.min(210, Math.max(68, Math.round(maxEdgeDy)));
-  const hubX = hasDownstreamHub ? Math.round(supSafeRight + diagSpanX) : supX + 96;
-  const maxHubRightExtent = laidDownstreamHubs.reduce((acc, h) => Math.max(acc, h.rightExtent), 140);
-  const worldW = hasDownstreamHub
-    ? Math.round(hubX + 20 + maxHubRightExtent + 24)
-    : Math.round(supX + Math.max(88, maxSupLabelHalfW + 30));
+
+    const capW = 164;
+    const capH = 30;
+    const yardIn = hasAnyLocalGroups ? Math.max(732, Math.ceil(maxSideTextRight)) : subZoneEndX;
+    const yardCx = hasAnyLocalGroups ? yardIn + 110 : subZoneEndX;
+    const yardOut = hasAnyLocalGroups ? yardIn + 220 : subZoneEndX;
+    const supX = hasAnyLocalGroups
+      ? Math.max(yardOut + 70, Math.ceil(yardOut + maxSupLabelHalfW + 16))
+      : Math.max(780, Math.ceil(maxSideTextRight + maxSupLabelHalfW + 14));
+    const supSafeRight = Math.ceil(supX + maxSupLabelHalfW + 10);
+
+    let maxEdgeDy = 0;
+    for (const hub of laidDownstreamHubs) {
+      for (const sid of hub.participantIds) {
+        const cor = corridorById.get(sid);
+        if (cor) maxEdgeDy = Math.max(maxEdgeDy, Math.abs(hub.gy - cor.trunkY));
+      }
+    }
+    const diagSpanX = Math.min(210, Math.max(68, Math.round(maxEdgeDy)));
+    const hubX = hasDownstreamHub ? Math.round(supSafeRight + diagSpanX) : supX + 96;
+    const maxHubRightExtent = laidDownstreamHubs.reduce((acc, h) => Math.max(acc, h.rightExtent), 140);
+    const worldW = hasDownstreamHub
+      ? Math.round(hubX + 20 + maxHubRightExtent + 24)
+      : Math.round(supX + Math.max(88, maxSupLabelHalfW + 30));
+
+    // Precompute corridor track paths & station pill widths so hover never recomputes geometry
+    const capX = Math.round(yardCx - capW / 2);
+    const corridorGeometry = laidCorridors.map((cor) => {
+      const { trunkY, mainNode: cMain } = cor;
+      const hasFeeders = cor.triggers.length > 0;
+      const feederStartTop = trunkY - ((cor.triggers.length - 1) * feederPitch) / 2;
+      const trunkStartX = hasFeeders ? mergeX : stubStartX;
+      const localCount = cor.localGroups.length;
+      const connectedHubs = hasDownstreamHub
+        ? laidDownstreamHubs.filter(h => h.participantIdSet.has(cor.id))
+        : [];
+      const currentSuffix = hasMultiSessionConvergence && cor.isCurrent
+        ? ` · ${t('sessionPickerCurrentTag')}`
+        : '';
+      const mainLabel = `${truncateChars(cMain.shortTitle, 22)}${currentSuffix}`;
+      const mainPillW = Math.min(252, Math.max(114, estimateSvgTextWidth(mainLabel, 12) + 22));
+
+      const feederGeos = cor.triggers.map((node, idx) => {
+        const fy = Math.round(feederStartTop + idx * feederPitch);
+        const dy = Math.abs(trunkY - fy);
+        const diag = Math.min(dy, 42);
+        const pts = dy < 2
+          ? [[feederDotX, fy], [mergeX, trunkY]]
+          : [[feederDotX, fy], [mergeX - diag - 8, fy], [mergeX - 8, trunkY], [mergeX, trunkY]];
+        return { node, fy, d: roundedMetroPolyline(pts, 10) };
+      });
+
+      const upperBranchGeos = cor.upperBranches.map((ub, idx) => {
+        const sy = trunkY - 52 - idx * branchPitch;
+        const fStart = forkStartX + idx * 14;
+        const uStopX = upperBaseX + idx * 14;
+        const pts = [[fStart, trunkY], [fStart + 8, trunkY], [uStopX - 10, sy], [uStopX, sy]];
+        return { ub, sy, uStopX, d: roundedMetroPolyline(pts, 10) };
+      });
+
+      const subagentGeos = cor.subagents.map((sub, idx) => {
+        const subY = trunkY + 54 + idx * subPitch;
+        const dy = subY - trunkY;
+        const halfFlat = 66 + idx * 6;
+        const diagDx = Math.min(68, Math.round(dy * 0.36));
+        const leftCornerX = subMidX - halfFlat;
+        const rightCornerX = subMidX + halfFlat;
+        const startX = leftCornerX - diagDx;
+        const endX = rightCornerX + diagDx;
+        const outPts = [[startX, trunkY], [leftCornerX, subY], [subMidX, subY]];
+        const retPts = [[subMidX, subY], [rightCornerX, subY], [endX, trunkY]];
+        return {
+          sub,
+          subY,
+          leftCornerX,
+          rightCornerX,
+          outD: roundedMetroPolyline(outPts, 10),
+          retD: roundedMetroPolyline(retPts, 10),
+        };
+      });
+
+      const localGroupGeos = cor.localGroups.map((grp, gIdx) => {
+        const gy = Math.round(trunkY + (gIdx - (localCount - 1) / 2) * localGroupPitch);
+        const dy = Math.abs(gy - trunkY);
+        const inPts = dy < 2
+          ? [[yardIn, trunkY], [capX, gy]]
+          : [[yardIn, trunkY], [yardIn + 20, gy], [capX, gy]];
+        const outPts = dy < 2
+          ? [[capX + capW, gy], [yardOut, trunkY]]
+          : [[capX + capW, gy], [yardOut - 20, gy], [yardOut, trunkY]];
+        return {
+          grp,
+          gy,
+          inD: roundedMetroPolyline(inPts, 8),
+          outD: roundedMetroPolyline(outPts, 8),
+        };
+      });
+
+      const connectedHubGeos = connectedHubs.map((grp) => {
+        const ringR = grp.isArchivedHub ? 7.5 : 14.5;
+        const { pts, bendX } = buildDirect45HubPath(
+          supX + 13,
+          trunkY,
+          hubX,
+          grp.gy,
+          ringR,
+          supSafeRight,
+        );
+        return { grp, bendX, d: roundedMetroPolyline(pts, 10) };
+      });
+
+      return {
+        cor,
+        hasFeeders,
+        trunkStartX,
+        localCount,
+        mainLabel,
+        mainPillW,
+        feederGeos,
+        upperBranchGeos,
+        subagentGeos,
+        localGroupGeos,
+        connectedHubGeos,
+      };
+    });
+
+    return {
+      hasMultiSessionConvergence,
+      hasDownstreamHub,
+      hasAnyLocalGroups,
+      laidCorridors,
+      corridorGeometry,
+      laidDownstreamHubs,
+      worldW,
+      svgH,
+      feederDotX,
+      stubStartX,
+      mainX,
+      subMidX,
+      capW,
+      capH,
+      capX,
+      yardIn,
+      yardCx,
+      yardOut,
+      supX,
+      supSafeRight,
+      hubX,
+    };
+  }, [model, t]);
+
+  const {
+    hasMultiSessionConvergence,
+    hasDownstreamHub,
+    hasAnyLocalGroups,
+    laidCorridors,
+    corridorGeometry,
+    laidDownstreamHubs,
+    worldW,
+    svgH,
+    feederDotX,
+    stubStartX,
+    mainX,
+    subMidX,
+    capW,
+    capH,
+    capX,
+    yardIn,
+    yardCx,
+    yardOut,
+    supX,
+    supSafeRight,
+    hubX,
+  } = metroLayout;
 
   return (
     <PanZoomSvgFrame
@@ -1982,7 +2197,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
       worldW={worldW}
       worldH={svgH}
       autoFitKey={`metro:${laidCorridors.length}:${Number(hasAnyLocalGroups)}:${laidDownstreamHubs.length}:${worldW}x${svgH}`}
-      onBlankClick={() => setLockedId('')}
+      onBlankClick={onBlankClick}
     >
       <svg
         className="dad-metro-svg"
@@ -2017,71 +2232,49 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
         })}
 
         {/* Per-Corridor Tracks (Feeders -> Main Trunk -> Sidechat/Subagent Forks -> Local Group Council Island -> Supervisor Gate -> Direct 45° Convergence) */}
-        {laidCorridors.map((cor) => {
+        {corridorGeometry.map(({
+          cor,
+          hasFeeders,
+          trunkStartX,
+          localCount,
+          feederGeos,
+          upperBranchGeos,
+          subagentGeos,
+          localGroupGeos,
+          connectedHubGeos,
+        }) => {
           const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
-          const hasFeeders = cor.triggers.length > 0;
-          const feederStartTop = trunkY - ((cor.triggers.length - 1) * feederPitch) / 2;
-          const trunkStartX = hasFeeders ? mergeX : stubStartX;
-          const localCount = cor.localGroups.length;
-          const capX = Math.round(yardCx - capW / 2);
-          const connectedHubs = hasDownstreamHub
-            ? laidDownstreamHubs.filter(h => h.participantIdSet.has(cor.id))
-            : [];
 
           return (
             <g key={`cor_tracks_${cor.id}`}>
               {/* Left Feeder Tracks starting from feederDotX (text sits cleanly on the left with zero line overlap) */}
-              {cor.triggers.map((node, idx) => {
-                const fy = Math.round(feederStartTop + idx * feederPitch);
-                const dy = Math.abs(trunkY - fy);
-                const diag = Math.min(dy, 42);
-                const pts = dy < 2
-                  ? [[feederDotX, fy], [mergeX, trunkY]]
-                  : [[feederDotX, fy], [mergeX - diag - 8, fy], [mergeX - 8, trunkY], [mergeX, trunkY]];
-                return (
-                  <path
-                    key={`ftrk_${node.id}`}
-                    d={roundedMetroPolyline(pts, 10)}
-                    className="dad-metro-track"
-                    data-role={node.role}
-                    data-state={node.visualState}
-                    data-dashed={String(Boolean(node.placeholder || (!node.isLive && (node.kind === 'patrol' || node.kind === 'peer-patrol'))))}
-                    data-animated={String(Boolean(node.isLive))}
-                  />
-                );
-              })}
+              {feederGeos.map(({ node, d }) => (
+                <path
+                  key={`ftrk_${node.id}`}
+                  d={d}
+                  className="dad-metro-track"
+                  data-role={node.role}
+                  data-state={node.visualState}
+                  data-dashed={String(Boolean(node.placeholder || (!node.isLive && (node.kind === 'patrol' || node.kind === 'peer-patrol'))))}
+                  data-animated={String(Boolean(node.isLive))}
+                />
+              ))}
 
               {/* Upper 45° Fork Tracks (Sidechats ONLY — terminates AT station dot so zero line crosses text!) */}
-              {cor.upperBranches.map((ub, idx) => {
-                const sy = trunkY - 52 - idx * branchPitch;
-                const fStart = forkStartX + idx * 14;
-                const uStopX = upperBaseX + idx * 14;
-                const pts = [[fStart, trunkY], [fStart + 8, trunkY], [uStopX - 10, sy], [uStopX, sy]];
-                return (
-                  <path
-                    key={`ubtrk_${ub.id}`}
-                    d={roundedMetroPolyline(pts, 10)}
-                    className="dad-metro-track"
-                    data-role={ub.role}
-                    data-state={ub.visualState}
-                    data-dashed={String(ub.kind === 'sidechat' && !ub.isLive)}
-                    data-animated={String(Boolean(ub.isLive))}
-                  />
-                );
-              })}
+              {upperBranchGeos.map(({ ub, d }) => (
+                <path
+                  key={`ubtrk_${ub.id}`}
+                  d={d}
+                  className="dad-metro-track"
+                  data-role={ub.role}
+                  data-state={ub.visualState}
+                  data-dashed={String(ub.kind === 'sidechat' && !ub.isLive)}
+                  data-animated={String(Boolean(ub.isLive))}
+                />
+              ))}
 
               {/* Subagent Option B: Independent Parallel Nested Trapezoid Loops with Station Dot at Exact Center */}
-              {cor.subagents.map((sub, idx) => {
-                const subY = trunkY + 54 + idx * subPitch;
-                const dy = subY - trunkY;
-                const halfFlat = 66 + idx * 6;
-                const diagDx = Math.min(68, Math.round(dy * 0.36));
-                const leftCornerX = subMidX - halfFlat;
-                const rightCornerX = subMidX + halfFlat;
-                const startX = leftCornerX - diagDx;
-                const endX = rightCornerX + diagDx;
-                const outPts = [[startX, trunkY], [leftCornerX, subY], [subMidX, subY]];
-                const retPts = [[subMidX, subY], [rightCornerX, subY], [endX, trunkY]];
+              {subagentGeos.map(({ sub, leftCornerX, rightCornerX, outD, retD }) => {
                 const isArch = sub.kind === 'archive';
                 return (
                   <g
@@ -2092,7 +2285,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                     data-right-x={rightCornerX}
                   >
                     <path
-                      d={roundedMetroPolyline(outPts, 10)}
+                      d={outD}
                       className="dad-metro-track"
                       data-role={sub.role}
                       data-state={sub.visualState}
@@ -2100,7 +2293,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                       data-animated={String(Boolean(sub.isLive))}
                     />
                     <path
-                      d={roundedMetroPolyline(retPts, 10)}
+                      d={retD}
                       className="dad-metro-track"
                       data-role={sub.role}
                       data-state="muted"
@@ -2122,36 +2315,26 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                     data-dashed={String(!cMain.isLive && cMain.visualState === 'muted')}
                     data-animated={String(Boolean(cMain.peer?.isTurnActive || (cMain.isCurrentSession && cMain.isLive)))}
                   />
-                  {cor.localGroups.map((grp, gIdx) => {
-                    const gy = Math.round(trunkY + (gIdx - (localCount - 1) / 2) * localGroupPitch);
-                    const dy = Math.abs(gy - trunkY);
-                    const inPts = dy < 2
-                      ? [[yardIn, trunkY], [capX, gy]]
-                      : [[yardIn, trunkY], [yardIn + 20, gy], [capX, gy]];
-                    const outPts = dy < 2
-                      ? [[capX + capW, gy], [yardOut, trunkY]]
-                      : [[capX + capW, gy], [yardOut - 20, gy], [yardOut, trunkY]];
-                    return (
-                      <g key={`lgtrk_${grp.id}`}>
-                        <path
-                          d={roundedMetroPolyline(inPts, 8)}
-                          className="dad-metro-track"
-                          data-role="collab"
-                          data-state={grp.visualState}
-                          data-dashed={String(Boolean(grp.isCompleted || grp.kind === 'archive'))}
-                          data-animated={String(Boolean(grp.isLive))}
-                        />
-                        <path
-                          d={roundedMetroPolyline(outPts, 8)}
-                          className="dad-metro-track"
-                          data-role="collab"
-                          data-state={grp.visualState}
-                          data-dashed={String(Boolean(grp.isCompleted || grp.kind === 'archive'))}
-                          data-animated={String(Boolean(grp.isLive))}
-                        />
-                      </g>
-                    );
-                  })}
+                  {localGroupGeos.map(({ grp, inD, outD }) => (
+                    <g key={`lgtrk_${grp.id}`}>
+                      <path
+                        d={inD}
+                        className="dad-metro-track"
+                        data-role="collab"
+                        data-state={grp.visualState}
+                        data-dashed={String(Boolean(grp.isCompleted || grp.kind === 'archive'))}
+                        data-animated={String(Boolean(grp.isLive))}
+                      />
+                      <path
+                        d={outD}
+                        className="dad-metro-track"
+                        data-role="collab"
+                        data-state={grp.visualState}
+                        data-dashed={String(Boolean(grp.isCompleted || grp.kind === 'archive'))}
+                        data-animated={String(Boolean(grp.isLive))}
+                      />
+                    </g>
+                  ))}
                   <path
                     d={`M ${yardOut} ${trunkY} L ${supX - 13} ${trunkY}`}
                     className="dad-metro-track"
@@ -2175,7 +2358,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
               )}
 
               {/* Direct 45° Diagonal Tracks into Real Participating Convergence Hubs (Zero vertical bus & zero text overlap!) */}
-              {connectedHubs.length === 0 ? (
+              {connectedHubGeos.length === 0 ? (
                 <path
                   d={`M ${supX + 13} ${trunkY} L ${supX + 64} ${trunkY}`}
                   className="dad-metro-track"
@@ -2185,33 +2368,22 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
                   data-animated={String(Boolean(cSup.isLive && cMain.isLive))}
                 />
               ) : (
-                connectedHubs.map((grp) => {
-                  const ringR = grp.isArchivedHub ? 7.5 : 14.5;
-                  const { pts, bendX } = buildDirect45HubPath(
-                    supX + 13,
-                    trunkY,
-                    hubX,
-                    grp.gy,
-                    ringR,
-                    supSafeRight,
-                  );
-                  return (
-                    <path
-                      key={`conv_${cor.id}_${grp.id}`}
-                      d={roundedMetroPolyline(pts, 10)}
-                      className="dad-metro-track"
-                      data-route="direct-45"
-                      data-source-corridor={cor.id}
-                      data-target-hub={grp.id}
-                      data-bend-x={bendX}
-                      data-trunk={grp.isConvergedHub ? 'true' : undefined}
-                      data-role={grp.isConvergedHub || grp.isArchivedHub ? 'collab' : cSup.role}
-                      data-state={grp.isArchivedHub ? 'muted' : (grp.isConvergedHub ? grp.visualState : cMain.visualState)}
-                      data-dashed={String(Boolean(grp.isArchivedHub || (!cMain.isLive && !grp.isLive)))}
-                      data-animated={String(Boolean(!grp.isArchivedHub && (grp.isLive || cMain.peer?.isTurnActive)))}
-                    />
-                  );
-                })
+                connectedHubGeos.map(({ grp, bendX, d }) => (
+                  <path
+                    key={`conv_${cor.id}_${grp.id}`}
+                    d={d}
+                    className="dad-metro-track"
+                    data-route="direct-45"
+                    data-source-corridor={cor.id}
+                    data-target-hub={grp.id}
+                    data-bend-x={bendX}
+                    data-trunk={grp.isConvergedHub ? 'true' : undefined}
+                    data-role={grp.isConvergedHub || grp.isArchivedHub ? 'collab' : cSup.role}
+                    data-state={grp.isArchivedHub ? 'muted' : (grp.isConvergedHub ? grp.visualState : cMain.visualState)}
+                    data-dashed={String(Boolean(grp.isArchivedHub || (!cMain.isLive && !grp.isLive)))}
+                    data-animated={String(Boolean(!grp.isArchivedHub && (grp.isLive || cMain.peer?.isTurnActive)))}
+                  />
+                ))
               )}
 
               {/* Origin Terminal Ring when corridor has 0 triggers */}
@@ -2230,89 +2402,81 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
         })}
 
         {/* Per-Corridor Interactive Stations */}
-        {laidCorridors.map((cor) => {
+        {corridorGeometry.map(({
+          cor,
+          mainLabel,
+          mainPillW,
+          feederGeos,
+          upperBranchGeos,
+          subagentGeos,
+          localGroupGeos,
+        }) => {
           const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
-          const feederStartTop = trunkY - ((cor.triggers.length - 1) * feederPitch) / 2;
-          const currentSuffix = hasMultiSessionConvergence && cor.isCurrent
-            ? ` · ${t('sessionPickerCurrentTag')}`
-            : '';
-          const mainLabel = `${truncateChars(cMain.shortTitle, 22)}${currentSuffix}`;
-          const mainPillW = Math.min(252, Math.max(114, estimateSvgTextWidth(mainLabel, 12) + 22));
-          const localCount = cor.localGroups.length;
-          const capX = Math.round(yardCx - capW / 2);
 
           return (
             <g key={`cor_stops_${cor.id}`}>
               {/* Feeder Stations (Bot / Patrol): Text placed to LEFT of ring so track never passes through text */}
-              {cor.triggers.map((node, idx) => {
-                const fy = Math.round(feederStartTop + idx * feederPitch);
-                return (
-                  <g
-                    key={node.id}
-                    role="button"
-                    tabIndex={0}
-                    className="dad-metro-stop"
-                    data-role={node.role}
-                    data-state={node.visualState}
-                    data-active={String(activeId === node.id)}
-                    {...bindItemEvents(node, onOpenNode)}
+              {feederGeos.map(({ node, fy }) => (
+                <g
+                  key={node.id}
+                  role="button"
+                  tabIndex={0}
+                  className="dad-metro-stop"
+                  data-role={node.role}
+                  data-state={node.visualState}
+                  data-active={String(activeId === node.id)}
+                  {...bindItemEvents(node, onOpenNode)}
+                >
+                  {node.isLive && <circle cx={feederDotX} cy={fy} r="10.5" className="dad-metro-halo" />}
+                  <circle cx={feederDotX} cy={fy} r="6" className="dad-metro-ring" />
+                  <text
+                    x={feederDotX - 12}
+                    y={fy - 2}
+                    textAnchor="end"
+                    className="dad-metro-title"
+                    data-accent-text={String(Boolean(node.isLive))}
+                    data-muted={String(Boolean(node.isCompleted))}
                   >
-                    {node.isLive && <circle cx={feederDotX} cy={fy} r="10.5" className="dad-metro-halo" />}
-                    <circle cx={feederDotX} cy={fy} r="6" className="dad-metro-ring" />
-                    <text
-                      x={feederDotX - 12}
-                      y={fy - 2}
-                      textAnchor="end"
-                      className="dad-metro-title"
-                      data-accent-text={String(Boolean(node.isLive))}
-                      data-muted={String(Boolean(node.isCompleted))}
-                    >
-                      {truncateChars(node.unitPrefix ? `${node.unitPrefix} · ${node.shortTitle}` : node.shortTitle, 15)}
-                    </text>
-                    <text x={feederDotX - 12} y={fy + 13} textAnchor="end" className="dad-metro-sub">
-                      {truncateChars(node.sub, 18)}
-                    </text>
-                  </g>
-                );
-              })}
+                    {truncateChars(node.unitPrefix ? `${node.unitPrefix} · ${node.shortTitle}` : node.shortTitle, 15)}
+                  </text>
+                  <text x={feederDotX - 12} y={fy + 13} textAnchor="end" className="dad-metro-sub">
+                    {truncateChars(node.sub, 18)}
+                  </text>
+                </g>
+              ))}
 
               {/* Upper Branch Stations (Sidechats ONLY: `↖` circular terminal station, pure text on right) */}
-              {cor.upperBranches.map((ub, idx) => {
-                const sy = trunkY - 52 - idx * branchPitch;
-                const uStopX = upperBaseX + idx * 14;
-                return (
-                  <g
-                    key={ub.id}
-                    role="button"
-                    tabIndex={0}
-                    className="dad-metro-stop"
-                    data-kind="sidechat-fork"
-                    data-role={ub.role}
-                    data-state={ub.visualState}
-                    data-active={String(activeId === ub.id)}
-                    {...bindItemEvents(ub, onOpenNode)}
+              {upperBranchGeos.map(({ ub, sy, uStopX }) => (
+                <g
+                  key={ub.id}
+                  role="button"
+                  tabIndex={0}
+                  className="dad-metro-stop"
+                  data-kind="sidechat-fork"
+                  data-role={ub.role}
+                  data-state={ub.visualState}
+                  data-active={String(activeId === ub.id)}
+                  {...bindItemEvents(ub, onOpenNode)}
+                >
+                  {ub.isLive && <circle cx={uStopX} cy={sy} r="10" className="dad-metro-halo" />}
+                  <circle cx={uStopX} cy={sy} r="5.6" className="dad-metro-ring" />
+                  <text
+                    x={uStopX + 11}
+                    y={sy - 2}
+                    className="dad-metro-title"
+                    data-accent-text={String(Boolean(ub.isLive || ub.visualState === 'critical'))}
+                    data-muted={String(Boolean(ub.isCompleted))}
                   >
-                    {ub.isLive && <circle cx={uStopX} cy={sy} r="10" className="dad-metro-halo" />}
-                    <circle cx={uStopX} cy={sy} r="5.6" className="dad-metro-ring" />
-                    <text
-                      x={uStopX + 11}
-                      y={sy - 2}
-                      className="dad-metro-title"
-                      data-accent-text={String(Boolean(ub.isLive || ub.visualState === 'critical'))}
-                      data-muted={String(Boolean(ub.isCompleted))}
-                    >
-                      {truncateChars(`↖ ${ub.shortTitle}`, 15)}
-                    </text>
-                    <text x={uStopX + 11} y={sy + 13} className="dad-metro-sub">
-                      {truncateChars(ub.sub, 17)}
-                    </text>
-                  </g>
-                );
-              })}
+                    {truncateChars(`↖ ${ub.shortTitle}`, 15)}
+                  </text>
+                  <text x={uStopX + 11} y={sy + 13} className="dad-metro-sub">
+                    {truncateChars(ub.sub, 17)}
+                  </text>
+                </g>
+              ))}
 
               {/* Subagent Lower Stations (Option B: Centered at subMidX, title above dot, status below dot) */}
-              {cor.subagents.map((sub, idx) => {
-                const subY = trunkY + 54 + idx * subPitch;
+              {subagentGeos.map(({ sub, subY }) => {
                 const subCaption = (sub.isCompleted && sub.kind !== 'archive')
                   ? `${t('orchMergedSub')} · #${sub.subagent?.turnCount || 1}`
                   : sub.sub;
@@ -2382,8 +2546,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
               </g>
 
               {/* Inline Parallel Council Island: Single-Session Group Chat Capsules (Positioned BEFORE Supervisor Gate!) */}
-              {cor.localGroups.map((grp, gIdx) => {
-                const gy = Math.round(trunkY + (gIdx - (localCount - 1) / 2) * localGroupPitch);
+              {localGroupGeos.map(({ grp, gy }) => {
                 const isDashed = Boolean(grp.isCompleted || grp.kind === 'archive');
                 const tagLabel = grp.kind === 'archive' ? t('orchDoneTag') : t('orchUnitGroup');
                 return (
@@ -2550,7 +2713,7 @@ function MetroLineageStage({ t, model, selection, onOpenNode }) {
       </svg>
     </PanZoomSvgFrame>
   );
-}
+});
 
 function computeMultiStarOrbitalLayout(starGroups = [], orderedSubsystems = []) {
   if (!Array.isArray(starGroups) || starGroups.length === 0 || orderedSubsystems.length === 0) {
@@ -2897,10 +3060,14 @@ function computeMultiStarOrbitalLayout(starGroups = [], orderedSubsystems = []) 
   };
 }
 
-function SynapseConstellationStage({
+const SynapseConstellationStage = memo(function SynapseConstellationStage({
   t,
   model,
-  selection,
+  activeId,
+  hoveredId,
+  lockedId,
+  bindItemEvents,
+  setLockedId,
   stageSize,
   focusedDomainId = '',
   onChangeFocusedDomainId,
@@ -2909,7 +3076,8 @@ function SynapseConstellationStage({
   const rawId = useId();
   const gradPrefix = useMemo(() => `dad-syn-grad-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId]);
   const shellRef = useRef(null);
-  const { activeId, hoveredId, lockedId, bindItemEvents, setLockedId } = selection;
+  const worldRef = useRef(null);
+  const onBlankClick = useCallback(() => setLockedId(''), [setLockedId]);
   const {
     mainNode,
     superviseNode,
@@ -2944,7 +3112,16 @@ function SynapseConstellationStage({
   // Multi-Star (多恒星) & Shared-Planet Gravitational Intersection Overview (Zero convergence collapsing!)
   const orbitalSystem = useMemo(() => {
     if (!showGalaxyOverview) return null;
-    return computeMultiStarOrbitalLayout(activeStarGroups, orderedSubsystems);
+    const layout = computeMultiStarOrbitalLayout(activeStarGroups, orderedSubsystems);
+    if (!layout) return null;
+    const planetByNodeId = new Map(layout.planets.map(p => [p.node.id, p]));
+    const arcGeos = layout.arcs.map((arc) => {
+      const bend = (arc.tier === 'planet' ? 0.11 : 0.08) * (arc.curveSign || 1);
+      const cpx = Math.round((arc.sx + arc.tx) / 2 + (arc.sy - arc.ty) * bend);
+      const cpy = Math.round((arc.sy + arc.ty) / 2 + (arc.tx - arc.sx) * (bend * 0.72));
+      return { arc, d: `M ${arc.sx} ${arc.sy} Q ${cpx} ${cpy} ${arc.tx} ${arc.ty}` };
+    });
+    return { ...layout, planetByNodeId, arcGeos };
   }, [showGalaxyOverview, activeStarGroups, orderedSubsystems]);
 
   const worldW = orbitalSystem ? orbitalSystem.worldW : Math.max(420, stageSize.w || 580);
@@ -2952,12 +3129,13 @@ function SynapseConstellationStage({
 
   const { viewport, isPanning, zoomBy, resetView, bindCanvasHandlers } = useCanvasViewport({
     shellRef,
+    worldRef,
     worldW,
     worldH,
     fitPadding: showGalaxyOverview ? 16 : 12,
     autoFitKey: `${showGalaxyOverview ? `galaxy:${activeStarGroups.length}` : `domain:${focusedSubsystem?.id || 'self'}`}:${worldW}x${worldH}:${orderedSubsystems.length}:${groups.length}`,
     resetOnKeyChange: true,
-    onBlankClick: () => setLockedId(''),
+    onBlankClick,
   });
 
   // Single-Session Star Domain (either classic single-session OR drilled-in main session from Multi-Star Galaxy!)
@@ -3012,10 +3190,20 @@ function SynapseConstellationStage({
       const distFactor = entry.node.isLive ? 0.85 : 0.98;
       const x = Math.round(cx + rx * distFactor * Math.cos(entry.targetAngle));
       const y = Math.round(cy + ry * distFactor * Math.sin(entry.targetAngle));
-      return { ...entry, x, y };
+      const sx = entry.dir === 'in' ? x : cx;
+      const sy = entry.dir === 'in' ? y : cy;
+      const tx = entry.dir === 'in' ? cx : x;
+      const ty = entry.dir === 'in' ? cy : y;
+      const cpx = Math.round((sx + tx) / 2 + (sy - ty) * 0.14);
+      const cpy = Math.round((sy + ty) / 2 + (tx - sx) * 0.1);
+      return { ...entry, x, y, sx, sy, tx, ty, arcD: `M ${sx} ${sy} Q ${cpx} ${cpy} ${tx} ${ty}` };
     });
 
-    return { W, H, cx, cy, rx, ry, hubNode, domSup, satellites };
+    const satIdSet = new Set(satellites.map(s => s.node.id));
+    const supPos = satellites.find(s => s.node.id === domSup.id) || null;
+    const contractSrcSats = supPos ? satellites.filter(s => s.node.isContractSrc) : [];
+
+    return { W, H, cx, cy, rx, ry, hubNode, domSup, satellites, satIdSet, supPos, contractSrcSats };
   }, [
     orbitalSystem,
     worldW,
@@ -3032,12 +3220,12 @@ function SynapseConstellationStage({
   ]);
 
   if (orbitalSystem) {
-    const { suns, planets, arcs } = orbitalSystem;
+    const { suns, planets, arcs, planetByNodeId, arcGeos } = orbitalSystem;
     const explicitFocusId = lockedId || hoveredId || '';
     const focusedSun = explicitFocusId ? suns.find(s => s.id === explicitFocusId) || null : null;
     let focusedPlanet = null;
     if (explicitFocusId && !focusedSun) {
-      focusedPlanet = planets.find(p => p.node.id === explicitFocusId)
+      focusedPlanet = planetByNodeId.get(explicitFocusId)
         || planets.find(p => p.moons.some(m => m.node.id === explicitFocusId))
         || null;
     }
@@ -3055,7 +3243,7 @@ function SynapseConstellationStage({
     const isArcDim = (arc) => {
       if (focusedSun) {
         if (arc.tier === 'planet') return arc.sunId !== focusedSun.id;
-        const ownerPl = planets.find(p => p.node.id === arc.ownerId);
+        const ownerPl = planetByNodeId.get(arc.ownerId);
         return !ownerPl || !ownerPl.linkedSunIdSet.has(focusedSun.id);
       }
       if (focusedPlanet) return arc.ownerId !== focusedPlanet.node.id;
@@ -3080,11 +3268,12 @@ function SynapseConstellationStage({
         />
 
         <div
+          ref={worldRef}
           className="dad-orch-pan-world"
           style={{
             width: `${worldW}px`,
             height: `${worldH}px`,
-            transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px) scale(${viewport.scale})`,
+            transform: formatViewportTransform(viewport),
           }}
         >
           <svg className="dad-syn-svg" viewBox={`0 0 ${worldW} ${worldH}`} preserveAspectRatio="none" aria-hidden="true">
@@ -3141,27 +3330,22 @@ function SynapseConstellationStage({
             ))}
 
             {/* Gravitational Arcs (Planet->Linked Suns & Planet->Moon) */}
-            {arcs.map((arc, idx) => {
-              const bend = (arc.tier === 'planet' ? 0.11 : 0.08) * (arc.curveSign || 1);
-              const cpx = Math.round((arc.sx + arc.tx) / 2 + (arc.sy - arc.ty) * bend);
-              const cpy = Math.round((arc.sy + arc.ty) / 2 + (arc.tx - arc.sx) * (bend * 0.72));
-              return (
-                <path
-                  key={arc.id}
-                  d={`M ${arc.sx} ${arc.sy} Q ${cpx} ${cpy} ${arc.tx} ${arc.ty}`}
-                  className="dad-syn-arc"
-                  data-tier={arc.tier}
-                  data-owner-planet={arc.ownerId}
-                  data-target-sun={arc.sunId || undefined}
-                  data-role={arc.role}
-                  data-state={arc.visualState}
-                  data-dashed={String(!arc.isLive)}
-                  data-animated={String(Boolean(arc.isLive))}
-                  data-dim={String(isArcDim(arc))}
-                  style={{ stroke: `url(#${gradPrefix}-sem-${idx})` }}
-                />
-              );
-            })}
+            {arcGeos.map(({ arc, d }, idx) => (
+              <path
+                key={arc.id}
+                d={d}
+                className="dad-syn-arc"
+                data-tier={arc.tier}
+                data-owner-planet={arc.ownerId}
+                data-target-sun={arc.sunId || undefined}
+                data-role={arc.role}
+                data-state={arc.visualState}
+                data-dashed={String(!arc.isLive)}
+                data-animated={String(Boolean(arc.isLive))}
+                data-dim={String(isArcDim(arc))}
+                style={{ stroke: `url(#${gradPrefix}-sem-${idx})` }}
+              />
+            ))}
           </svg>
 
           {/* Multiple Converged Group Stars (Zero collapsing: every multi-session converged group renders as its own Sun!) */}
@@ -3269,9 +3453,8 @@ function SynapseConstellationStage({
     );
   }
 
-  const { W, H, cx, cy, rx, ry, hubNode, domSup, satellites } = singleDomainLayout;
-  const focusedSatellite = activeId !== hubNode.id && satellites.some(s => s.node.id === activeId);
-  const supPos = satellites.find(s => s.node.id === domSup.id);
+  const { W, H, cx, cy, rx, ry, hubNode, satellites, satIdSet, supPos, contractSrcSats } = singleDomainLayout;
+  const focusedSatellite = activeId !== hubNode.id && satIdSet.has(activeId);
 
   return (
     <div
@@ -3305,80 +3488,69 @@ function SynapseConstellationStage({
       />
 
       <div
+        ref={worldRef}
         className="dad-orch-pan-world"
         style={{
           width: `${W}px`,
           height: `${H}px`,
-          transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px) scale(${viewport.scale})`,
+          transform: formatViewportTransform(viewport),
         }}
       >
         <svg className="dad-syn-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
           <defs>
-            {satellites.map(({ node, dir, x, y }, idx) => {
-              const sx = dir === 'in' ? x : cx;
-              const sy = dir === 'in' ? y : cy;
-              const tx = dir === 'in' ? cx : x;
-              const ty = dir === 'in' ? cy : y;
-              return (
-                <linearGradient
-                  key={`grad_${node.id}`}
-                  id={`${gradPrefix}-${idx}`}
-                  x1={sx}
-                  y1={sy}
-                  x2={tx}
-                  y2={ty}
-                  gradientUnits="userSpaceOnUse"
-                >
-                  {dir === 'in' ? (
-                    <>
-                      <stop
-                        offset="0%"
-                        data-role={node.role}
-                        data-state={node.visualState}
-                        style={{ stopColor: 'var(--dad-item-color)' }}
-                      />
-                      <stop
-                        offset="100%"
-                        data-role={hubNode.role}
-                        data-state={hubNode.visualState}
-                        style={{ stopColor: 'var(--dad-item-color)' }}
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <stop
-                        offset="0%"
-                        data-role={hubNode.role}
-                        data-state={hubNode.visualState}
-                        style={{ stopColor: 'var(--dad-item-color)' }}
-                      />
-                      <stop
-                        offset="100%"
-                        data-role={node.role}
-                        data-state={node.visualState}
-                        style={{ stopColor: 'var(--dad-item-color)' }}
-                      />
-                    </>
-                  )}
-                </linearGradient>
-              );
-            })}
+            {satellites.map(({ node, dir, sx, sy, tx, ty }, idx) => (
+              <linearGradient
+                key={`grad_${node.id}`}
+                id={`${gradPrefix}-${idx}`}
+                x1={sx}
+                y1={sy}
+                x2={tx}
+                y2={ty}
+                gradientUnits="userSpaceOnUse"
+              >
+                {dir === 'in' ? (
+                  <>
+                    <stop
+                      offset="0%"
+                      data-role={node.role}
+                      data-state={node.visualState}
+                      style={{ stopColor: 'var(--dad-item-color)' }}
+                    />
+                    <stop
+                      offset="100%"
+                      data-role={hubNode.role}
+                      data-state={hubNode.visualState}
+                      style={{ stopColor: 'var(--dad-item-color)' }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <stop
+                      offset="0%"
+                      data-role={hubNode.role}
+                      data-state={hubNode.visualState}
+                      style={{ stopColor: 'var(--dad-item-color)' }}
+                    />
+                    <stop
+                      offset="100%"
+                      data-role={node.role}
+                      data-state={node.visualState}
+                      style={{ stopColor: 'var(--dad-item-color)' }}
+                    />
+                  </>
+                )}
+              </linearGradient>
+            ))}
           </defs>
 
           <ellipse cx={cx} cy={cy} rx={Math.round(rx * 0.88)} ry={Math.round(ry * 0.88)} className="dad-syn-ring-guide" />
 
-          {satellites.map(({ node, dir, x, y }, idx) => {
-            const sx = dir === 'in' ? x : cx;
-            const sy = dir === 'in' ? y : cy;
-            const tx = dir === 'in' ? cx : x;
-            const ty = dir === 'in' ? cy : y;
-            const cpx = Math.round((sx + tx) / 2 + (sy - ty) * 0.14);
-            const cpy = Math.round((sy + ty) / 2 + (tx - sx) * 0.1);
+          {satellites.map(({ node, arcD }, idx) => {
             const dim = focusedSatellite && activeId !== node.id;
             return (
               <path
                 key={`arc_${node.id}`}
-                d={`M ${sx} ${sy} Q ${cpx} ${cpy} ${tx} ${ty}`}
+                d={arcD}
                 className="dad-syn-arc"
                 data-role={node.role}
                 data-state={node.visualState}
@@ -3391,7 +3563,7 @@ function SynapseConstellationStage({
           })}
 
           {/* Optional contract link between source group and supervisor */}
-          {supPos && satellites.filter(s => s.node.isContractSrc).map(grpSat => (
+          {supPos && contractSrcSats.map(grpSat => (
             <path
               key={`ctrk_${grpSat.node.id}`}
               d={`M ${grpSat.x} ${grpSat.y} L ${supPos.x} ${supPos.y}`}
@@ -3461,7 +3633,7 @@ function SynapseConstellationStage({
       </div>
     </div>
   );
-}
+});
 
 export function NovelOrchestrationSurface({
   mode,
@@ -3502,7 +3674,9 @@ export function NovelOrchestrationSurface({
           <MetroLineageStage
             t={t}
             model={model}
-            selection={selection}
+            activeId={selection.activeId}
+            bindItemEvents={selection.bindItemEvents}
+            setLockedId={selection.setLockedId}
             onOpenNode={onOpenNode}
           />
         )}
@@ -3510,7 +3684,11 @@ export function NovelOrchestrationSurface({
           <SynapseConstellationStage
             t={t}
             model={model}
-            selection={selection}
+            activeId={selection.activeId}
+            hoveredId={selection.hoveredId}
+            lockedId={selection.lockedId}
+            bindItemEvents={selection.bindItemEvents}
+            setLockedId={selection.setLockedId}
             stageSize={stageSize}
             focusedDomainId={focusedDomainId}
             onChangeFocusedDomainId={setFocusedDomainId}

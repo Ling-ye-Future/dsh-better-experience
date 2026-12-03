@@ -302,14 +302,20 @@ export function formatDebateMarkdown(record) {
   }
 
   if (Array.isArray(record.blindEntries) && record.blindEntries.length > 0) {
+    const blindMsgById = new Map(
+      (Array.isArray(record.messages) ? record.messages : [])
+        .filter(m => m?.isBlindOpening && m.id)
+        .map(m => [m.id, m]),
+    );
     lines.push('## 一、首轮物理盲审独立立论（互不可见）', '');
-    for (const item of record.blindEntries) {
+    for (const rawItem of record.blindEntries) {
+      const item = (rawItem?.id && blindMsgById.get(rawItem.id)) || rawItem;
       const routeLabel = item.modelRoute ? `${item.modelRoute.provider}/${item.modelRoute.model}` : 'default';
       lines.push(`### [${item.roleBadge || item.roleId}] ${item.roleName} (\`${routeLabel}\`)`, '');
       if (Array.isArray(item.evidence) && item.evidence.length > 0) {
         lines.push(`> 只读取证：${item.evidence.map(e => `\`${e.summary}\``).join(' · ')}`, '');
       }
-      lines.push(item.text || '(无内容)', '');
+      lines.push(item.text || rawItem.summary || '(无内容)', '');
     }
   }
 

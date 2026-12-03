@@ -122,6 +122,15 @@ export const WATCH_REBUILD_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000,
  */
 export const DEBOUNCE_REARM_CAP = 8
 
+/** Maximum cached `showFiles` entries kept per store (LRU evicted). */
+export const SHOW_FILES_MAX_ENTRIES = 16
+
+/** Maximum combined character length across cached `showFiles` entries (~4 MiB). */
+export const SHOW_FILES_MAX_BYTES = 4 * 1024 * 1024
+
+/** Maximum cached commit file listings kept in `browse.commitFiles` (LRU evicted). */
+export const COMMIT_FILES_MAX_ENTRIES = 64
+
 export interface GitCommitGenerationState {
   readonly phase: 'loading' | 'confirm' | 'ready' | 'failed'
   readonly value?: GitGenerateCommitMessageValue
@@ -1119,6 +1128,9 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
    * to name which keys it must return to `idle`.
    */
   const showFileControllers = new Map<string, AbortController>()
+  /** Insertion-ordered LRU keys for `state.showFiles` and `state.browse.commitFiles`. */
+  const showFileOrder = new Set<string>()
+  const commitFileOrder = new Set<string>()
   /** The discovery read, so a second pass replaces the first instead of stacking. */
   let discoverController: AbortController | null = null
   /** One controller per browse read, so each cancels only its own predecessor. */
@@ -2129,7 +2141,11 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
   function loadCommitFiles(repoId: string, hash: string): void {
     if (disposed) return
     const held = state.browse.commitFiles[hash]
-    if (held !== undefined && (held.phase === 'loading' || held.phase === 'ready')) return
+    if (held !== undefined && (held.phase === 'loading' || held.phase === 'ready')) {
+      commitFileOrder.delete(hash)
+      commitFileOrder.add(hash)
+      return
+    }
     const ctrl = new AbortController()
     commitFileControllers.set(hash, ctrl)
     setCommitFiles(hash, { phase: 'loading', files: held?.files ?? [], error: null })
@@ -2169,12 +2185,23 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
   }
 
   /**
-   * Replace one commit's file listing.
+   * Replace one commit's file listing with LRU eviction above {@link COMMIT_FILES_MAX_ENTRIES}.
    * @param hash - the commit.
    * @param next - the listing to publish.
    */
   function setCommitFiles(hash: string, next: GitCommitFilesState): void {
-    setBrowse({ commitFiles: withKey(state.browse.commitFiles, hash, next) })
+    commitFileOrder.delete(hash)
+    commitFileOrder.add(hash)
+    const updated: Record<string, GitCommitFilesState> = { ...state.browse.commitFiles, [hash]: next }
+    if (commitFileOrder.size > COMMIT_FILES_MAX_ENTRIES) {
+      for (const candidate of commitFileOrder) {
+        if (commitFileOrder.size <= COMMIT_FILES_MAX_ENTRIES) break
+        if (candidate === hash || commitFileControllers.has(candidate)) continue
+        delete updated[candidate]
+        commitFileOrder.delete(candidate)
+      }
+    }
+    setBrowse({ commitFiles: updated })
   }
 
   /**
@@ -2200,7 +2227,11 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
     if (disposed) return
     const key = showFileKey(rev, path)
     const held = state.showFiles[key]
-    if (held !== undefined && (held.phase === 'loading' || held.phase === 'ready')) return
+    if (held !== undefined && (held.phase === 'loading' || held.phase === 'ready')) {
+      showFileOrder.delete(key)
+      showFileOrder.add(key)
+      return
+    }
     const ctrl = new AbortController()
     showFileControllers.set(key, ctrl)
     setShowFile(key, { phase: 'loading', value: null, error: null })
@@ -2236,12 +2267,32 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
   }
 
   /**
-   * Replace one key of the show-file cache.
+   * Replace one key of the show-file cache with LRU eviction bounded by
+   * {@link SHOW_FILES_MAX_ENTRIES} and {@link SHOW_FILES_MAX_BYTES}.
    * @param key - the {@link showFileKey} to write.
    * @param next - the entry to publish.
    */
   function setShowFile(key: string, next: GitShowFileState): void {
-    set({ showFiles: withKey(state.showFiles, key, next) })
+    showFileOrder.delete(key)
+    showFileOrder.add(key)
+    const updated: Record<string, GitShowFileState> = { ...state.showFiles, [key]: next }
+    let totalBytes = 0
+    for (const entry of Object.values(updated)) {
+      totalBytes += entry.value?.text.length ?? 0
+    }
+    if (showFileOrder.size > SHOW_FILES_MAX_ENTRIES || totalBytes > SHOW_FILES_MAX_BYTES) {
+      for (const candidate of showFileOrder) {
+        if (showFileOrder.size <= SHOW_FILES_MAX_ENTRIES && totalBytes <= SHOW_FILES_MAX_BYTES) break
+        if (candidate === key || showFileControllers.has(candidate)) continue
+        const evicted = updated[candidate]
+        if (evicted !== undefined) {
+          totalBytes -= evicted.value?.text.length ?? 0
+          delete updated[candidate]
+        }
+        showFileOrder.delete(candidate)
+      }
+    }
+    set({ showFiles: updated })
   }
 
   /**
@@ -2584,12 +2635,15 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
   function dispose(): void {
     if (disposed) return
     disposed = true
+    options.signal?.removeEventListener('abort', dispose)
     // Listeners are dropped before anything is aborted, so a cancellation cannot
     // notify a component that is already going away.
     listeners.clear()
     abort()
     for (const ctrl of mutations) ctrl.abort()
     mutations.clear()
+    showFileOrder.clear()
+    commitFileOrder.clear()
     set({ remoteOperations: {} })
     stopWatches()
     debouncer.dispose()
@@ -2697,12 +2751,12 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
     },
     toggleRepository(repoId) {
       const collapsed = state.collapsedRepositories[repoId] === true
-      set({ collapsedRepositories: withKey(state.collapsedRepositories, repoId, !collapsed) })
+      set({ collapsedRepositories: withKey(state.collapsedRepositories, repoId, collapsed ? undefined : true) })
     },
     toggleGroup(repoId, group) {
       const key = groupKey(repoId, group)
       const collapsed = state.collapsedGroups[key] === true
-      set({ collapsedGroups: withKey(state.collapsedGroups, key, !collapsed) })
+      set({ collapsedGroups: withKey(state.collapsedGroups, key, collapsed ? undefined : true) })
     },
     setChangeListing(listing) {
       if ((state.changeListing ?? 'list') === listing) return
@@ -2934,6 +2988,7 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
       // wrong files.
       for (const ctrl of commitFileControllers.values()) ctrl.abort()
       commitFileControllers.clear()
+      commitFileOrder.clear()
       // The show-file cache is scoped to a repository as well, and it is *dropped*
       // rather than merely retired: a revision is canonical inside one
       // repository's object database, and two repositories can legitimately hold
@@ -2941,6 +2996,7 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
       // other's gap would be a silent lie about the file on screen.
       for (const ctrl of showFileControllers.values()) ctrl.abort()
       showFileControllers.clear()
+      showFileOrder.clear()
       set({ showFiles: {} })
       setBrowse({
         repoId,
@@ -3019,7 +3075,11 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
       const repoId = state.browse.repoId
       if (repoId === null) return
       const held = state.browse.commitFiles[hash]
-      if (held !== undefined && held.phase !== 'idle' && held.phase !== 'failed') return
+      if (held !== undefined && held.phase !== 'idle' && held.phase !== 'failed') {
+        commitFileOrder.delete(hash)
+        commitFileOrder.add(hash)
+        return
+      }
       loadCommitFiles(repoId, hash)
     },
     setFileListing(listing) {
@@ -3049,6 +3109,7 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
       // declines a hash it already holds a `ready` or `loading` answer for and a
       // `failed` entry is still an entry. Dropping it also publishes the absence
       // first, so the view leaves its error notice for the spinner in one step.
+      commitFileOrder.delete(hash)
       setBrowse({ commitFiles: withKey(state.browse.commitFiles, hash, undefined) })
       loadCommitFiles(repoId, hash)
     },

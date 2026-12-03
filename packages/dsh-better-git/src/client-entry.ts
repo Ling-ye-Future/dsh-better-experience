@@ -58,7 +58,14 @@ import {
   asBetterSidebarService,
   hasFeature,
 } from './client/better-sidebar.js'
-import { GitScmPanel, GitScmTitle, sessionChangeCount, type GitScmPanelProps } from './client/components.js'
+import {
+  GitScmPanel,
+  GitScmTitle,
+  resetSessionStores,
+  sessionChangeCount,
+  type GitScmPanelProps,
+  type GitScmUseTabInfo,
+} from './client/components.js'
 import { IconBranch } from './client/icons.js'
 import { dictionaries } from './client/locales.js'
 import { GIT_SCM_LOCALE_NS, GIT_SCM_TAB_ID, GIT_SCM_TAB_KIND } from './shared/index.js'
@@ -194,6 +201,15 @@ export function apply(ctx: Context): void {
   // namespace exists. A missing or not-yet-mounted carrier costs only the live
   // refresh: the manual refresh button always works.
   const remoteService = readService(ctx, 'remote')
+  const sidebarRightService = readService(ctx, 'sidebarRight')
+  const hostUseTabInfo: GitScmUseTabInfo | undefined =
+    typeof sidebarRightService === 'object' &&
+    sidebarRightService !== null &&
+    typeof (sidebarRightService as { useTabInfo?: unknown }).useTabInfo === 'function'
+      ? ((sidebarRightService as { useTabInfo: GitScmUseTabInfo }).useTabInfo)
+      : undefined
+
+  ctx.effect(() => () => resetSessionStores(), 'git-scm: session-stores')
 
   const renderBranchIcon = (arg?: unknown) =>
     createElement(IconBranch, {
@@ -212,6 +228,7 @@ export function apply(ctx: Context): void {
     inject: (sessionId) => ({
       sessionId,
       ...(remoteService === undefined ? {} : { remote: remoteService }),
+      ...(hostUseTabInfo === undefined ? {} : { useTabInfo: hostUseTabInfo }),
     }),
   }
 
@@ -295,12 +312,19 @@ export function apply(ctx: Context): void {
               sessionChangeCount(scope.sessionId),
           }
         : {}),
-      component: (props) =>
-        createElement(GitScmPanel, {
+      component: (props) => {
+        const candidateUseTabInfo = (props as unknown as { useTabInfo?: unknown }).useTabInfo
+        const propUseTabInfo =
+          typeof candidateUseTabInfo === 'function'
+            ? (candidateUseTabInfo as GitScmUseTabInfo)
+            : hostUseTabInfo
+        return createElement(GitScmPanel, {
           sessionId: props.scope.sessionId,
           t,
           ...(remoteService === undefined ? {} : { remote: remoteService }),
-        }),
+          ...(propUseTabInfo === undefined ? {} : { useTabInfo: propUseTabInfo }),
+        })
+      },
     })
 
   // Mutually exclusive surface selection:

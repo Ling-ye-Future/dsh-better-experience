@@ -79,7 +79,6 @@ export interface BibEntry {
   doi?: string;
   file: string;
   line: number;
-  raw: string;
 }
 
 export interface ProjectIndex {

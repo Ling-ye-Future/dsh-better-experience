@@ -4,11 +4,14 @@ import {
   buildRemoteCommandExecutor,
   effectiveProjectionActive,
   ensureStyles,
+  isDocumentVisible,
   postHostJson as postJson,
   readClientService,
   resolveComposerSessionId,
   resolveHostApiUrl,
   setComposerHubActive,
+  shallowEqual,
+  subscribeDocumentVisibility,
   togglePlanGrillModes,
 } from '@local/dsh-better-shared/client';
 import minimalistCss from '@local/dsh-better-shared/minimalist.css';
@@ -52,17 +55,55 @@ const INITIAL_SUITE_SNAPSHOT = {
   modules: null,
 };
 
+const FOCUS_REFRESH_COOLDOWN_MS = 500;
+
 let suiteSnapshot = INITIAL_SUITE_SNAPSHOT;
 let suiteInflight = null;
+let lastSuiteRefreshAt = 0;
 let pluginMounted = false;
 const suiteListeners = new Set();
 
+function sameSuiteModules(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (!x || !y) return false;
+    if (
+      x.entryId !== y.entryId
+      || x.packageName !== y.packageName
+      || x.version !== y.version
+      || x.state !== y.state
+      || x.activeEntryId !== y.activeEntryId
+      || x.category !== y.category
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSuiteSnapshotEqual(prev, next) {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  return (
+    prev.loaded === next.loaded
+    && prev.loading === next.loading
+    && prev.error === next.error
+    && shallowEqual(prev.config, next.config)
+    && sameSuiteModules(prev.modules, next.modules)
+  );
+}
+
 function emitSuiteSnapshot(next) {
+  if (isSuiteSnapshotEqual(suiteSnapshot, next)) return;
   suiteSnapshot = next;
   for (const listener of suiteListeners) listener();
 }
 
-function subscribeSuiteStore(listener) {
+export function subscribeSuiteStore(listener) {
   suiteListeners.add(listener);
   return () => suiteListeners.delete(listener);
 }
@@ -73,18 +114,29 @@ function getSuiteSnapshot() {
 
 export function resetSuiteStatusStore() {
   suiteInflight = null;
-  emitSuiteSnapshot(INITIAL_SUITE_SNAPSHOT);
+  lastSuiteRefreshAt = 0;
+  suiteSnapshot = INITIAL_SUITE_SNAPSHOT;
+  for (const listener of suiteListeners) listener();
 }
 
-export async function refreshSuiteStatus(ctx = null) {
+export async function refreshSuiteStatus(ctx = null, options = {}) {
   if (typeof fetch !== 'function') return null;
   if (suiteInflight) return suiteInflight;
 
-  emitSuiteSnapshot({
-    ...suiteSnapshot,
-    loading: true,
-    error: '',
-  });
+  const { background = false, force = false } = options || {};
+  if (background && !force && lastSuiteRefreshAt > 0 && (Date.now() - lastSuiteRefreshAt) < FOCUS_REFRESH_COOLDOWN_MS) {
+    return suiteSnapshot;
+  }
+
+  // Avoid emitting a transient loading:true snapshot during silent background focus refreshes
+  // when status is already loaded.
+  if (!background || !suiteSnapshot.loaded) {
+    emitSuiteSnapshot({
+      ...suiteSnapshot,
+      loading: true,
+      error: '',
+    });
+  }
 
   suiteInflight = (async () => {
     try {
@@ -110,8 +162,9 @@ export async function refreshSuiteStatus(ctx = null) {
         },
         modules: Array.isArray(data?.modules) ? data.modules : suiteSnapshot.modules,
       };
+      lastSuiteRefreshAt = Date.now();
       emitSuiteSnapshot(next);
-      return next;
+      return suiteSnapshot;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       emitSuiteSnapshot({
@@ -318,6 +371,14 @@ export function SuiteComposerHub(props) {
     && (superviseConfigEnabled || (debateConfigEnabled && typeof openDebateWorkbench === 'function'));
   const needsAnyPoll = needsGrillPoll || needsBoostPoll || needsSupervisePoll;
 
+  const isAutomationActive = Boolean(
+    superviseLive?.active
+    || projectedDebate?.active
+    || debateLive?.running
+    || debateLive?.patrolActive,
+  );
+  const pollIntervalMs = (needsGrillPoll || needsBoostPoll || isAutomationActive) ? 4000 : 15_000;
+
   const refreshLiveRpc = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
 
@@ -330,11 +391,14 @@ export function SuiteComposerHub(props) {
             if (typeof d.config?.autoExitWithPlan === 'boolean') {
               setAutoExitWithPlan(d.config.autoExitWithPlan);
             }
-            setFallbackModes(prev => ({
-              ...prev,
-              plan: d.plan ?? prev.plan,
-              grill: d.grill ?? prev.grill,
-            }));
+            setFallbackModes((prev) => {
+              const nextPlan = d.plan ?? prev.plan;
+              const nextGrill = d.grill ?? prev.grill;
+              if (shallowEqual(prev.plan, nextPlan) && shallowEqual(prev.grill, nextGrill)) {
+                return prev;
+              }
+              return { ...prev, plan: nextPlan, grill: nextGrill };
+            });
           })
           .catch(() => {}),
       );
@@ -347,7 +411,9 @@ export function SuiteComposerHub(props) {
             if (typeof d.config?.enableBoost === 'boolean') {
               setBoostConfigEnabled(d.config.enableBoost);
             }
-            if (d.boost) setFallbackModes(prev => ({ ...prev, boost: d.boost }));
+            if (d.boost) {
+              setFallbackModes(prev => (shallowEqual(prev.boost, d.boost) ? prev : { ...prev, boost: d.boost }));
+            }
           })
           .catch(() => {}),
       );
@@ -363,8 +429,12 @@ export function SuiteComposerHub(props) {
             if (typeof d.config?.enableDebate === 'boolean') {
               setDebateConfigEnabled(d.config.enableDebate);
             }
-            if (d.supervise) setSuperviseLive(d.supervise);
-            if (d.debate) setDebateLive(d.debate);
+            if (d.supervise) {
+              setSuperviseLive(prev => (shallowEqual(prev, d.supervise) ? prev : d.supervise));
+            }
+            if (d.debate) {
+              setDebateLive(prev => (shallowEqual(prev, d.debate) ? prev : d.debate));
+            }
           })
           .catch(() => {}),
       );
@@ -372,35 +442,34 @@ export function SuiteComposerHub(props) {
     await Promise.all(tasks);
   }, [ctx, sessionId, needsGrillPoll, needsBoostPoll, needsSupervisePoll]);
 
+  const initialPollSessionRef = useRef('');
+
   useEffect(() => {
     if (!sessionId || !showHub || !needsAnyPoll || typeof fetch !== 'function') {
       return undefined;
     }
-    const isVisible = () => typeof document === 'undefined' || (!document.hidden && document.visibilityState !== 'hidden');
-    if (isVisible()) {
-      void refreshLiveRpc();
-    }
-    if (typeof window === 'undefined' || typeof window.setInterval !== 'function') {
-      return undefined;
-    }
-    const timer = window.setInterval(() => {
-      if (isVisible()) {
+    if (initialPollSessionRef.current !== sessionId) {
+      initialPollSessionRef.current = sessionId;
+      if (isDocumentVisible()) {
         void refreshLiveRpc();
       }
-    }, 4000);
-    const onVisibility = () => {
-      if (isVisible()) void refreshLiveRpc();
-    };
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibility);
     }
+    const unsubVis = subscribeDocumentVisibility(() => {
+      if (isDocumentVisible()) void refreshLiveRpc();
+    });
+    if (typeof window === 'undefined' || typeof window.setInterval !== 'function') {
+      return unsubVis;
+    }
+    const timer = window.setInterval(() => {
+      if (isDocumentVisible()) {
+        void refreshLiveRpc();
+      }
+    }, pollIntervalMs);
     return () => {
       window.clearInterval(timer);
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        document.removeEventListener('visibilitychange', onVisibility);
-      }
+      unsubVis();
     };
-  }, [sessionId, showHub, needsAnyPoll, refreshLiveRpc]);
+  }, [sessionId, showHub, needsAnyPoll, pollIntervalMs, refreshLiveRpc]);
 
   useEffect(() => {
     if (!menuOpen || typeof document === 'undefined') return undefined;
@@ -1087,27 +1156,25 @@ export function apply(ctx) {
     void refreshSuiteStatus(ctx);
 
     const onFocus = () => {
-      if (pluginMounted) void refreshSuiteStatus(ctx);
+      if (pluginMounted && isDocumentVisible()) {
+        void refreshSuiteStatus(ctx, { background: true });
+      }
     };
     const onVisibility = () => {
-      if (pluginMounted && typeof document !== 'undefined' && !document.hidden) {
-        void refreshSuiteStatus(ctx);
+      if (pluginMounted && isDocumentVisible()) {
+        void refreshSuiteStatus(ctx, { background: true });
       }
     };
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('focus', onFocus);
     }
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibility);
-    }
+    const unsubVis = subscribeDocumentVisibility(onVisibility);
     return () => {
       pluginMounted = false;
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('focus', onFocus);
       }
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        document.removeEventListener('visibilitychange', onVisibility);
-      }
+      unsubVis();
       setComposerHubActive(false);
     };
   }, 'dsh-better-experience: composer hub signal');

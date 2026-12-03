@@ -1,19 +1,134 @@
 const HUB_FLAG = '__DSH_EXPERIENCE_COMPOSER_HUB__';
 const HUB_EVENT = 'dsh-experience-composer-hub';
 
+const STYLE_CACHE_BY_DOC = new WeakMap();
+
+function isStyleElementAttached(el, head) {
+  if (!el) return false;
+  if ('isConnected' in el && !el.isConnected) return false;
+  if ('parentNode' in el && el.parentNode !== head) return false;
+  return true;
+}
+
 export function ensureStyles(styleId, cssText) {
   if (typeof document === 'undefined' || !document.head || !styleId || !cssText) return;
-  let el = document.head.querySelector(`style[data-plugin-css="${styleId}"]`);
+  const head = document.head;
+  let cache = STYLE_CACHE_BY_DOC.get(document);
+  if (!cache) {
+    cache = new Map();
+    STYLE_CACHE_BY_DOC.set(document, cache);
+  }
+  const cached = cache.get(styleId);
+  if (cached && cached.cssText === cssText && isStyleElementAttached(cached.el, head)) {
+    return;
+  }
+  let el = head.querySelector(`style[data-plugin-css="${styleId}"]`);
   if (!el) {
     el = document.createElement('style');
     el.setAttribute('data-plugin-css', styleId);
     el.textContent = cssText;
-    document.head.appendChild(el);
+    head.appendChild(el);
+    cache.set(styleId, { el, cssText });
     return;
   }
   if (el.textContent !== cssText) {
     el.textContent = cssText;
   }
+  cache.set(styleId, { el, cssText });
+}
+
+export function createRafCoalescer(fn) {
+  let frameId = null;
+  let timerId = null;
+  let lastArgs = null;
+
+  const invoke = () => {
+    frameId = null;
+    timerId = null;
+    const args = lastArgs;
+    lastArgs = null;
+    if (args) fn(...args);
+  };
+
+  return {
+    schedule(...args) {
+      lastArgs = args;
+      if (frameId !== null || timerId !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        frameId = requestAnimationFrame(invoke);
+      } else {
+        timerId = setTimeout(invoke, 16);
+      }
+    },
+    flush() {
+      if (frameId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frameId);
+      }
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+      invoke();
+    },
+    cancel() {
+      if (frameId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frameId);
+      }
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+      frameId = null;
+      timerId = null;
+      lastArgs = null;
+    },
+  };
+}
+
+const VISIBILITY_STORE_BY_DOC = new WeakMap();
+
+export function isDocumentVisible() {
+  return typeof document === 'undefined' || document.visibilityState !== 'hidden';
+}
+
+export function subscribeDocumentVisibility(listener) {
+  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+    return () => {};
+  }
+  let entry = VISIBILITY_STORE_BY_DOC.get(document);
+  if (!entry) {
+    const listeners = new Set();
+    const onVisibilityChange = () => {
+      for (const cb of listeners) cb();
+    };
+    entry = { listeners, onVisibilityChange, attached: false };
+    VISIBILITY_STORE_BY_DOC.set(document, entry);
+  }
+  entry.listeners.add(listener);
+  if (!entry.attached) {
+    document.addEventListener('visibilitychange', entry.onVisibilityChange);
+    entry.attached = true;
+  }
+  return () => {
+    entry.listeners.delete(listener);
+    if (entry.listeners.size === 0 && entry.attached) {
+      document.removeEventListener('visibilitychange', entry.onVisibilityChange);
+      entry.attached = false;
+    }
+  };
+}
+
+export function shallowEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i];
+    if (!Object.prototype.hasOwnProperty.call(b, key) || !Object.is(a[key], b[key])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function readClientService(ctx, name) {

@@ -42,6 +42,7 @@ const BLOCKED_CSS_FUNCTIONS = new Set([
 ]);
 const SAFE_FRAGMENT_RE = /^#[A-Za-z0-9_.:-]+$/;
 const CSS_IDENT_AT_RE = /(?:[a-zA-Z0-9_-]|[^\x00-\x7f]|\\(?:[0-9a-fA-F]{1,6}[ \t\r\n\f]?|[^\r\n\f]))+/y;
+const CSS_WS_AT_RE = /\s+/y;
 
 const isCssQuote = ch => ch === '"' || ch === "'";
 
@@ -303,7 +304,8 @@ function scopeSvgStylesheet(cssText, svgId) {
   let out = '';
   let i = 0;
   while (i < cssText.length) {
-    const wsMatch = /^\s+/.exec(cssText.slice(i));
+    CSS_WS_AT_RE.lastIndex = i;
+    const wsMatch = CSS_WS_AT_RE.exec(cssText);
     if (wsMatch) {
       out += wsMatch[0];
       i += wsMatch[0].length;

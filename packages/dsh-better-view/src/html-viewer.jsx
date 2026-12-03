@@ -1,21 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { createRafCoalescer } from '@local/dsh-better-shared/client';
+import { useHostDarkTheme } from '@local/dsh-better-shared/stage-modal';
 import { resolveDocImageSrc } from './workspace-media.js';
-
-function isHostDarkTheme() {
-  return typeof document !== 'undefined' && document.body?.hasAttribute('data-ds-dark-theme') === true;
-}
-
-function useHostDarkTheme() {
-  const [dark, setDark] = useState(isHostDarkTheme);
-  useEffect(() => {
-    if (typeof MutationObserver === 'undefined' || !document.body) return undefined;
-    const observer = new MutationObserver(() => setDark(isHostDarkTheme()));
-    observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
-    return () => observer.disconnect();
-  }, []);
-  return dark;
-}
 
 const THEME_TOKEN_CSS = `
 :where(:root) {
@@ -165,15 +152,17 @@ function buildBridgeScript(channelId, initialDark, surfaceMode = 'inline') {
     if(!docEl)return;
     var winW=window.innerWidth||docEl.clientWidth||0;
     var winH=window.innerHeight||docEl.clientHeight||0;
+    var scrollY=window.scrollY||window.pageYOffset||0;
     var explicitMinW=parseFloat(docEl.getAttribute('data-dbv-min-width')||'0');
     var detected=explicitMinW>0?Math.ceil(explicitMinW):0;
     var maxSvgBottom=0;
+    var pendingParWrites=[];
     var svgs=document.querySelectorAll('svg');
     for(var i=0;i<svgs.length;i++){
       var svg=svgs[i];
       var sr=svg.getBoundingClientRect();
       if(sr.height>0){
-        var sb=sr.bottom+(window.scrollY||window.pageYOffset||0);
+        var sb=sr.bottom+scrollY;
         if(sb>maxSvgBottom)maxSvgBottom=sb;
       }
       var vb=(svg.getAttribute('viewBox')||'').trim().split(/[\\s,]+/);
@@ -193,8 +182,7 @@ function buildBridgeScript(channelId, initialDark, surfaceMode = 'inline') {
                 if(sib!==svg&&window.getComputedStyle(sib).position==='absolute'){hasFixedAbsSibling=true;break;}
               }
               if(hasFixedAbsSibling&&par.style.maxWidth!==vw+'px'){
-                par.style.maxWidth=vw+'px';
-                par.style.marginInline='auto';
+                pendingParWrites.push({par:par,vw:vw});
               }else if(!hasFixedAbsSibling){
                 skipFluidOverlay=true;
               }
@@ -218,6 +206,14 @@ function buildBridgeScript(channelId, initialDark, surfaceMode = 'inline') {
       if(bh>bodyH)bodyH=bh;
     }
     var docH=docEl.scrollHeight||0;
+    for(var w=0;w<pendingParWrites.length;w++){
+      var wp=pendingParWrites[w];
+      par=wp.par;vw=wp.vw;
+      if(par.style.maxWidth!==vw+'px'){
+        par.style.maxWidth=vw+'px';
+        par.style.marginInline='auto';
+      }
+    }
     var rawH=docH>winH+2?Math.max(docH,bodyH):(bodyH>0?bodyH:docH);
     var natH=Math.ceil(rawH>0?rawH:0);
     var wChanged=natW>0&&Math.abs(natW-lastSentW)>1;
@@ -330,14 +326,16 @@ function HtmlSandboxedStage({
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const downscaledRef = useRef(false);
 
+  const scopeCwd = scope?.cwd;
+  const scopeSessionId = scope?.sessionId;
   const augmentedHtml = useMemo(() => buildAugmentedHtmlDocument(htmlSource, {
     dark: darkRef.current,
     channelId,
     surfaceMode,
     filePath,
-    scope,
+    scope: scopeCwd || scopeSessionId ? { cwd: scopeCwd, sessionId: scopeSessionId } : undefined,
     betterSidebar,
-  }), [htmlSource, channelId, surfaceMode, filePath, scope, betterSidebar]);
+  }), [htmlSource, channelId, surfaceMode, filePath, scopeCwd, scopeSessionId, betterSidebar]);
 
   useEffect(() => {
     setMetrics({ width: 0, height: 0 });
@@ -402,10 +400,18 @@ function HtmlSandboxedStage({
       const height = Math.max(0, Math.floor(el.clientHeight - padY));
       setStageSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }));
     };
+    const coalescer = createRafCoalescer(measureStage);
+    const scheduleMeasure = () => {
+      coalescer.schedule();
+      if (typeof requestAnimationFrame !== 'function') coalescer.flush();
+    };
     measureStage();
-    const ro = new ResizeObserver(measureStage);
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      coalescer.cancel();
+      ro.disconnect();
+    };
   }, []);
 
   const naturalWidth = metrics.width;
@@ -632,7 +638,7 @@ export function HtmlPreviewSurface({
         </div>
       )}
 
-      {!hidden && (
+      {!hidden && !zoomOpen && (
         <HtmlSandboxedStage
           htmlSource={content}
           dark={dark}

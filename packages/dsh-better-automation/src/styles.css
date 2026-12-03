@@ -1627,6 +1627,13 @@
   background: var(--dad-hover-bg);
 }
 
+[data-anim-paused="true"] .dad-wf-edge-path[data-animated="true"],
+[data-anim-paused="true"] .dad-metro-track[data-animated="true"],
+[data-anim-paused="true"] .dad-metro-halo,
+[data-anim-paused="true"] .dad-syn-arc[data-animated="true"] {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dad-metro-track[data-animated="true"],
   .dad-metro-halo,

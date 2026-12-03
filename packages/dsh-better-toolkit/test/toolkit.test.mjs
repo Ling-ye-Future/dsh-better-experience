@@ -9,7 +9,12 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BOOST_SECTION_NAME } from '../src/boost.js';
-import { parseRestoreTree, runGitRaw } from '../src/checkpoints.js';
+import {
+  getPendingRepoQueueCount,
+  parseRestoreTree,
+  resetCheckpointCaches,
+  runGitRaw,
+} from '../src/checkpoints.js';
 import {
   addRememberedRule,
   apply as applyHost,
@@ -607,6 +612,205 @@ test('Toolkit model settings persist independently and drive direct review-run, 
     const clearRes = await callRpc({ action: 'model-settings-save', sessionId: 'sess-model', reviewModel: null });
     assert.equal(clearRes.body.modelSettings.reviewModel, null);
     assert.deepEqual(clearRes.body.modelSettings.memoryModel, { provider: 'deepseek', model: 'deepseek-chat' });
+  } finally {
+    await rm(tmpWs, { recursive: true, force: true });
+    await rm(tmpGlobal, { recursive: true, force: true });
+  }
+});
+
+test('Phase 1: checkpoint repoQueues cleanup, AbortSignal cancellation, racy-edit dedupe soundness, and memory rule cache', async () => {
+  resetCheckpointCaches();
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-p1-'));
+  try {
+    await runGitRaw(['init'], { cwd: tmpDir });
+    await runGitRaw(['config', 'user.name', 'P1 Test'], { cwd: tmpDir });
+    await runGitRaw(['config', 'user.email', 'p1@example.com'], { cwd: tmpDir });
+    await writeFile(path.join(tmpDir, 'file.txt'), 'value-1\n', 'utf8');
+
+    // First checkpoint creates commit & seeds fast-path cache
+    const c1 = await createCheckpoint(tmpDir, 'sess-p1', { kind: 'auto', label: 'c1', dedupeIfUnchanged: true });
+    assert.equal(c1.ok, true);
+    assert.equal(c1.created, true);
+    assert.equal(c1.checkpoint.fileCount, 1);
+    assert.equal(getPendingRepoQueueCount(), 0, 'repoQueues must delete settled entries');
+
+    // Second call with unchanged working tree hits fast-path dedupe
+    const c2 = await createCheckpoint(tmpDir, 'sess-p1', { kind: 'auto', label: 'c2', dedupeIfUnchanged: true });
+    assert.equal(c2.ok, true);
+    assert.equal(c2.created, false);
+    assert.equal(c2.unchanged, true);
+    assert.equal(getPendingRepoQueueCount(), 0);
+
+    // Immediate same-length edit of untracked file (racy-git edge case) MUST NOT falsely dedupe!
+    await writeFile(path.join(tmpDir, 'file.txt'), 'value-2\n', 'utf8');
+    const c3 = await createCheckpoint(tmpDir, 'sess-p1', { kind: 'auto', label: 'c3', dedupeIfUnchanged: true });
+    assert.equal(c3.ok, true);
+    assert.equal(c3.created, true);
+    assert.equal(c3.unchanged, false);
+    assert.notEqual(c3.checkpoint.treeSha, c1.checkpoint.treeSha);
+    assert.equal(getPendingRepoQueueCount(), 0);
+
+    // Pre-aborted AbortSignal rejects cleanly without leaking repoQueues
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('timeout abort'));
+    await assert.rejects(
+      () => createCheckpoint(tmpDir, 'sess-p1', { kind: 'auto', signal: preAborted.signal }),
+      /timeout abort/,
+    );
+    assert.equal(getPendingRepoQueueCount(), 0, 'aborted checkpoint must leave zero entries in repoQueues');
+
+    // Memory rule overview reads large (>16 KiB) rule frontmatter via 8 KiB header cap & mtime+size cache
+    await mkdir(path.join(tmpDir, '.agents', 'rules'), { recursive: true });
+    const rulePath = path.join(tmpDir, '.agents', 'rules', 'large-rule.md');
+    const bigBody = 'x'.repeat(20_000);
+    await writeFile(
+      rulePath,
+      `---\nname: large-rule\ndescription: First version\n---\n# Large Rule\n${bigBody}\n`,
+      'utf8',
+    );
+    const mem1 = await readMemoryOverview(tmpDir);
+    assert.equal(mem1.ok, true);
+    assert.equal(mem1.rules[0]?.name, 'large-rule');
+    assert.equal(mem1.rules[0]?.description, 'First version');
+
+    // Second read hits cache; updated file with different size invalidates cache
+    const mem2 = await readMemoryOverview(tmpDir);
+    assert.equal(mem2.rules[0]?.description, 'First version');
+    await writeFile(
+      rulePath,
+      `---\nname: large-rule\ndescription: Second updated version\n---\n# Large Rule\n${bigBody}!!\n`,
+      'utf8',
+    );
+    const mem3 = await readMemoryOverview(tmpDir);
+    assert.equal(mem3.rules[0]?.description, 'Second updated version');
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 1: SSE review/memory stream emits incremental deltas and client mergeRunEvent assembles them', async () => {
+  const tmpWs = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-delta-ws-'));
+  const tmpGlobal = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-delta-global-'));
+  try {
+    await runGitRaw(['init'], { cwd: tmpWs });
+    await runGitRaw(['config', 'user.name', 'Delta Test'], { cwd: tmpWs });
+    await runGitRaw(['config', 'user.email', 'delta@example.com'], { cwd: tmpWs });
+    await writeFile(path.join(tmpWs, 'a.js'), 'export const n = 1;\n', 'utf8');
+    await runGitRaw(['add', 'a.js'], { cwd: tmpWs });
+    await runGitRaw(['commit', '-m', 'init'], { cwd: tmpWs });
+    await writeFile(path.join(tmpWs, 'a.js'), 'export const n = 2;\n', 'utf8');
+
+    const routes = new Map();
+    const fakeSession = { header: { id: 'sess-delta', cwd: tmpWs }, snapshotEvents: () => [] };
+    const services = {
+      connection: { admit: () => ({ peer: { id: 'local' } }) },
+      sessions: { get: sid => (sid === 'sess-delta' ? fakeSession : undefined) },
+      webServer: {
+        register(spec) {
+          routes.set(spec.path, spec.handler);
+          return () => routes.delete(spec.path);
+        },
+      },
+      llm: {
+        async *stream() {
+          yield { text: 'Part 1: ' };
+          await new Promise(r => setTimeout(r, 85));
+          yield { text: 'Part 2: ' };
+          await new Promise(r => setTimeout(r, 85));
+          yield { text: 'Part 3.' };
+        },
+      },
+    };
+    const mockCtx = {
+      get: name => services[name],
+      inject(deps, cb) {
+        if (!deps.every(d => services[d] !== undefined)) return;
+        const sub = { ...Object.fromEntries(deps.map(d => [d, services[d]])), get: n => services[n], effect: () => {} };
+        cb(sub);
+      },
+      effect: () => {},
+    };
+    applyHost(mockCtx, { globalDir: tmpGlobal });
+
+    // Attach mock SSE listener BEFORE starting review-run
+    const sseFrames = [];
+    const sseReq = { url: '/agent-toolkit/api/stream?sessionId=sess-delta', on() {} };
+    const sseRes = {
+      writeHead() {},
+      write(chunk) { sseFrames.push(String(chunk)); },
+      on() {},
+      end() {},
+    };
+    routes.get('/agent-toolkit/api/stream')(sseReq, sseRes);
+
+    // Start direct review run
+    let rpcRaw = '';
+    await routes.get('/agent-toolkit/api/rpc')(
+      {
+        method: 'POST',
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(JSON.stringify({
+            action: 'review-run',
+            sessionId: 'sess-delta',
+            scope: 'uncommitted',
+            route: { provider: 'openai', model: 'gpt-5' },
+          }), 'utf8');
+        },
+      },
+      { writeHead() {}, end(chunk) { rpcRaw = String(chunk || ''); } },
+    );
+    const started = JSON.parse(rpcRaw);
+    assert.equal(started.ok, true);
+
+    // Wait for stream completion
+    await new Promise(r => setTimeout(r, 260));
+
+    const events = sseFrames
+      .filter(f => f.startsWith('data: '))
+      .map(f => JSON.parse(f.slice(6).trim()))
+      .filter(ev => ev.type === 'toolkit/run');
+
+    const deltaEvents = events.filter(ev => typeof ev.delta === 'string');
+    assert.ok(deltaEvents.length >= 1, 'Expected at least one incremental delta SSE event');
+    for (const ev of deltaEvents) {
+      assert.equal('text' in ev.run, false, 'Intermediate delta event must omit full text payload');
+    }
+    const doneEvent = events.find(ev => ev.run?.status === 'done');
+    assert.ok(doneEvent, 'Expected terminal done SSE event');
+    assert.equal(doneEvent.run.text, 'Part 1: Part 2: Part 3.');
+
+    // Verify built client bundle's mergeRunEvent reassembles deltas identically
+    const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+    let captured;
+    vm.runInNewContext(clientCode, {
+      window: { __ModuleLoader__: { load(spec) { captured = spec; } } },
+      console,
+      URL,
+    });
+    const clientExports = captured.factory((modName) => {
+      if (modName === 'react') return React;
+      if (modName === 'react/jsx-runtime') {
+        return {
+          jsx: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+          jsxs: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+          Fragment: React.Fragment,
+        };
+      }
+      throw new Error(`Unexpected client require: ${modName}`);
+    });
+
+    let state = null;
+    for (const ev of events) {
+      state = clientExports.mergeRunEvent(state, ev.run, ev.delta);
+    }
+    assert.equal(state.status, 'done');
+    assert.equal(state.text, 'Part 1: Part 2: Part 3.');
+
+    // Pure delta sequence without terminal full text also accumulates cleanly
+    let deltaOnly = clientExports.mergeRunEvent(null, { id: 'r1', kind: 'review', status: 'running', text: '' });
+    deltaOnly = clientExports.mergeRunEvent(deltaOnly, { id: 'r1', kind: 'review', status: 'running' }, 'Hello ');
+    deltaOnly = clientExports.mergeRunEvent(deltaOnly, { id: 'r1', kind: 'review', status: 'running' }, 'world!');
+    assert.equal(deltaOnly.text, 'Hello world!');
   } finally {
     await rm(tmpWs, { recursive: true, force: true });
     await rm(tmpGlobal, { recursive: true, force: true });

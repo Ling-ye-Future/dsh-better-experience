@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { disposeMermaidFrame, renderMermaidDiagram } from './mermaid-frame.js';
+import { disposeMermaidFrame as disposeMermaidFrameCore, renderMermaidDiagram } from './mermaid-frame.js';
 import { sanitizeSvg } from './mermaid-sanitize.js';
 import {
   useCopyFeedback,
@@ -10,7 +10,33 @@ import {
 } from './stage-modal.js';
 import mermaidCss from './mermaid.css';
 
-export { disposeMermaidFrame, mermaidCss };
+const MERMAID_SVG_CACHE_MAX = 24;
+const mermaidSvgCache = new Map();
+
+function readCachedMermaidSvg(key) {
+  if (!mermaidSvgCache.has(key)) return null;
+  const cached = mermaidSvgCache.get(key);
+  mermaidSvgCache.delete(key);
+  mermaidSvgCache.set(key, cached);
+  return cached;
+}
+
+function writeCachedMermaidSvg(key, svg) {
+  if (!svg) return;
+  if (mermaidSvgCache.has(key)) mermaidSvgCache.delete(key);
+  mermaidSvgCache.set(key, svg);
+  if (mermaidSvgCache.size > MERMAID_SVG_CACHE_MAX) {
+    const oldestKey = mermaidSvgCache.keys().next().value;
+    if (oldestKey !== undefined) mermaidSvgCache.delete(oldestKey);
+  }
+}
+
+export function disposeMermaidFrame() {
+  mermaidSvgCache.clear();
+  disposeMermaidFrameCore();
+}
+
+export { mermaidCss };
 
 function summarizeError(error) {
   const text = error instanceof Error ? error.message : String(error);
@@ -188,27 +214,38 @@ function startSanitizedMermaidRender(code, dark, signal, fallbackError, callback
 }
 
 function useMermaidRender(code, dark, fallbackError) {
-  const [svg, setSvg] = useState(null);
+  const cacheKey = `${dark ? '1' : '0'}\0${code ?? ''}`;
+  const [svg, setSvg] = useState(() => (code?.trim() ? readCachedMermaidSvg(cacheKey) : null));
   const [error, setError] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
+    if (!code?.trim()) {
+      setSvg(null);
+      setError(fallbackError);
+      return undefined;
+    }
+    const cached = readCachedMermaidSvg(cacheKey);
+    if (cached) {
+      setSvg(cached);
+      setError(null);
+      return undefined;
+    }
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     setSvg(null);
     setError(null);
-    if (!code?.trim()) {
-      setError(fallbackError);
-      return;
-    }
     startSanitizedMermaidRender(code, dark, controller?.signal, fallbackError, {
-      onSvg(clean) { if (!cancelled) setSvg(clean); },
+      onSvg(clean) {
+        writeCachedMermaidSvg(cacheKey, clean);
+        if (!cancelled) setSvg(clean);
+      },
       onError(msg) { if (!cancelled) setError(msg); },
     });
     return () => {
       cancelled = true;
       controller?.abort();
     };
-  }, [code, dark, fallbackError]);
+  }, [cacheKey, code, dark, fallbackError]);
 
   return { svg, error };
 }

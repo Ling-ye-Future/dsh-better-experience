@@ -20,7 +20,7 @@
 
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -179,6 +179,7 @@ export function processTable(options = {}) {
   if (processTableCache !== undefined && now() - processTableCache.at < ttlMs) {
     return processTableCache.table
   }
+  const usingDefaultReader = options.read === undefined
   const read = options.read ?? defaultReadProcessTable
   let table
   try {
@@ -186,12 +187,16 @@ export function processTable(options = {}) {
   } catch {
     table = new Map()
   }
-  processTableCache = { at: now(), table }
+  if (!usingDefaultReader || table.size > 0) {
+    processTableCache = { at: now(), table }
+  }
   return table
 }
 
 /** Cached process snapshot; module-scoped so every seat shares one query. */
 let processTableCache
+let psRefreshInflight = null
+let psRefreshChild = null
 
 function getToolhelpApi(koffi) {
   let api = toolhelpApiByKoffi.get(koffi)
@@ -211,13 +216,18 @@ function getToolhelpApi(koffi) {
 
 /**
  * Read the process table in-process via Win32 `CreateToolhelp32Snapshot` +
- * `Process32FirstW` / `Process32NextW` + `OpenProcess` / `QueryFullProcessImageNameW`
- * (`<0.5ms`, zero child-process spawn).
+ * `Process32FirstW` / `Process32NextW` (`<0.5ms`, zero child-process spawn).
+ *
+ * Skips per-process `OpenProcess` + `QueryFullProcessImageNameW` + `CloseHandle`
+ * by default because `resolveOwnWindow` / `ancestorPids` / `processNameOf` only
+ * need `pid`, `parentPid`, and `name` from `PROCESSENTRY32W`.
  * @param koffi - loaded koffi native binding.
  * @param arch - target pointer architecture (`x64`/`arm64` vs 32-bit).
+ * @param options - optional `{ includeExecPath }` (default `false`).
  * @returns map of pid to `{ pid, parentPid, name, execPath }`.
  */
-export function readProcessTableWin32(koffi, arch = process.arch) {
+export function readProcessTableWin32(koffi, arch = process.arch, options = {}) {
+  const includeExecPath = options?.includeExecPath === true
   const api = getToolhelpApi(koffi)
   const is64 = arch === 'x64' || arch === 'arm64'
   const entrySize = is64 ? PROCESSENTRY32W_SIZE_64 : PROCESSENTRY32W_SIZE_32
@@ -231,8 +241,8 @@ export function readProcessTableWin32(koffi, arch = process.arch) {
 
   const entryBuf = Buffer.alloc(entrySize)
   const view = new DataView(entryBuf.buffer, entryBuf.byteOffset, entryBuf.byteLength)
-  const pathBuf = new Uint16Array(1024)
-  const pathLen = new Uint32Array(1)
+  const pathBuf = includeExecPath ? new Uint16Array(1024) : null
+  const pathLen = includeExecPath ? new Uint32Array(1) : null
   const table = new Map()
 
   try {
@@ -251,7 +261,7 @@ export function readProcessTableWin32(koffi, arch = process.arch) {
           : undefined
 
         let execPath
-        if (pid !== 4) {
+        if (includeExecPath && pid !== 4) {
           const hProc = api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
           if (hProc !== 0 && hProc !== 0n && hProc !== -1 && hProc !== -1n) {
             try {
@@ -294,14 +304,8 @@ function getOrLoadFastKoffi() {
   return cachedKoffi
 }
 
-/** Last-resort fallback when koffi / CreateToolhelp32Snapshot is unavailable. */
-function readProcessTablePowerShell() {
-  const out = execFileSync('powershell.exe', [
-    '-NoProfile', '-NonInteractive', '-Command',
-    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress -Depth 1',
-  ], { encoding: 'utf8', windowsHide: true, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 })
-
-  const trimmed = out.trim()
+function parsePowerShellProcessTable(out) {
+  const trimmed = String(out ?? '').trim()
   if (trimmed === '') return new Map()
   const parsed = JSON.parse(trimmed)
   const rows = Array.isArray(parsed) ? parsed : [parsed]
@@ -316,26 +320,72 @@ function readProcessTablePowerShell() {
       execPath: typeof row?.ExecutablePath === 'string' && row.ExecutablePath !== '' ? row.ExecutablePath : undefined,
     })
   }
-  if (table.size === 0) throw new Error('empty process table')
   return table
 }
 
-/** Read the whole process table in-process via Win32 Toolhelp, with PowerShell as last-resort fallback. */
+/**
+ * Non-blocking PowerShell fallback when koffi / CreateToolhelp32Snapshot is unavailable.
+ * Never blocks the Node.js event loop.
+ */
+export function readProcessTablePowerShellAsync() {
+  if (psRefreshInflight !== null) return psRefreshInflight
+  psRefreshInflight = new Promise((resolve) => {
+    let child
+    try {
+      child = execFile('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress -Depth 1',
+      ], { encoding: 'utf8', windowsHide: true, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+        if (psRefreshChild === child) psRefreshChild = null
+        psRefreshInflight = null
+        if (err) {
+          resolve(new Map())
+          return
+        }
+        try {
+          const table = parsePowerShellProcessTable(stdout)
+          if (table.size > 0) {
+            processTableCache = { at: Date.now(), table }
+          }
+          resolve(table)
+        } catch {
+          resolve(new Map())
+        }
+      })
+      psRefreshChild = child
+      child.unref?.()
+      child.stdout?.unref?.()
+      child.stderr?.unref?.()
+    } catch {
+      psRefreshInflight = null
+      resolve(new Map())
+    }
+  })
+  return psRefreshInflight
+}
+
+/** Read the whole process table in-process via Win32 Toolhelp, with non-blocking PowerShell warm-up as last-resort fallback. */
 function defaultReadProcessTable() {
   if (process.platform === 'win32') {
     try {
       const koffi = getOrLoadFastKoffi()
       if (koffi !== undefined) return readProcessTableWin32(koffi)
     } catch {
-      // Fall back to PowerShell only when CreateToolhelp32Snapshot / koffi is unavailable.
+      // Fall back to non-blocking PowerShell warm-up only when CreateToolhelp32Snapshot / koffi is unavailable.
     }
+    void readProcessTablePowerShellAsync()
   }
-  return readProcessTablePowerShell()
+  return new Map()
 }
 
-/** Clear the cached process snapshot (used by tests). */
+/** Clear the cached process snapshot (used by tests and dispose). */
 export function resetProcessTableCache() {
   processTableCache = undefined
+  if (psRefreshChild !== null) {
+    try { psRefreshChild.kill() } catch { /* already exited */ }
+    psRefreshChild = null
+  }
+  psRefreshInflight = null
 }
 
 /** Read one process's parent pid from the cached table. */
@@ -545,6 +595,7 @@ export class TaskbarFlasher {
     this.#loaded = undefined
     this.#activated = false
     this.#stopped = true
+    resetProcessTableCache()
   }
 }
 
@@ -616,11 +667,12 @@ export function loadWin32(options = {}) {
   const visibleWindowsOf = (pids) => {
     const wanted = new Set(pids)
     const out = []
+    const pidBuf = new Uint32Array(1)
     const callback = koffi.register((hwnd) => {
       try {
-        const owner = new Uint32Array(1)
-        GetWindowThreadProcessId(hwnd, owner)
-        if (wanted.has(owner[0]) && IsWindowVisible(hwnd) !== 0) out.push(hwnd)
+        pidBuf[0] = 0
+        GetWindowThreadProcessId(hwnd, pidBuf)
+        if (wanted.has(pidBuf[0]) && IsWindowVisible(hwnd) !== 0) out.push(hwnd)
       } catch { /* skip a window that cannot be inspected */ }
       return 1
     }, koffi.pointer(WNDENUMPROC))

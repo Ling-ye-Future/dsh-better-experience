@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -186,16 +186,30 @@ export async function readWorkspaceLines(cwd, { path: relPath, startLine = 1, en
   }
 }
 
+const TAIL_LOG_MAX_BYTES = 65_536;
+
 export async function tailExperimentLog(cwd, { path: relPath, tailLines = 60 } = {}) {
   const resolved = await resolveSafeWorkspacePath(cwd, relPath);
   if (!resolved.ok) return { ok: false, kind: 'tail_log', error: resolved.error, path: toPosixRelPath(relPath) };
 
+  let fh = null;
   try {
-    const info = await stat(resolved.absPath);
+    fh = await open(resolved.absPath, 'r');
+    const info = await fh.stat();
     if (!info.isFile()) return { ok: false, kind: 'tail_log', error: 'not-a-file', path: resolved.relPosix };
-    const buf = await readFile(resolved.absPath);
-    const sliceStart = Math.max(0, buf.byteLength - 65_536);
-    const text = buf.subarray(sliceStart).toString('utf8');
+    const readLen = Math.min(info.size, TAIL_LOG_MAX_BYTES);
+    const position = Math.max(0, info.size - TAIL_LOG_MAX_BYTES);
+    let text = '';
+    if (readLen > 0) {
+      const buf = Buffer.allocUnsafe(readLen);
+      let offset = 0;
+      while (offset < readLen) {
+        const { bytesRead } = await fh.read(buf, offset, readLen - offset, position + offset);
+        if (bytesRead <= 0) break;
+        offset += bytesRead;
+      }
+      text = buf.subarray(0, offset).toString('utf8');
+    }
     if (text.includes('\0')) return { ok: false, kind: 'tail_log', error: 'binary-file', path: resolved.relPosix };
     const lines = text.split(/\r?\n/);
     const count = Math.max(5, Math.min(150, Number(tailLines) || 60));
@@ -213,12 +227,19 @@ export async function tailExperimentLog(cwd, { path: relPath, tailLines = 60 } =
       content: tail,
     };
   } catch (err) {
+    if (err && typeof err === 'object' && err.code === 'EISDIR') {
+      return { ok: false, kind: 'tail_log', error: 'not-a-file', path: resolved.relPosix };
+    }
     return {
       ok: false,
       kind: 'tail_log',
       path: resolved.relPosix,
       error: err instanceof Error ? err.message : 'tail-failed',
     };
+  } finally {
+    if (fh) {
+      await fh.close().catch(() => {});
+    }
   }
 }
 

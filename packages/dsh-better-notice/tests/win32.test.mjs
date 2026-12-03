@@ -408,8 +408,10 @@ test('resolveKoffiPath checks direct resourcesPath roots lazily without invoking
   assert.equal(ancestorCalled, 0, 'ancestorDirs must not run when resourcesPath already has koffi.node')
 })
 
-test('readProcessTableWin32 decodes x64 Toolhelp snapshot entries and closes every handle', () => {
+test('readProcessTableWin32 skips OpenProcess by default and decodes execPath only when includeExecPath is true', () => {
   const closed = []
+  let openProcessCalls = 0
+  let queryImageCalls = 0
   const rows = [
     { pid: 4, parentPid: 0, name: 'System' },
     { pid: 1200, parentPid: 800, name: 'DeepSeek Harness.exe', execPath: 'D:\\Apps\\DeepSeek Harness\\DeepSeek Harness.exe' },
@@ -437,9 +439,10 @@ test('readProcessTableWin32 decodes x64 Toolhelp snapshot entries and closes eve
               return 1
             }
           }
-          if (sig.includes('OpenProcess')) return (_access, _inherit, pid) => pid + 50_000
+          if (sig.includes('OpenProcess')) return (_access, _inherit, pid) => { openProcessCalls += 1; return pid + 50_000 }
           if (sig.includes('QueryFullProcessImageNameW')) {
             return (hProc, _flags, pathBuf, sizeBuf) => {
+              queryImageCalls += 1
               const row = rows.find(r => r.pid === hProc - 50_000)
               if (!row?.execPath) return 0
               for (let i = 0; i < row.execPath.length; i++) pathBuf[i] = row.execPath.charCodeAt(i)
@@ -454,16 +457,56 @@ test('readProcessTableWin32 decodes x64 Toolhelp snapshot entries and closes eve
     },
   }
 
-  const table = readProcessTableWin32(fakeKoffi, 'x64')
-  assert.equal(table.size, 3)
-  assert.deepEqual(table.get(1200), {
+  // Default fast path: zero OpenProcess / QueryFullProcessImageNameW calls
+  const fastTable = readProcessTableWin32(fakeKoffi, 'x64')
+  assert.equal(fastTable.size, 3)
+  assert.equal(openProcessCalls, 0, 'default readProcessTableWin32 must not call OpenProcess')
+  assert.equal(queryImageCalls, 0, 'default readProcessTableWin32 must not call QueryFullProcessImageNameW')
+  assert.deepEqual(fastTable.get(1200), {
+    pid: 1200,
+    parentPid: 800,
+    name: 'deepseek harness.exe',
+    execPath: undefined,
+  })
+  assert.equal(fastTable.get(2400)?.parentPid, 1200)
+  assert.deepEqual(closed, [9001], 'only the snapshot handle is opened and closed by default')
+
+  // Opt-in includeExecPath: true still queries and closes every process handle
+  closed.length = 0
+  const fullTable = readProcessTableWin32(fakeKoffi, 'x64', { includeExecPath: true })
+  assert.equal(fullTable.size, 3)
+  assert.equal(openProcessCalls, 2)
+  assert.deepEqual(fullTable.get(1200), {
     pid: 1200,
     parentPid: 800,
     name: 'deepseek harness.exe',
     execPath: 'D:\\Apps\\DeepSeek Harness\\DeepSeek Harness.exe',
   })
-  assert.equal(table.get(2400)?.parentPid, 1200)
   assert.deepEqual(closed, [51200, 52400, 9001], 'both process handles and the snapshot handle are closed')
+})
+
+test('TaskbarFlasher.dispose clears processTableCache', () => {
+  resetProcessTableCache()
+  let reads = 0
+  const read = () => {
+    reads += 1
+    return new Map([[1, { pid: 1, parentPid: 0, name: 'node.exe' }]])
+  }
+  processTable({ read, now: () => 1000, ttlMs: 30_000 })
+  assert.equal(reads, 1)
+
+  const flasher = new TaskbarFlasher({
+    platform: 'win32',
+    warn: () => {},
+    loadWin32: () => fakeWin32().seat,
+    resolveWindow: () => 1n,
+  })
+  flasher.dispose()
+
+  // Cache was cleared by dispose(), so the next read re-populates it even within TTL.
+  processTable({ read, now: () => 2000, ttlMs: 30_000 })
+  assert.equal(reads, 2, 'dispose() must invalidate processTableCache')
+  resetProcessTableCache()
 })
 
 test('close-to-tray window recreation re-resolves hwnd once when IsWindow returns 0', () => {

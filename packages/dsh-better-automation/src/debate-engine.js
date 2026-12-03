@@ -1695,6 +1695,7 @@ export class DebateEngine {
     const { record } = run;
     const route = this.#resolveEffectiveRoute(run, role.id);
     let lastEmit = 0;
+    let lastEmittedText = '';
 
     this.#emitActivity(run, role.id, role.name, '正在组织发言…');
 
@@ -1709,6 +1710,10 @@ export class DebateEngine {
         if (now - lastEmit >= STREAM_EMIT_INTERVAL_MS) {
           lastEmit = now;
           const visibleText = typeof formatStreamText === 'function' ? formatStreamText(fullText) : fullText;
+          const canUseDelta = visibleText.startsWith(lastEmittedText);
+          const delta = canUseDelta ? visibleText.slice(lastEmittedText.length) : '';
+          if (canUseDelta && !delta) return;
+          lastEmittedText = visibleText;
           this.emitForRecord(record, 'debate/stream', {
             debateId: run.debateId,
             tempMessageId: tempId,
@@ -1717,7 +1722,7 @@ export class DebateEngine {
             roleAvatar: role.avatar || role.name?.slice(0, 1) || 'A',
             roleBadge: role.badge,
             modelRoute: route,
-            text: visibleText,
+            ...(canUseDelta ? { delta } : { text: visibleText }),
           });
         }
       },
@@ -1807,8 +1812,14 @@ export class DebateEngine {
     };
 
     if (isBlindOpening) {
-      record.blindEntries.push(entry);
-      record.roleAnchors[entry.roleId] = entry.text;
+      record.blindEntries.push({
+        id: entry.id,
+        roleId: entry.roleId,
+        roleName: entry.roleName,
+        roleBadge: entry.roleBadge,
+        summary: entry.text.slice(0, 360),
+      });
+      record.roleAnchors[entry.roleId] = entry.id;
     } else {
       record.turnCount += 1;
     }
@@ -2309,7 +2320,19 @@ export class DebateEngine {
   }
 
   buildRoleTurnPrompt(record, role, focusQuestion = '') {
-    const ownAnchor = record.roleAnchors[role.id] || '(无首轮记录)';
+    const blindMsgById = new Map();
+    const blindMsgByRole = new Map();
+    for (const m of (record.messages || [])) {
+      if (m?.isBlindOpening) {
+        if (m.id) blindMsgById.set(m.id, m);
+        if (m.roleId) blindMsgByRole.set(m.roleId, m);
+      }
+    }
+    const anchorRef = record.roleAnchors?.[role.id];
+    const ownAnchor = (typeof anchorRef === 'string' && blindMsgById.get(anchorRef)?.text)
+      || blindMsgByRole.get(role.id)?.text
+      || (typeof anchorRef === 'string' ? anchorRef : '')
+      || '(无首轮记录)';
     const ownLaterMsgs = record.messages
       .filter(m => !m.isBlindOpening && m.roleId === role.id)
       .map((m, idx) => `第 ${idx + 1} 次发言摘要: ${m.text.slice(0, 280)}`)
@@ -2319,9 +2342,12 @@ export class DebateEngine {
     const recentWindow = nonBlind.slice(-8);
     const olderCount = Math.max(0, nonBlind.length - recentWindow.length);
 
-    const blindDigest = record.blindEntries
+    const blindDigest = (record.blindEntries || [])
       .filter(b => b.roleId !== role.id)
-      .map(b => `- [${b.roleName} (@${b.roleId})] 首轮汇报：\n${b.text.slice(0, 360)}`)
+      .map((b) => {
+        const fullText = (b.id && blindMsgById.get(b.id)?.text) || b.text || b.summary || '';
+        return `- [${b.roleName} (@${b.roleId})] 首轮汇报：\n${fullText.slice(0, 360)}`;
+      })
       .join('\n\n');
 
     const recentTranscript = recentWindow

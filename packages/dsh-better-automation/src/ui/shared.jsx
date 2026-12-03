@@ -1,5 +1,9 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { AUTOMATION_ORBIT_MINI_SPEC } from '@local/dsh-better-shared/client';
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  AUTOMATION_ORBIT_MINI_SPEC,
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from '@local/dsh-better-shared/client';
 import {
   buildModelOptionGroups,
   decodeRouteValue,
@@ -84,37 +88,59 @@ export function formatCountdown(nextIso, nowMs = Date.now()) {
 }
 
 /**
- * Localized 1Hz countdown badge so ticking timers never re-render parent panels or canvas graphs.
+ * Shared single module-level 1Hz ticker across all mounted CountdownBadge instances
+ * so ticking timers never re-render parent panels or multiply intervals.
  */
-export function CountdownBadge({ targetAt, format }) {
-  const [nowMs, setNowMs] = useState(() => Date.now());
+let countdownNowMs = Date.now();
+let countdownTimer = null;
+let countdownVisUnsub = null;
+const countdownListeners = new Set();
 
-  useEffect(() => {
-    if (!targetAt || typeof window === 'undefined' || typeof window.setInterval !== 'function') {
-      return undefined;
-    }
-    const isHidden = () => (
-      typeof document !== 'undefined'
-      && (document.hidden === true || (document.visibilityState && document.visibilityState !== 'visible'))
-    );
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => {
-      if (!isHidden()) setNowMs(Date.now());
+function notifyCountdownListeners() {
+  countdownNowMs = Date.now();
+  for (const cb of countdownListeners) cb();
+}
+
+function subscribeCountdownTick(listener) {
+  countdownListeners.add(listener);
+  if (countdownListeners.size === 1 && typeof window !== 'undefined' && typeof window.setInterval === 'function') {
+    countdownNowMs = Date.now();
+    countdownTimer = window.setInterval(() => {
+      if (isDocumentVisible()) notifyCountdownListeners();
     }, 1000);
-    const onVis = () => {
-      if (!isHidden()) setNowMs(Date.now());
-    };
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVis);
-    }
-    return () => {
-      window.clearInterval(timer);
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        document.removeEventListener('visibilitychange', onVis);
+    countdownVisUnsub = subscribeDocumentVisibility(() => {
+      if (isDocumentVisible()) notifyCountdownListeners();
+    });
+  }
+  return () => {
+    countdownListeners.delete(listener);
+    if (countdownListeners.size === 0) {
+      if (countdownTimer !== null && typeof window !== 'undefined') {
+        window.clearInterval(countdownTimer);
       }
-    };
-  }, [targetAt]);
+      countdownTimer = null;
+      if (countdownVisUnsub) {
+        countdownVisUnsub();
+        countdownVisUnsub = null;
+      }
+    }
+  };
+}
 
+function subscribeNoop() {
+  return () => {};
+}
+
+function getCountdownSnapshot() {
+  return countdownNowMs;
+}
+
+export function CountdownBadge({ targetAt, format }) {
+  const nowMs = useSyncExternalStore(
+    targetAt ? subscribeCountdownTick : subscribeNoop,
+    getCountdownSnapshot,
+    getCountdownSnapshot,
+  );
   const text = formatCountdown(targetAt, nowMs);
   return typeof format === 'function' ? format(text) : text;
 }
@@ -761,6 +787,12 @@ export function MessageThreadFeed({
 
   const visibleMessages = useMemo(() => {
     if (!isAutoThread) return messages;
+    const ownerByPatrolRound = new Map();
+    for (const x of messages) {
+      if (x && x.roleId !== 'system' && x.roleId !== 'user' && x.patrolRound && !ownerByPatrolRound.has(x.patrolRound)) {
+        ownerByPatrolRound.set(x.patrolRound, x);
+      }
+    }
     return messages.filter((m) => {
       if (!m) return false;
       if (m.roleId !== 'system') return true;
@@ -774,9 +806,7 @@ export function MessageThreadFeed({
         && !isDispatchMainMessage(m)
         && !/自动避让|异常/.test(txt)
       ) {
-        const ownerMsg = messages.find(
-          x => x && x.roleId !== 'system' && x.roleId !== 'user' && x.patrolRound === m.patrolRound,
-        );
+        const ownerMsg = ownerByPatrolRound.get(m.patrolRound);
         if (ownerMsg && isMsgFolded(ownerMsg)) return false;
       }
       return true;

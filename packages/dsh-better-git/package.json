@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-git",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "private": true,
   "description": "Git source-control sidebar for the DSH web client: Host HTTP routes over Connection's /api channel plus a right-Sidebar tab.",
   "type": "module",

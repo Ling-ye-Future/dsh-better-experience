@@ -19,12 +19,10 @@ export const FLOW_DIAGRAM_FENCE_LAYER_ID = '@local/dsh-better-plan/chat-fence/fl
 export const UI_PREVIEW_STYLE_ID = 'dsh-better-plan-ui-preview';
 export const FLOW_STYLE_ID = 'dsh-better-shared-flow';
 
-export function ChatUiPreviewLayer({ lang, code, streaming, children, t }) {
-  const active = isUiPreviewLanguage(lang) && streaming !== true;
-  const parsed = useParsedUiPreview(active ? code : '');
+function ActiveChatUiPreview({ code, t }) {
+  const parsed = useParsedUiPreview(code);
   const labels = useMemo(() => buildPreviewLabels(t), [t]);
   if (typeof document !== 'undefined' && document.head) ensureStyles(UI_PREVIEW_STYLE_ID, uiPreviewCss);
-  if (!active) return children;
   return (
     <UiPreviewBlock
       spec={parsed.ok ? parsed.spec : undefined}
@@ -36,18 +34,17 @@ export function ChatUiPreviewLayer({ lang, code, streaming, children, t }) {
   );
 }
 
-/**
- * Chat's `flow-diagram` block: the same shared renderer the plan document uses,
- * loaded on demand so the chunk stays out of the base client bundle. While a
- * fence streams the host's plain code block stays in place.
- */
-function ChatFlowDiagramLayer({ lang, code, streaming, children, t, installPlanStyles }) {
-  const active = isFlowDiagramLanguage(lang) && streaming !== true;
-  const [flowChunk, requestFlow] = useLazyChunk(active ? code : '', active, loadFlowChunk);
+export function ChatUiPreviewLayer({ lang, code, streaming, children, t }) {
+  const active = isUiPreviewLanguage(lang) && streaming !== true;
+  if (!active) return children;
+  return <ActiveChatUiPreview code={code} t={t} />;
+}
+
+function ActiveChatFlowDiagram({ code, t, installPlanStyles }) {
+  const [flowChunk, requestFlow] = useLazyChunk(code, true, loadFlowChunk);
   const labels = useMemo(() => buildDiagramLabels(t), [t]);
   useEffect(requestFlow, [requestFlow]);
 
-  if (!active) return children;
   installPlanStyles();
   if (!flowChunk) {
     const chunkError = flowChunk === false;
@@ -67,6 +64,17 @@ function ChatFlowDiagramLayer({ lang, code, streaming, children, t, installPlanS
   if (typeof document !== 'undefined' && document.head) ensureStyles(FLOW_STYLE_ID, flowChunk.flowDiagramCss);
   const LoadedFlowBlock = flowChunk.FlowDiagramBlock;
   return <div className="dbp-chat-flow"><LoadedFlowBlock code={code} labels={labels} /></div>;
+}
+
+/**
+ * Chat's `flow-diagram` block: the same shared renderer the plan document uses,
+ * loaded on demand so the chunk stays out of the base client bundle. While a
+ * fence streams the host's plain code block stays in place.
+ */
+function ChatFlowDiagramLayer({ lang, code, streaming, children, t, installPlanStyles }) {
+  const active = isFlowDiagramLanguage(lang) && streaming !== true;
+  if (!active) return children;
+  return <ActiveChatFlowDiagram code={code} t={t} installPlanStyles={installPlanStyles} />;
 }
 
 /**

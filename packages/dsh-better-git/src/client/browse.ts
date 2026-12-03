@@ -8,6 +8,7 @@
 
 import {
   createElement,
+  memo,
   useEffect,
   useId,
   useMemo,
@@ -98,6 +99,10 @@ export type GitScmBrowseTranslate = (
 type GitScmGlyph = FunctionComponent<{ readonly size?: number }>
 
 const h = createElement
+
+function safeMemo<P extends object>(component: FunctionComponent<P>): FunctionComponent<P> {
+  return typeof memo === 'function' ? (memo(component) as unknown as FunctionComponent<P>) : component
+}
 
 type DomProps = Record<string, unknown>
 
@@ -626,6 +631,14 @@ function CommitFilesSection(props: CommitFilesSectionProps): ReactNode {
   const { t, listing } = props
   const files = listing === null ? null : listing.files
   const phase = listing === null ? 'idle' : listing.phase
+  const fileTree = useMemo(
+    () => (files !== null && files.length > 0 && props.mode === 'tree' ? buildCommitFileTree(files) : null),
+    [files, props.mode],
+  )
+  const treeRows = useMemo(
+    () => (fileTree === null || props.collapsed ? [] : visibleCommitFileRows(fileTree, props.collapsedDirs)),
+    [fileTree, props.collapsed, props.collapsedDirs],
+  )
   if (files === null && phase !== 'loading') return null
 
   const count = files === null ? 0 : files.length
@@ -706,7 +719,7 @@ function CommitFilesSection(props: CommitFilesSectionProps): ReactNode {
   } else if (props.collapsed) {
     // Collapsed heading retains the file count.
   } else if (props.mode === 'tree') {
-    const rows = visibleCommitFileRows(buildCommitFileTree(files ?? []), props.collapsedDirs)
+    const rows = treeRows
     body.push(
       dom(
         'ul',
@@ -858,7 +871,7 @@ export function HistoryView(props: HistoryViewProps): ReactNode {
     () => new Set(Object.keys(browse.collapsedCommitDirs)),
     [browse.collapsedCommitDirs],
   )
-  const now = Date.now()
+  const now = useMemo(() => Date.now(), [commits])
   const duplicates = useMemo(() => {
     const seen = new Set<string>()
     let repeated = 0
@@ -1014,7 +1027,7 @@ export function HistoryView(props: HistoryViewProps): ReactNode {
   )
 
   const rows = visible.map((commit, index) =>
-    h(CommitRow, {
+    h(MemoCommitRow, {
       key: commit.hash,
       t,
       commit,
@@ -1031,18 +1044,14 @@ export function HistoryView(props: HistoryViewProps): ReactNode {
       onFileListing: props.onFileListing,
       onToggleFiles: props.onToggleFiles,
       onToggleCommitDir: props.onToggleCommitDir,
-      onOpenCommitFile: (entry) => {
-        props.onOpenCommitFile(commit, entry)
-      },
+      onOpenCommitFile: props.onOpenCommitFile,
       onRetryFiles: props.onRetryFiles,
       resettable:
         (browse.filters.branch === '' || browse.filters.branch === GIT_LOG_HEAD_REF) &&
         commit.onCurrentBranch !== false,
       onRevert: props.onRevert,
       onReset: props.onReset,
-      onToggle: () => {
-        props.onToggleCommit(commit.hash)
-      },
+      onToggleCommit: props.onToggleCommit,
     }),
   )
 
@@ -1141,7 +1150,7 @@ interface CommitRowProps {
   readonly now: number
   readonly expanded: boolean
   readonly selected: boolean
-  readonly onToggle: () => void
+  readonly onToggleCommit: (hash: string) => void
   readonly onRevert: ((commit: GitLogCommit) => void) | undefined
   readonly onReset: ((commit: GitLogCommit) => void) | undefined
   readonly resettable: boolean
@@ -1152,7 +1161,7 @@ interface CommitRowProps {
   readonly onFileListing: (listing: GitCommitFileListing) => void
   readonly onToggleFiles: () => void
   readonly onToggleCommitDir: (path: string) => void
-  readonly onOpenCommitFile: (entry: GitCommitFileEntry) => void
+  readonly onOpenCommitFile: (commit: GitLogCommit, entry: GitCommitFileEntry) => void
   readonly onRetryFiles: (hash: string) => void
 }
 
@@ -1207,7 +1216,9 @@ function CommitRow(props: CommitRowProps): ReactNode {
         className: 'git-scm-commit-row',
         'aria-expanded': props.expanded,
         'aria-label': t('history.commitLabel', { hash: shortHash(commit), subject: commit.subject }),
-        onClick: props.onToggle,
+        onClick: () => {
+          props.onToggleCommit(commit.hash)
+        },
       },
       props.graph
         ? h(GraphCell, {
@@ -1266,7 +1277,9 @@ function CommitRow(props: CommitRowProps): ReactNode {
               onToggleCollapsed: props.onToggleFiles,
               onToggleDir: props.onToggleCommitDir,
               onListing: props.onFileListing,
-              onOpenFile: props.onOpenCommitFile,
+              onOpenFile: (entry) => {
+                props.onOpenCommitFile(commit, entry)
+              },
               onRetry: () => {
                 props.onRetryFiles(commit.hash)
               },
@@ -1276,6 +1289,8 @@ function CommitRow(props: CommitRowProps): ReactNode {
       : null,
   )
 }
+
+const MemoCommitRow = safeMemo(CommitRow)
 
 // ── The refs view ────────────────────────────────────────────────────────────
 
@@ -1790,6 +1805,29 @@ export function OutputDock(props: OutputDockProps): ReactNode {
     readonly startHeight: number
     readonly maxHeight: number
   } | null>(null)
+  const rafRef = useRef<number | null>(null)
+  const pendingHeightRef = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+    },
+    [],
+  )
+
+  const cancelPendingDragFrame = (commitFinal: boolean): void => {
+    if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
+    if (commitFinal && pendingHeightRef.current !== null) {
+      setHeightPx(pendingHeightRef.current)
+    }
+    pendingHeightRef.current = null
+  }
 
   const entries = browse.output
   const recordedFailures = failedCount(entries)
@@ -1841,13 +1879,31 @@ export function OutputDock(props: OutputDockProps): ReactNode {
             const drag = dragState.current
             if (drag === null || drag.pointerId !== event.pointerId) return
             const delta = drag.startY - event.clientY
-            setHeightPx(clampHeight(drag.startHeight + delta, drag.maxHeight))
+            const nextHeight = clampHeight(drag.startHeight + delta, drag.maxHeight)
+            pendingHeightRef.current = nextHeight
+            if (typeof requestAnimationFrame === 'function') {
+              if (rafRef.current === null) {
+                rafRef.current = requestAnimationFrame(() => {
+                  rafRef.current = null
+                  const pending = pendingHeightRef.current
+                  pendingHeightRef.current = null
+                  if (pending !== null) setHeightPx(pending)
+                })
+              }
+            } else {
+              pendingHeightRef.current = null
+              setHeightPx(nextHeight)
+            }
           },
           onPointerUp: (event: { pointerId: number }) => {
-            if (dragState.current?.pointerId === event.pointerId) dragState.current = null
+            if (dragState.current?.pointerId === event.pointerId) {
+              dragState.current = null
+              cancelPendingDragFrame(true)
+            }
           },
           onPointerCancel: () => {
             dragState.current = null
+            cancelPendingDragFrame(false)
           },
           onKeyDown: (event: { key: string; preventDefault: () => void }) => {
             if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return

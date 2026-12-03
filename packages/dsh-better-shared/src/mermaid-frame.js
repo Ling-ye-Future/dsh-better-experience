@@ -247,8 +247,29 @@ function ensureFrame(st) {
   return st.frameReady;
 }
 
-async function renderInFrame(st, code, theme) {
-  await ensureFrame(st);
+function awaitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(createAbortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function renderInFrame(st, code, theme, signal) {
+  if (signal?.aborted) throw createAbortError();
+  await awaitWithSignal(ensureFrame(st), signal);
+  if (signal?.aborted) throw createAbortError();
   const epoch = st.frameEpoch;
   const target = st.frame?.contentWindow;
   if (!target) {
@@ -258,20 +279,51 @@ async function renderInFrame(st, code, theme) {
   }
   const id = ++st.requestSeq;
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => {
+    let settled = false;
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
       st.pending.delete(id);
+      cleanup();
+      scheduleIdleDispose(st);
+      reject(createAbortError());
+    };
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      st.pending.delete(id);
+      cleanup();
       const err = new MermaidFrameError('mermaid frame render timed out');
       err.frameEpoch = epoch;
       reject(err);
     }, FRAME_RENDER_TIMEOUT_MS);
     st.pending.set(id, {
-      resolve,
+      resolve: (svg) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(svg);
+      },
       reject: (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         if (err instanceof MermaidFrameError && err.frameEpoch === undefined) err.frameEpoch = epoch;
         reject(err);
       },
       timer,
     });
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
     target.postMessage({ type: 'mermaid-render', id, code, theme }, '*');
   });
 }
@@ -279,14 +331,16 @@ async function renderInFrame(st, code, theme) {
 async function runMermaidWithRetry(st, code, theme, signal) {
   if (signal?.aborted) throw createAbortError();
   try {
-    return await renderInFrame(st, code, theme);
+    return await renderInFrame(st, code, theme, signal);
   } catch (firstError) {
+    if (firstError?.name === 'AbortError' || signal?.aborted) throw createAbortError();
     if (firstError instanceof MermaidDiagramError) throw firstError;
     disposeFrame(st, firstError?.frameEpoch);
     if (signal?.aborted) throw createAbortError();
     try {
-      return await renderInFrame(st, code, theme);
+      return await renderInFrame(st, code, theme, signal);
     } catch (secondError) {
+      if (secondError?.name === 'AbortError' || signal?.aborted) throw createAbortError();
       if (secondError instanceof MermaidDiagramError) throw secondError;
       disposeFrame(st, secondError?.frameEpoch);
       throw new MermaidFrameError(

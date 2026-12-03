@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createRafCoalescer } from '@local/dsh-better-shared/client';
+import { useDocumentVisible, useElementInView } from '@local/dsh-better-shared/stage-modal';
 import {
   CANVAS_MAX_SCALE,
   CANVAS_MIN_SCALE,
@@ -1030,7 +1032,7 @@ function computeEdgePath(edge, resolvedRects, vertical) {
   return `M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx} ${ty}`;
 }
 
-function WorkflowCanvas({
+const WorkflowCanvas = memo(function WorkflowCanvas({
   t,
   sessionId = '',
   busy,
@@ -1070,13 +1072,52 @@ function WorkflowCanvas({
   const [viewport, setViewport] = useState({ x: 0, y: 0, scale: 1 });
   const [isPanning, setIsPanning] = useState(false);
   const [draggingNodeId, setDraggingNodeId] = useState('');
+  const [localDragPos, setLocalDragPos] = useState(null);
   const [selectedNodeId, setSelectedNodeId] = useState('');
 
   const shellRef = useRef(null);
+  const stageRef = useRef(null);
   const dragRef = useRef(null);
   const userAdjustedRef = useRef(false);
   const viewportRef = useRef(viewport);
-  viewportRef.current = viewport;
+  const localDragPosRef = useRef(null);
+  const wheelCommitTimerRef = useRef(null);
+
+  const applyStageTransform = useCallback((vp) => {
+    const el = stageRef.current;
+    if (el) {
+      el.style.transform = `translate3d(${Math.round(vp.x)}px, ${Math.round(vp.y)}px, 0) scale(${vp.scale})`;
+    }
+  }, []);
+
+  const commitViewport = useCallback((next) => {
+    viewportRef.current = next;
+    applyStageTransform(next);
+    setViewport(next);
+  }, [applyStageTransform]);
+
+  const viewportCoalescerRef = useRef(null);
+  if (!viewportCoalescerRef.current) {
+    viewportCoalescerRef.current = createRafCoalescer(() => {
+      applyStageTransform(viewportRef.current);
+    });
+  }
+
+  const nodeDragCoalescerRef = useRef(null);
+  if (!nodeDragCoalescerRef.current) {
+    nodeDragCoalescerRef.current = createRafCoalescer(() => {
+      setLocalDragPos(localDragPosRef.current);
+    });
+  }
+
+  useEffect(() => () => {
+    viewportCoalescerRef.current?.cancel();
+    nodeDragCoalescerRef.current?.cancel();
+    if (wheelCommitTimerRef.current !== null) {
+      clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = null;
+    }
+  }, []);
 
   const vertical = shellWidth < 600;
   const orientPrefix = vertical ? 'v:' : 'h:';
@@ -1156,7 +1197,10 @@ function WorkflowCanvas({
     let railRight = -Infinity;
 
     for (const n of graph.nodes) {
-      const override = customNodePos[`${orientPrefix}${n.id}`];
+      const posKey = `${orientPrefix}${n.id}`;
+      const override = (localDragPos && localDragPos.key === posKey)
+        ? localDragPos
+        : customNodePos[posKey];
       const x = override ? override.x : n.x;
       const y = override ? override.y : n.y;
       map.set(n.id, { x, y, w: n.w, h: n.h });
@@ -1228,7 +1272,7 @@ function WorkflowCanvas({
       svgW,
       svgH,
     };
-  }, [graph.nodes, graph.clusterPods, graph.orbitGuide, customNodePos, orientPrefix]);
+  }, [graph.nodes, graph.clusterPods, graph.orbitGuide, customNodePos, localDragPos, orientPrefix]);
 
   const fitView = useCallback((overridePos = null) => {
     const el = shellRef.current;
@@ -1254,8 +1298,8 @@ function WorkflowCanvas({
     const scale = Math.min(1, Math.max(CANVAS_MIN_SCALE, Math.min((cw - pad * 2) / gw, (ch - pad * 2) / gh)));
     const x = Math.round((cw - gw * scale) / 2 - minX * scale);
     const y = Math.max(8, Math.round((ch - gh * scale) / 2 - minY * scale));
-    setViewport({ x, y, scale: Number(scale.toFixed(3)) });
-  }, [orientPrefix]);
+    commitViewport({ x, y, scale: Number(scale.toFixed(3)) });
+  }, [orientPrefix, commitViewport]);
 
   useEffect(() => {
     const el = shellRef.current;
@@ -1287,19 +1331,33 @@ function WorkflowCanvas({
       const rect = el.getBoundingClientRect();
       const cx = ev.clientX - rect.left;
       const cy = ev.clientY - rect.top;
-      setViewport((prev) => {
-        const factor = ev.deltaY < 0 ? 1.11 : 0.9;
-        const nextScale = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, Number((prev.scale * factor).toFixed(3))));
-        const ratio = nextScale / prev.scale;
-        return {
-          scale: nextScale,
-          x: Math.round(cx - (cx - prev.x) * ratio),
-          y: Math.round(cy - (cy - prev.y) * ratio),
-        };
-      });
+      const prev = viewportRef.current;
+      const factor = ev.deltaY < 0 ? 1.11 : 0.9;
+      const nextScale = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, Number((prev.scale * factor).toFixed(3))));
+      const ratio = nextScale / prev.scale;
+      viewportRef.current = {
+        scale: nextScale,
+        x: Math.round(cx - (cx - prev.x) * ratio),
+        y: Math.round(cy - (cy - prev.y) * ratio),
+      };
+      viewportCoalescerRef.current.schedule();
+      if (wheelCommitTimerRef.current !== null) {
+        clearTimeout(wheelCommitTimerRef.current);
+      }
+      wheelCommitTimerRef.current = setTimeout(() => {
+        wheelCommitTimerRef.current = null;
+        viewportCoalescerRef.current.flush();
+        setViewport({ ...viewportRef.current });
+      }, 120);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      if (wheelCommitTimerRef.current !== null) {
+        clearTimeout(wheelCommitTimerRef.current);
+        wheelCommitTimerRef.current = null;
+      }
+    };
   }, []);
 
   const startCanvasPan = (ev) => {
@@ -1309,8 +1367,8 @@ function WorkflowCanvas({
       mode: 'pan',
       startX: ev.clientX,
       startY: ev.clientY,
-      origX: viewport.x,
-      origY: viewport.y,
+      origX: viewportRef.current.x,
+      origY: viewportRef.current.y,
       moved: false,
     };
     setIsPanning(true);
@@ -1332,6 +1390,7 @@ function WorkflowCanvas({
       origY: rect.y,
       moved: false,
     };
+    localDragPosRef.current = null;
     setDraggingNodeId(node.id);
     shellRef.current?.setPointerCapture?.(ev.pointerId);
   };
@@ -1347,7 +1406,12 @@ function WorkflowCanvas({
         userAdjustedRef.current = true;
       }
       if (d.moved) {
-        setViewport(prev => ({ ...prev, x: Math.round(d.origX + dx), y: Math.round(d.origY + dy) }));
+        viewportRef.current = {
+          ...viewportRef.current,
+          x: Math.round(d.origX + dx),
+          y: Math.round(d.origY + dy),
+        };
+        viewportCoalescerRef.current.schedule();
       }
     } else if (d.mode === 'node') {
       if (!d.moved && Math.hypot(dx, dy) >= 3) {
@@ -1358,10 +1422,8 @@ function WorkflowCanvas({
         const sc = viewportRef.current.scale || 1;
         const nextX = Math.round(d.origX + dx / sc);
         const nextY = Math.round(d.origY + dy / sc);
-        setCustomNodePos(prev => ({
-          ...prev,
-          [d.posKey]: { x: nextX, y: nextY },
-        }));
+        localDragPosRef.current = { key: d.posKey, x: nextX, y: nextY };
+        nodeDragCoalescerRef.current.schedule();
       }
     }
   };
@@ -1377,19 +1439,37 @@ function WorkflowCanvas({
       // Ignore if pointer was not captured.
     }
     if (!d) return;
-    if (d.mode === 'pan' && !d.moved) {
-      setSelectedNodeId('');
-    } else if (d.mode === 'node' && !d.moved) {
-      if (d.nodeKind === 'placeholder') {
-        onOpenQuickSetup('bot');
+    if (d.mode === 'pan') {
+      if (d.moved) {
+        viewportCoalescerRef.current.flush();
+        setViewport({ ...viewportRef.current });
       } else {
-        setSelectedNodeId(prev => (prev === d.nodeId ? '' : d.nodeId));
+        setSelectedNodeId('');
+      }
+    } else if (d.mode === 'node') {
+      nodeDragCoalescerRef.current.cancel();
+      const finalPos = localDragPosRef.current;
+      localDragPosRef.current = null;
+      setLocalDragPos(null);
+      if (d.moved && finalPos && typeof setCustomNodePos === 'function') {
+        setCustomNodePos(prev => ({
+          ...prev,
+          [finalPos.key]: { x: finalPos.x, y: finalPos.y },
+        }));
+      } else if (!d.moved) {
+        if (d.nodeKind === 'placeholder') {
+          onOpenQuickSetup('bot');
+        } else {
+          setSelectedNodeId(prev => (prev === d.nodeId ? '' : d.nodeId));
+        }
       }
     }
   };
 
   const handleResetLayout = () => {
     userAdjustedRef.current = false;
+    localDragPosRef.current = null;
+    setLocalDragPos(null);
     if (typeof setCustomNodePos === 'function') {
       setCustomNodePos((prev) => {
         const next = {};
@@ -1407,14 +1487,13 @@ function WorkflowCanvas({
     const cw = (el?.clientWidth || 368) / 2;
     const ch = (el?.clientHeight || 320) / 2;
     userAdjustedRef.current = true;
-    setViewport((prev) => {
-      const nextScale = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, Number((prev.scale * factor).toFixed(3))));
-      const ratio = nextScale / prev.scale;
-      return {
-        scale: nextScale,
-        x: Math.round(cw - (cw - prev.x) * ratio),
-        y: Math.round(ch - (ch - prev.y) * ratio),
-      };
+    const prev = viewportRef.current;
+    const nextScale = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, Number((prev.scale * factor).toFixed(3))));
+    const ratio = nextScale / prev.scale;
+    commitViewport({
+      scale: nextScale,
+      x: Math.round(cw - (cw - prev.x) * ratio),
+      y: Math.round(ch - (ch - prev.y) * ratio),
     });
   };
 
@@ -1464,8 +1543,9 @@ function WorkflowCanvas({
       />
 
       <div
+        ref={stageRef}
         className="dad-wf-stage"
-        style={{ transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px) scale(${viewport.scale})` }}
+        style={{ transform: `translate3d(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px, 0) scale(${viewport.scale})` }}
       >
         <svg
           className="dad-wf-edges"
@@ -1615,9 +1695,9 @@ function WorkflowCanvas({
       )}
     </div>
   );
-}
+});
 
-export function OrchestrationView({
+export const OrchestrationView = memo(function OrchestrationView({
   t,
   sessionId = '',
   busy,
@@ -1655,6 +1735,10 @@ export function OrchestrationView({
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const subbarRef = useRef(null);
+  const orchShellRef = useRef(null);
+  const docVisible = useDocumentVisible();
+  const shellInView = useElementInView(orchShellRef);
+  const animPaused = !docVisible || !shellInView;
   useDismissiblePopover(quickAddOpen, setQuickAddOpen, subbarRef);
 
   const selectViewMode = useCallback((nextMode) => {
@@ -1770,32 +1854,38 @@ export function OrchestrationView({
     [timelineEvents],
   );
 
-  const orchModel = useMemo(() => buildOrchestrationModel({
-    t,
-    sessionId: effectiveSessionId,
-    activeOnly,
-    maxDonePerKind: 2,
-    activeCollabId,
-    activeAutoId,
-    triggerItems,
-    groupItems,
-    mainInfo,
-    mainVerdict,
-    mainStatusLabel,
-    sidechats,
-    subagents,
-    peerMains,
-    canonicalMainSessions,
-    canOpenSidechat: typeof onOpenSidechat === 'function',
-    canOpenSubagent: typeof onOpenSubagent === 'function',
-    canLocateCheckpoint: typeof onLocateMainCheckpoint === 'function',
-    latestMainCheckpoint,
-    superviseState,
-    activeVerdict,
-    contractObjective,
-    contractSourceId,
-    recentAudits,
-  }), [
+  const isNovelMode = viewMode === 'metro' || viewMode === 'synapse';
+
+  const orchModel = useMemo(() => {
+    if (!isNovelMode) return null;
+    return buildOrchestrationModel({
+      t,
+      sessionId: effectiveSessionId,
+      activeOnly,
+      maxDonePerKind: 2,
+      activeCollabId,
+      activeAutoId,
+      triggerItems,
+      groupItems,
+      mainInfo,
+      mainVerdict,
+      mainStatusLabel,
+      sidechats,
+      subagents,
+      peerMains,
+      canonicalMainSessions,
+      canOpenSidechat: typeof onOpenSidechat === 'function',
+      canOpenSubagent: typeof onOpenSubagent === 'function',
+      canLocateCheckpoint: typeof onLocateMainCheckpoint === 'function',
+      latestMainCheckpoint,
+      superviseState,
+      activeVerdict,
+      contractObjective,
+      contractSourceId,
+      recentAudits,
+    });
+  }, [
+    isNovelMode,
     t,
     effectiveSessionId,
     activeOnly,
@@ -1820,6 +1910,30 @@ export function OrchestrationView({
     contractSourceId,
     recentAudits,
   ]);
+
+  const hasAnyCompletedInGraph = useMemo(() => {
+    if (isNovelMode) return false;
+    const isTrigDone = (it) => {
+      const isLive = Boolean(it.running || it.patrolEnabled || it.enabled);
+      const runCount = it.patrolRunCount ?? it.runCount ?? 0;
+      const maxRuns = it.patrolMaxRuns ?? it.maxRuns ?? 0;
+      return !isLive && (it.lastVerdict === 'DONE' || (maxRuns > 0 && runCount >= maxRuns));
+    };
+    const isChildDone = item => !item.isTurnActive && !['error', 'blocked', 'max-tokens', 'aborted'].includes(item.lastEndReason);
+    const isGroupDone = g => !g.running && !isDebatePhaseRunning(g.phase) && g.phase !== 'paused' && ['completed', 'aborted'].includes(g.phase);
+    return triggerItems.some(isTrigDone)
+      || sidechats.some(isChildDone)
+      || subagents.some(isChildDone)
+      || groupItems.some(isGroupDone)
+      || canonicalMainSessions.some(u => (
+        (u.companions?.triggers || []).some(isTrigDone)
+        || (u.companions?.sidechats || []).some(isChildDone)
+        || (u.companions?.subagents || []).some(isChildDone)
+        || (u.companions?.groups || []).some(isGroupDone)
+      ));
+  }, [isNovelMode, triggerItems, sidechats, subagents, groupItems, canonicalMainSessions]);
+
+  const hasAnyCompleted = isNovelMode ? Boolean(orchModel?.hasAnyCompleted) : hasAnyCompletedInGraph;
 
   const handleOpenOrchNode = useCallback(node => openOrchestrationNode(node, {
     onOpenAuto,
@@ -1859,10 +1973,14 @@ export function OrchestrationView({
   };
 
   const latestEvent = timelineEvents[0] || null;
-  const isNovelMode = viewMode === 'metro' || viewMode === 'synapse';
 
   return (
-    <div className="dad-orch-shell" data-colorful={String(colorful)}>
+    <div
+      ref={orchShellRef}
+      className="dad-orch-shell"
+      data-colorful={String(colorful)}
+      data-anim-paused={animPaused ? 'true' : undefined}
+    >
       <div ref={subbarRef} className="dad-subbar">
         <div className="dad-text-switch" role="tablist">
           {[
@@ -1885,7 +2003,7 @@ export function OrchestrationView({
         </div>
 
         <div className="dad-row-nowrap" style={{ flex: 'none' }}>
-          {(orchModel.hasAnyCompleted || activeOnly) && (
+          {(hasAnyCompleted || activeOnly) && (
             <button
               type="button"
               className="dad-filter-chip"
@@ -2079,4 +2197,4 @@ export function OrchestrationView({
       </div>
     </div>
   );
-}
+});

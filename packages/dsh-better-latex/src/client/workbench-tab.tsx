@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SNIPPET_TEMPLATES, SYMBOL_GROUPS } from '../shared/symbols-catalog.js';
 import type { LatexDiagnostic, OutlineNode, WordCountResult } from '../shared/types.js';
 import { deliverTextToComposer, formatDiagnosticsFixPrompt } from './composer-bridge.js';
@@ -15,7 +15,12 @@ import {
   SyncIcon,
   WordCountIcon,
 } from './icons.js';
-import { formatForwardSyncError, getSessionLatexStore } from './sync-bus.js';
+import {
+  formatForwardSyncError,
+  getSessionLatexStore,
+  useLatexSelector,
+  type SessionLatexStore,
+} from './sync-bus.js';
 
 type TopNavKey = 'build' | 'problems' | 'citations';
 
@@ -108,7 +113,19 @@ function CollapsibleDrawer(props: {
   );
 }
 
-export function LatexWorkbenchPanel(props: {
+const BuildLogConsole = memo(function BuildLogConsole(props: {
+  store: SessionLatexStore;
+  emptyText: string;
+}) {
+  const logTail = useLatexSelector(props.store, s => s.build.logTail, Object.is);
+  return (
+    <pre className="dbl-log-box">
+      {logTail || props.emptyText}
+    </pre>
+  );
+});
+
+export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
   betterSidebar: any;
   scope: { sessionId?: string; cwd?: string };
   contexts: any[];
@@ -118,7 +135,19 @@ export function LatexWorkbenchPanel(props: {
 }) {
   const { betterSidebar, scope, contexts, onOpenFileInStudio, onOpenPdfInStudio, t } = props;
   const store = useMemo(() => getSessionLatexStore(betterSidebar, scope), [betterSidebar, scope?.sessionId, scope?.cwd]);
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  // Select everything except build.logTail so streaming log chunks only re-render BuildLogConsole
+  const state = useLatexSelector(store, s => ({
+    config: s.config,
+    recipes: s.recipes,
+    diagnostics: s.diagnostics,
+    index: s.index,
+    buildStatus: s.build.status,
+    buildRecipeId: s.build.recipeId,
+    buildStepIndex: s.build.stepIndex,
+    buildStepTotal: s.build.stepTotal,
+    buildCurrentTool: s.build.currentTool,
+    buildDurationMs: s.build.durationMs,
+  }));
   const drawerMem = getDrawerMemory(store.sessionKey);
 
   const [nav, setNav] = useState<TopNavKey>('build');
@@ -151,10 +180,10 @@ export function LatexWorkbenchPanel(props: {
     }
   }, [state.index.activeFile]);
 
-  const prevBuildStatusRef = useRef(state.build.status);
+  const prevBuildStatusRef = useRef(state.buildStatus);
   useEffect(() => {
     const prev = prevBuildStatusRef.current;
-    const cur = state.build.status;
+    const cur = state.buildStatus;
     prevBuildStatusRef.current = cur;
     if (prev !== cur) {
       if (cur === 'running' || cur === 'error') {
@@ -162,7 +191,7 @@ export function LatexWorkbenchPanel(props: {
         setLogOpen(true);
       }
     }
-  }, [state.build.status, drawerMem]);
+  }, [state.buildStatus, drawerMem]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -292,22 +321,22 @@ export function LatexWorkbenchPanel(props: {
     }
   }, [store]);
 
-  const isRunning = state.build.status === 'running';
+  const isRunning = state.buildStatus === 'running';
   const statusDotTone = isRunning
     ? 'warn'
-    : state.build.status === 'success'
+    : state.buildStatus === 'success'
       ? 'pass'
-      : state.build.status === 'error'
+      : state.buildStatus === 'error'
         ? 'critical'
         : undefined;
 
   const statusText = isRunning
-    ? `${t('statusRunning')} (${state.build.stepIndex}/${Math.max(1, state.build.stepTotal)} ${state.build.currentTool ?? ''})`
-    : state.build.status === 'success'
-      ? `${t('statusSuccess')}${state.build.durationMs ? ` · ${(state.build.durationMs / 1000).toFixed(1)}s` : ''}`
-      : state.build.status === 'error'
+    ? `${t('statusRunning')} (${state.buildStepIndex}/${Math.max(1, state.buildStepTotal)} ${state.buildCurrentTool ?? ''})`
+    : state.buildStatus === 'success'
+      ? `${t('statusSuccess')}${state.buildDurationMs ? ` · ${(state.buildDurationMs / 1000).toFixed(1)}s` : ''}`
+      : state.buildStatus === 'error'
         ? t('statusError')
-        : state.build.status === 'cancelled'
+        : state.buildStatus === 'cancelled'
           ? t('statusCancelled')
           : t('statusIdle');
 
@@ -424,7 +453,7 @@ export function LatexWorkbenchPanel(props: {
               </div>
               <select
                 className="dbl-select"
-                value={state.build.recipeId || state.config.defaultRecipe}
+                value={state.buildRecipeId || state.config.defaultRecipe}
                 onChange={e => void store.updateConfig({ defaultRecipe: e.target.value })}
               >
                 {state.recipes.map((r) => {
@@ -620,9 +649,7 @@ export function LatexWorkbenchPanel(props: {
                 ) : undefined
               }
             >
-              <pre className="dbl-log-box">
-                {state.build.logTail || t('logEmpty')}
-              </pre>
+              <BuildLogConsole store={store} emptyText={t('logEmpty')} />
             </CollapsibleDrawer>
 
             <CollapsibleDrawer
@@ -788,4 +815,4 @@ export function LatexWorkbenchPanel(props: {
       </div>
     </div>
   );
-}
+});

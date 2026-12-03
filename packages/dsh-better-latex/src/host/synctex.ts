@@ -2,11 +2,38 @@ import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { gunzipSync } from 'node:zlib';
+import { gunzip } from 'node:zlib';
 import type { SyncTexForwardBox, SyncTexInverseTarget } from '../shared/types.js';
 import { toWorkspaceRelative } from './security.js';
 
 const execFileAsync = promisify(execFile);
+const gunzipAsync = promisify(gunzip);
+const SYNCTEX_CACHE_MAX_ENTRIES = 4;
+
+interface CachedSynctexEntry {
+  mtimeMs: number;
+  size: number;
+  data: ParsedSynctexData;
+}
+
+const synctexCache = new Map<string, CachedSynctexEntry>();
+let synctexCacheHits = 0;
+let synctexCacheMisses = 0;
+
+export function clearSynctexCache(): void {
+  synctexCache.clear();
+  synctexCacheHits = 0;
+  synctexCacheMisses = 0;
+}
+
+export function getSynctexCacheStats(): { size: number; hits: number; misses: number; maxEntries: number } {
+  return {
+    size: synctexCache.size,
+    hits: synctexCacheHits,
+    misses: synctexCacheMisses,
+    maxEntries: SYNCTEX_CACHE_MAX_ENTRIES,
+  };
+}
 
 interface ParsedSynctexBox {
   page: number;
@@ -119,16 +146,20 @@ export function parseSynctexContent(rawText: string, cwd: string, syncDir: strin
   return { inputs, boxes };
 }
 
-async function locateSynctexFile(pdfAbs: string): Promise<{ path: string; compressed: boolean } | null> {
+async function locateSynctexFile(
+  pdfAbs: string,
+): Promise<{ path: string; compressed: boolean; mtimeMs: number; size: number } | null> {
   const dir = path.dirname(pdfAbs);
   const base = path.basename(pdfAbs, path.extname(pdfAbs));
   const gzPath = path.join(dir, `${base}.synctex.gz`);
   try {
-    if ((await stat(gzPath)).isFile()) return { path: gzPath, compressed: true };
+    const st = await stat(gzPath);
+    if (st.isFile()) return { path: gzPath, compressed: true, mtimeMs: st.mtimeMs, size: st.size };
   } catch { /* ignore */ }
   const plainPath = path.join(dir, `${base}.synctex`);
   try {
-    if ((await stat(plainPath)).isFile()) return { path: plainPath, compressed: false };
+    const st = await stat(plainPath);
+    if (st.isFile()) return { path: plainPath, compressed: false, mtimeMs: st.mtimeMs, size: st.size };
   } catch { /* ignore */ }
   return null;
 }
@@ -136,9 +167,30 @@ async function locateSynctexFile(pdfAbs: string): Promise<{ path: string; compre
 async function loadParsedSynctex(cwd: string, pdfAbs: string): Promise<ParsedSynctexData | null> {
   const found = await locateSynctexFile(pdfAbs);
   if (!found) return null;
+
+  const cacheKey = `${cwd}\0${found.path}`;
+  const cached = synctexCache.get(cacheKey);
+  if (cached && cached.mtimeMs === found.mtimeMs && cached.size === found.size) {
+    synctexCacheHits += 1;
+    // Refresh LRU recency
+    synctexCache.delete(cacheKey);
+    synctexCache.set(cacheKey, cached);
+    return cached.data;
+  }
+
+  synctexCacheMisses += 1;
   const bytes = await readFile(found.path);
-  const rawText = found.compressed ? gunzipSync(bytes).toString('utf8') : bytes.toString('utf8');
-  return parseSynctexContent(rawText, cwd, path.dirname(found.path));
+  const rawText = found.compressed ? (await gunzipAsync(bytes)).toString('utf8') : bytes.toString('utf8');
+  const data = parseSynctexContent(rawText, cwd, path.dirname(found.path));
+
+  synctexCache.delete(cacheKey);
+  synctexCache.set(cacheKey, { mtimeMs: found.mtimeMs, size: found.size, data });
+  while (synctexCache.size > SYNCTEX_CACHE_MAX_ENTRIES) {
+    const oldestKey = synctexCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    synctexCache.delete(oldestKey);
+  }
+  return data;
 }
 
 export async function forwardSyncTex(opts: {

@@ -1,18 +1,72 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { isDocumentVisible, subscribeDocumentVisibility } from './client.js';
 
 export function isHostDarkTheme() {
   return typeof document !== 'undefined' && document.body?.hasAttribute('data-ds-dark-theme') === true;
 }
 
-export function useHostDarkTheme() {
-  const [dark, setDark] = useState(isHostDarkTheme);
-  useEffect(() => {
-    if (typeof MutationObserver === 'undefined' || !document.body) return undefined;
-    const observer = new MutationObserver(() => setDark(isHostDarkTheme()));
+const DARK_THEME_STORE_BY_DOC = new WeakMap();
+
+function subscribeHostDarkTheme(listener) {
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined' || !document.body) {
+    return () => {};
+  }
+  let entry = DARK_THEME_STORE_BY_DOC.get(document);
+  if (!entry) {
+    entry = {
+      listeners: new Set(),
+      observer: null,
+      value: isHostDarkTheme(),
+    };
+    DARK_THEME_STORE_BY_DOC.set(document, entry);
+  }
+  entry.listeners.add(listener);
+  if (!entry.observer) {
+    entry.value = isHostDarkTheme();
+    const observer = new MutationObserver(() => {
+      const next = isHostDarkTheme();
+      if (next === entry.value) return;
+      entry.value = next;
+      for (const cb of entry.listeners) cb();
+    });
     observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
+    entry.observer = observer;
+  }
+  return () => {
+    entry.listeners.delete(listener);
+    if (entry.listeners.size === 0 && entry.observer) {
+      entry.observer.disconnect();
+      entry.observer = null;
+    }
+  };
+}
+
+export function useHostDarkTheme() {
+  return useSyncExternalStore(subscribeHostDarkTheme, isHostDarkTheme, () => false);
+}
+
+export function useDocumentVisible() {
+  return useSyncExternalStore(subscribeDocumentVisibility, isDocumentVisible, () => true);
+}
+
+export function useElementInView(ref, rootMargin = '120px') {
+  const [inView, setInView] = useState(true);
+  useEffect(() => {
+    const el = ref?.current;
+    if (!el || typeof IntersectionObserver !== 'function') {
+      setInView(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      const next = Boolean(entry.isIntersecting || entry.intersectionRatio > 0);
+      setInView(prev => (prev === next ? prev : next));
+    }, { rootMargin });
+    observer.observe(el);
     return () => observer.disconnect();
-  }, []);
-  return dark;
+  }, [ref, rootMargin]);
+  return inView;
 }
 
 export function useCopyFeedback(code) {

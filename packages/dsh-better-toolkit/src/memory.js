@@ -1,11 +1,39 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, realpath, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, realpath, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const PREFS_HEADING = '## Learned Preferences';
 const INDEX_HEADING = '## Learned Rules Index';
 const FRONTMATTER_RE = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+const MAX_RULE_HEADER_BYTES = 8192;
+const MAX_RULE_CACHE_ENTRIES = 256;
 const workspaceQueues = new Map();
+const ruleSummaryCache = new Map();
+
+function ruleCacheKey(filePath) {
+  return process.platform === 'win32' ? filePath.toLowerCase() : filePath;
+}
+
+function setBoundedRuleCache(key, value) {
+  if (ruleSummaryCache.has(key)) ruleSummaryCache.delete(key);
+  ruleSummaryCache.set(key, value);
+  while (ruleSummaryCache.size > MAX_RULE_CACHE_ENTRIES) {
+    const oldest = ruleSummaryCache.keys().next().value;
+    if (oldest === undefined) break;
+    ruleSummaryCache.delete(oldest);
+  }
+}
+
+async function readRuleHeader(filePath, byteLimit = MAX_RULE_HEADER_BYTES) {
+  const fh = await open(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(byteLimit);
+    const { bytesRead } = await fh.read(buf, 0, byteLimit, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
 
 function enqueueWorkspaceWrite(root, task) {
   const key = process.platform === 'win32' ? root.toLowerCase() : root;
@@ -127,18 +155,33 @@ export async function readMemoryOverview(cwd) {
   const preferences = extractLearnedPreferences(agentsContent).map(({ index, text }) => ({ index, text }));
 
   const rulesDir = path.join(root, '.agents', 'rules');
-  const rules = [];
+  let rules = [];
   if (existsSync(rulesDir)) {
     try {
       const rulesReal = await realpath(rulesDir);
       const rel = path.relative(root, rulesReal);
       if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-        const entries = await readdir(rulesReal, { withFileTypes: true });
-        for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-          if (!entry.isFile() || !/\.(?:md|markdown)$/i.test(entry.name)) continue;
-          const raw = await readFile(path.join(rulesReal, entry.name), 'utf8').catch(() => '');
-          rules.push(parseRuleSummary(entry.name, raw));
-        }
+        const entries = (await readdir(rulesReal, { withFileTypes: true }))
+          .filter(entry => entry.isFile() && /\.(?:md|markdown)$/i.test(entry.name))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        rules = await Promise.all(entries.map(async (entry) => {
+          const fullPath = path.join(rulesReal, entry.name);
+          const cacheKey = ruleCacheKey(fullPath);
+          try {
+            const info = await stat(fullPath);
+            const cached = ruleSummaryCache.get(cacheKey);
+            if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+              return cached.summary;
+            }
+            const raw = info.size === 0 ? '' : await readRuleHeader(fullPath, Math.min(info.size, MAX_RULE_HEADER_BYTES));
+            const summary = parseRuleSummary(entry.name, raw);
+            setBoundedRuleCache(cacheKey, { mtimeMs: info.mtimeMs, size: info.size, summary });
+            return summary;
+          } catch {
+            ruleSummaryCache.delete(cacheKey);
+            return parseRuleSummary(entry.name, '');
+          }
+        }));
       }
     } catch {
       // Ignore unreadable rules directory.
@@ -511,6 +554,7 @@ export async function applyLearnedRule(cwd, { fileName = '', content = '', title
   return enqueueWorkspaceWrite(root, async () => {
     const ruleAbs = path.join(root, '.agents', 'rules', finalFileName);
     await writeAtomicText(ruleAbs, `${cleaned}\n`);
+    ruleSummaryCache.delete(ruleCacheKey(ruleAbs));
 
     const agentsPath = path.join(root, 'AGENTS.md');
     const existing = existsSync(agentsPath) ? await readFile(agentsPath, 'utf8') : '';

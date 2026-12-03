@@ -49,8 +49,15 @@ export {
   sanitizeCompilerArgs,
   validateToolCommand,
 } from './security.js';
+export { BUILD_LOG_BATCH_MS, WorkspaceBuildRunner } from './build-runner.js';
 export { expandToolArgs, parseJsoncObject } from './settings-loader.js';
-export { forwardSyncTex, inverseSyncTex, parseSynctexContent } from './synctex.js';
+export {
+  clearSynctexCache,
+  forwardSyncTex,
+  getSynctexCacheStats,
+  inverseSyncTex,
+  parseSynctexContent,
+} from './synctex.js';
 
 export const Config = z.object({
   defaultRecipe: z.string().default('latexmk-xelatex').volatile()
@@ -136,6 +143,7 @@ class WorkspaceLatexController {
           activeFileRel: this.activeFileRel,
           outDir: loaded.config.outDir,
         });
+        this.pruneChktexForIndex(index.texFiles);
         this.broadcast({ type: 'index', index });
         this.broadcast({ type: 'pdf-updated', pdfPath, mtimeMs });
       },
@@ -164,6 +172,14 @@ class WorkspaceLatexController {
     return rel && rel !== '.' ? rel : undefined;
   }
 
+  private pruneChktexForIndex(texFiles: string[]): void {
+    if (this.chktexByFile.size === 0) return;
+    const existing = new Set(texFiles);
+    for (const key of this.chktexByFile.keys()) {
+      if (!existing.has(key)) this.chktexByFile.delete(key);
+    }
+  }
+
   async ensureInitialized(activeFileHint?: string): Promise<LatexSessionSnapshot> {
     const normHint = this.normalizeCandidateRel(activeFileHint);
     if (normHint && /\.(?:tex|ltx)$/i.test(normHint)) {
@@ -175,6 +191,7 @@ class WorkspaceLatexController {
       activeFileRel: this.activeFileRel,
       outDir: loaded.config.outDir,
     });
+    this.pruneChktexForIndex(index.texFiles);
     const hasLatexProject = index.texFiles.length > 0;
     if (hasLatexProject) {
       if (!this.probedExistingPdf) {
@@ -239,12 +256,18 @@ class WorkspaceLatexController {
       activeFileRel: this.activeFileRel,
       outDir: loaded.config.outDir,
     });
+    this.pruneChktexForIndex(index.texFiles);
     this.broadcast({ type: 'index', index });
     this.broadcast({ type: 'files-changed', files: changedRelPaths });
 
     if (loaded.config.enableChktex) {
+      const existingTex = new Set(index.texFiles);
       for (const rel of changedRelPaths) {
         if (/\.(?:tex|ltx)$/i.test(rel)) {
+          if (!existingTex.has(rel)) {
+            this.chktexByFile.delete(rel);
+            continue;
+          }
           const diags = await runChktexOnFile(this.cwd, path.resolve(this.cwd, rel), rel);
           this.chktexByFile.set(rel, diags);
         }
@@ -267,6 +290,7 @@ class WorkspaceLatexController {
       activeFileRel: this.activeFileRel,
       outDir: loaded.config.outDir,
     });
+    this.pruneChktexForIndex(index.texFiles);
     this.broadcast({ type: 'index', index });
 
     const rootRel = explicitRoot || index.rootFile;
@@ -330,6 +354,7 @@ class WorkspaceLatexController {
       activeFileRel: this.activeFileRel,
       outDir: loaded.config.outDir,
     });
+    this.pruneChktexForIndex(index.texFiles);
     if (index.texFiles.length > 0 && !this.watcherActive) {
       this.watcher.start();
       this.watcherActive = true;
@@ -540,7 +565,21 @@ export function apply(ctx: any, rawConfig: any = {}): void {
               'cache-control': 'no-store',
               'x-pdf-mtime-ms': String(st.mtimeMs),
             });
-            createReadStream(targetAbs).pipe(res);
+            const stream = createReadStream(targetAbs);
+            stream.on('error', (streamErr) => {
+              if (!res.headersSent) {
+                sendJson(res, 500, {
+                  ok: false,
+                  error: streamErr instanceof Error ? streamErr.message : String(streamErr),
+                });
+              } else if (!res.writableEnded) {
+                res.destroy(streamErr);
+              }
+            });
+            res.on('close', () => {
+              if (!stream.destroyed) stream.destroy();
+            });
+            stream.pipe(res);
           } catch (err: any) {
             sendJson(res, err?.code === 'ENOENT' ? 404 : 400, {
               ok: false,

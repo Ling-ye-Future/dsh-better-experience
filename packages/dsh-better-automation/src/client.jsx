@@ -3,10 +3,13 @@ import {
   buildRemoteCommandExecutor,
   ensureStyles,
   getComposerHubActive,
+  isDocumentVisible,
   readClientService,
   resolveComposerSessionId,
   resolveHostApiUrl,
+  shallowEqual,
   subscribeComposerHubActive,
+  subscribeDocumentVisibility,
 } from '@local/dsh-better-shared/client';
 import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
@@ -51,13 +54,6 @@ const COMBINED_CSS = `${minimalistCss}\n${css}`;
 
 function injectStyles() {
   ensureStyles(PLUGIN_ID, COMBINED_CSS);
-}
-
-function isDocumentHidden() {
-  return (
-    typeof document !== 'undefined'
-    && (document.hidden === true || (document.visibilityState && document.visibilityState !== 'visible'))
-  );
 }
 
 function resolveApiUrl(subPath, betterSidebar) {
@@ -219,6 +215,30 @@ export function CheckpointRow({ node, checkpointSessionId, t }) {
   );
 }
 
+function normalizeCapsuleSupervise(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    active: Boolean(raw.active),
+    lastVerdict: raw.lastVerdict || 'IDLE',
+    auditing: Boolean(raw.auditing),
+    pendingWarningsCount: Number(raw.pendingWarningsCount) || 0,
+  };
+}
+
+function normalizeCapsuleDebate(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    running: Boolean(raw.running),
+    paused: Boolean(raw.paused),
+    patrolActive: Boolean(raw.patrolActive),
+    debateId: raw.debateId ?? null,
+    phase: raw.phase ?? null,
+  };
+}
+
+const CAPSULE_ACTIVE_POLL_MS = 4000;
+const CAPSULE_IDLE_POLL_MS = 15_000;
+
 export function SuperviseCapsuleControl(props) {
   const {
     sessionId: injectedSessionId,
@@ -235,59 +255,118 @@ export function SuperviseCapsuleControl(props) {
   useEffect(injectStyles, []);
 
   const projected = typeof useProjection === 'function' ? useProjection('agentsDebate') : undefined;
-  const [liveState, setLiveState] = useState({ active: false, lastVerdict: 'IDLE' });
-  const [debateLive, setDebateLive] = useState({ running: false, paused: false, debateId: null });
+  const [liveState, setLiveState] = useState({ active: false, lastVerdict: 'IDLE', auditing: false, pendingWarningsCount: 0 });
+  const [debateLive, setDebateLive] = useState({ running: false, paused: false, patrolActive: false, debateId: null, phase: null });
   const [enabledInConfig, setEnabledInConfig] = useState(true);
   const [debateEnabledInConfig, setDebateEnabledInConfig] = useState(true);
   const [showCapsuleInConfig, setShowCapsuleInConfig] = useState(true);
   const [busy, setBusy] = useState(false);
 
+  const mountedRef = useRef(true);
+  const pollSeqRef = useRef(0);
+  const rescheduleRef = useRef(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const isCapsuleActive = Boolean(
+    liveState.active
+    || projected?.active
+    || liveState.auditing
+    || debateLive?.running
+    || debateLive?.paused
+    || debateLive?.patrolActive,
+  );
+  const pollIntervalRef = useRef(isCapsuleActive ? CAPSULE_ACTIVE_POLL_MS : CAPSULE_IDLE_POLL_MS);
+  const prevCapsuleActiveRef = useRef(isCapsuleActive);
+  pollIntervalRef.current = isCapsuleActive ? CAPSULE_ACTIVE_POLL_MS : CAPSULE_IDLE_POLL_MS;
+
+  useEffect(() => {
+    if (!prevCapsuleActiveRef.current && isCapsuleActive) {
+      rescheduleRef.current?.();
+    }
+    prevCapsuleActiveRef.current = isCapsuleActive;
+  }, [isCapsuleActive]);
+
   const refreshCapsule = useCallback(async () => {
-    if (!sessionId || typeof fetch !== 'function' || isDocumentHidden()) return;
+    if (!sessionId || typeof fetch !== 'function' || !isDocumentVisible()) return;
+    const reqSeq = ++pollSeqRef.current;
     try {
       const data = await callDebateRpc({ action: 'capsule-state', sessionId });
+      if (!mountedRef.current || reqSeq !== pollSeqRef.current) return;
       if (data.config) {
         if (typeof data.config.enableSupervisor === 'boolean') {
-          setEnabledInConfig(data.config.enableSupervisor);
+          setEnabledInConfig(prev => (prev === data.config.enableSupervisor ? prev : data.config.enableSupervisor));
         }
         if (typeof data.config.enableDebate === 'boolean') {
-          setDebateEnabledInConfig(data.config.enableDebate);
+          setDebateEnabledInConfig(prev => (prev === data.config.enableDebate ? prev : data.config.enableDebate));
         }
         if (typeof data.config.showSuperviseCapsule === 'boolean') {
-          setShowCapsuleInConfig(data.config.showSuperviseCapsule);
+          setShowCapsuleInConfig(prev => (prev === data.config.showSuperviseCapsule ? prev : data.config.showSuperviseCapsule));
         }
       }
-      if (data.supervise) setLiveState(data.supervise);
-      if (data.debate) setDebateLive(data.debate);
+      const nextSup = normalizeCapsuleSupervise(data.supervise);
+      if (nextSup) {
+        setLiveState(prev => (shallowEqual(prev, nextSup) ? prev : nextSup));
+      }
+      const nextDebate = normalizeCapsuleDebate(data.debate);
+      if (nextDebate) {
+        setDebateLive(prev => (shallowEqual(prev, nextDebate) ? prev : nextDebate));
+      }
     } catch {
       // Ignore transient poll error.
     }
   }, [sessionId]);
 
   useEffect(() => {
+    pollSeqRef.current += 1;
     if (!sessionId || hubActive) return undefined;
-    if (!isDocumentHidden()) {
-      void refreshCapsule();
-    }
-    if (typeof window === 'undefined' || typeof window.setInterval !== 'function') return undefined;
-    const timer = window.setInterval(() => {
-      if (!isDocumentHidden()) {
-        void refreshCapsule();
+    let disposed = false;
+    let timer = null;
+
+    const clearTimer = () => {
+      if (timer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timer);
       }
-    }, 4000);
-    const onVisibility = () => {
-      if (!isDocumentHidden()) {
-        void refreshCapsule();
-      }
+      timer = null;
     };
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibility);
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (disposed || typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
+      if (!isDocumentVisible()) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (disposed || !isDocumentVisible()) return;
+        void refreshCapsule().finally(scheduleNext);
+      }, pollIntervalRef.current);
+    };
+
+    rescheduleRef.current = scheduleNext;
+
+    if (isDocumentVisible()) {
+      void refreshCapsule().finally(scheduleNext);
     }
-    return () => {
-      window.clearInterval(timer);
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        document.removeEventListener('visibilitychange', onVisibility);
+
+    const unsubVis = subscribeDocumentVisibility(() => {
+      if (disposed) return;
+      if (isDocumentVisible()) {
+        clearTimer();
+        void refreshCapsule().finally(scheduleNext);
+      } else {
+        clearTimer();
       }
+    });
+
+    return () => {
+      disposed = true;
+      if (rescheduleRef.current === scheduleNext) {
+        rescheduleRef.current = null;
+      }
+      clearTimer();
+      unsubVis();
     };
   }, [sessionId, hubActive, refreshCapsule]);
 
@@ -320,7 +399,8 @@ export function SuperviseCapsuleControl(props) {
         }
       }
       const data = await callDebateRpc({ action: 'supervise-toggle', sessionId, active: desired });
-      if (data.status) setLiveState(data.status);
+      const nextSup = normalizeCapsuleSupervise(data.status);
+      if (nextSup) setLiveState(prev => (shallowEqual(prev, nextSup) ? prev : nextSup));
     } catch {
       // Keep current view on failure.
     } finally {
@@ -377,7 +457,38 @@ function resolveInitialSubTab(defaultSubTab, defaultCollabView, defaultSetupMode
 
 const defaultTranslate = k => zh.ui[k] ?? en.ui[k] ?? k;
 const MAX_OVERVIEW_CACHE = 12;
+const MAX_RECORDS_CACHE = 16;
+const MAX_LEDGER_ENTRIES = 100;
 const overviewCacheBySession = new Map();
+
+function upsertBoundedRecords(prev, rec, keepIds = []) {
+  if (!rec?.id) return prev;
+  const next = { ...prev };
+  delete next[rec.id];
+  next[rec.id] = rec;
+  const keys = Object.keys(next);
+  if (keys.length > MAX_RECORDS_CACHE) {
+    const protectedIds = new Set([rec.id, ...keepIds.filter(Boolean)]);
+    let excess = keys.length - MAX_RECORDS_CACHE;
+    for (const k of keys) {
+      if (excess <= 0) break;
+      if (!protectedIds.has(k)) {
+        delete next[k];
+        excess -= 1;
+      }
+    }
+    if (excess > 0) {
+      for (const k of Object.keys(next)) {
+        if (excess <= 0) break;
+        if (k !== rec.id) {
+          delete next[k];
+          excess -= 1;
+        }
+      }
+    }
+  }
+  return next;
+}
 
 function saveOverviewCache(sessionId, snapshot) {
   if (!sessionId || !snapshot) return;
@@ -435,11 +546,9 @@ export function DebateWorkbenchPanel({
   const [catalog, setCatalog] = useState(() => cachedInit?.catalog || { providers: [], providersLoaded: false, recentRoutes: [], mainRoute: null });
   const [settings, setSettings] = useState(() => cachedInit?.settings || { roleBindings: {}, rolePromptOverrides: {}, supervisorDefaults: {} });
 
-  // Dual-channel records cache (Collab group chats vs Auto Bot/Patrol never clobber each other)
+  // Dual-channel records cache (Collab group chats vs Auto Bot/Patrol never clobber each other; LRU-bounded)
   const [recordsById, setRecordsById] = useState(
-    () => (initialActiveDebate?.id
-      ? { [initialActiveDebate.id]: initialActiveDebate }
-      : (cachedInit?.recordsById || {})),
+    () => (initialActiveDebate?.id ? { [initialActiveDebate.id]: initialActiveDebate } : {}),
   );
   const [activeCollabId, setActiveCollabId] = useState(
     () => (initialActiveDebate?.id && !initialActiveDebate.patrol ? initialActiveDebate.id : ''),
@@ -447,6 +556,10 @@ export function DebateWorkbenchPanel({
   const [activeAutoId, setActiveAutoId] = useState(
     () => (initialActiveDebate?.id && initialActiveDebate.patrol ? initialActiveDebate.id : ''),
   );
+  const recordsByIdRef = useRef(recordsById);
+  recordsByIdRef.current = recordsById;
+  const activeIdsRef = useRef([activeCollabId, activeAutoId]);
+  activeIdsRef.current = [activeCollabId, activeAutoId];
   const [recentDebates, setRecentDebates] = useState(
     () => (Array.isArray(initialRecentDebates)
       ? initialRecentDebates
@@ -561,7 +674,7 @@ export function DebateWorkbenchPanel({
 
   const ingestRecord = useCallback((rec) => {
     if (!rec?.id) return;
-    setRecordsById(prev => ({ ...prev, [rec.id]: rec }));
+    setRecordsById(prev => upsertBoundedRecords(prev, rec, activeIdsRef.current));
     if (rec.patrol) {
       setActiveAutoId(rec.id);
     } else {
@@ -657,15 +770,11 @@ export function DebateWorkbenchPanel({
           setDraftSupDefaults(prev => ({ ...prev, ...data.settings.supervisorDefaults }));
         }
       }
-      let nextRecordsById = null;
       if (data.activeDebate?.id) {
         if (explicitDebateId) {
           ingestRecord(data.activeDebate);
         } else {
-          setRecordsById((prev) => {
-            nextRecordsById = { ...prev, [data.activeDebate.id]: data.activeDebate };
-            return nextRecordsById;
-          });
+          setRecordsById(prev => upsertBoundedRecords(prev, data.activeDebate, activeIdsRef.current));
         }
       }
       if (data.recentDebates) setRecentDebates(data.recentDebates);
@@ -680,7 +789,7 @@ export function DebateWorkbenchPanel({
         if (data.activeContract) syncContractForm(data.activeContract);
       }
       if (data.recentAudits) setRecentAudits(data.recentAudits);
-      if (data.ledgerEntries) setLedgerEntries(data.ledgerEntries);
+      if (data.ledgerEntries) setLedgerEntries(data.ledgerEntries.slice(-MAX_LEDGER_ENTRIES));
 
       const prevCached = overviewCacheBySession.get(sessionId);
       saveOverviewCache(sessionId, {
@@ -692,9 +801,7 @@ export function DebateWorkbenchPanel({
         settings: data.settings || prevCached?.settings,
         recentDebates: data.recentDebates || prevCached?.recentDebates,
         sessionOrchestration: data.sessionOrchestration || prevCached?.sessionOrchestration,
-        recordsById: nextRecordsById || (data.activeDebate?.id
-          ? { ...(prevCached?.recordsById || {}), [data.activeDebate.id]: data.activeDebate }
-          : prevCached?.recordsById),
+        activeDebateId: data.activeDebate?.id || prevCached?.activeDebateId || '',
       });
     } catch (err) {
       if (mountedRef.current && reqSeq === overviewSeqRef.current) {
@@ -769,7 +876,8 @@ export function DebateWorkbenchPanel({
     const swr = sessionId ? overviewCacheBySession.get(sessionId) : null;
     setBanner(null);
     setCustomNodePos({});
-    setRecordsById(swr?.recordsById || {});
+    setRecordsById({});
+    setFoldedMsgIds({});
     if (swr?.recentDebates) setRecentDebates(swr.recentDebates);
     if (swr?.sessionOrchestration) setSessionOrch(swr.sessionOrchestration);
     if (swr?.catalog) setCatalog(swr.catalog);
@@ -834,7 +942,23 @@ export function DebateWorkbenchPanel({
           return { ...prev, [streamKey]: payload };
         });
       } else if (payload.type === 'debate/stream' && streamKey) {
-        setStreamingMap(prev => ({ ...prev, [streamKey]: payload }));
+        setStreamingMap((prev) => {
+          const existing = prev[streamKey];
+          const sameTemp = Boolean(
+            existing
+            && (!payload.tempMessageId || !existing.tempMessageId || existing.tempMessageId === payload.tempMessageId),
+          );
+          const nextText = typeof payload.delta === 'string'
+            ? `${sameTemp ? (existing?.text || '') : ''}${payload.delta}`
+            : (typeof payload.text === 'string' ? payload.text : (sameTemp ? (existing?.text || '') : ''));
+          return {
+            ...prev,
+            [streamKey]: {
+              ...payload,
+              text: nextText,
+            },
+          };
+        });
       } else if (payload.type === 'debate/message' && payload.message && payload.debateId) {
         if (payload.message.roleId) {
           const rk = `${payload.debateId}:${payload.message.roleId}`;
@@ -857,17 +981,18 @@ export function DebateWorkbenchPanel({
           const cur = prev[payload.debateId];
           if (!cur) return prev;
           if (cur.messages?.some(m => m.id === payload.message.id)) return prev;
-          return {
-            ...prev,
-            [payload.debateId]: {
+          return upsertBoundedRecords(
+            prev,
+            {
               ...cur,
               messages: [...(cur.messages || []), payload.message],
             },
-          };
+            activeIdsRef.current,
+          );
         });
       } else if (payload.type === 'debate/state' && payload.record) {
         const rec = payload.record;
-        setRecordsById(prev => ({ ...prev, [rec.id]: rec }));
+        setRecordsById(prev => upsertBoundedRecords(prev, rec, activeIdsRef.current));
         setRecentDebates((prev) => {
           const prevItem = prev.find(d => d.id === rec.id) || null;
           const item = summarizeClientRecord(rec, prevItem);
@@ -897,8 +1022,9 @@ export function DebateWorkbenchPanel({
         setRecordsById((prev) => {
           const next = { ...prev };
           delete next[delId];
-          if (payload.activeDebate?.id) next[payload.activeDebate.id] = payload.activeDebate;
-          return next;
+          return payload.activeDebate?.id
+            ? upsertBoundedRecords(next, payload.activeDebate, activeIdsRef.current)
+            : next;
         });
         setRecentDebates(prev => prev.filter(d => d.id !== delId));
         setActiveCollabId(prev => (prev === delId ? '' : prev));
@@ -915,7 +1041,7 @@ export function DebateWorkbenchPanel({
         if (payload.status) setSuperviseState(payload.status);
         setRecentAudits(prev => [payload.audit, ...prev.filter(a => a.id !== payload.audit.id)].slice(0, 30));
       } else if (payload.type === 'supervise/ledger' && payload.entry) {
-        setLedgerEntries(prev => [...prev.filter(e => e.id !== payload.entry.id), payload.entry]);
+        setLedgerEntries(prev => [...prev.filter(e => e.id !== payload.entry.id), payload.entry].slice(-MAX_LEDGER_ENTRIES));
       }
     };
 
@@ -943,7 +1069,7 @@ export function DebateWorkbenchPanel({
       return undefined;
     }
     const timer = window.setInterval(async () => {
-      if (isDocumentHidden()) return;
+      if (!isDocumentVisible()) return;
       if (Date.now() - lastSseAtRef.current < 2200) return;
       try {
         const snap = await callDebateRpc({
@@ -1145,7 +1271,7 @@ export function DebateWorkbenchPanel({
     }
   };
 
-  const handleContinueDebate = async (extra = continueSteps, isPatrolTick = false, targetDebateId = '') => {
+  const handleContinueDebate = useCallback(async (extra = continueSteps, isPatrolTick = false, targetDebateId = '') => {
     if (!targetDebateId || busy) return;
     setBusy(true);
     setBanner(null);
@@ -1164,9 +1290,9 @@ export function DebateWorkbenchPanel({
     } finally {
       setBusy(false);
     }
-  };
+  }, [continueSteps, busy, sessionId, betterSidebar, ingestRecord, t]);
 
-  const handlePatchPatrol = async (patrolPatch, targetDebateId) => {
+  const handlePatchPatrol = useCallback(async (patrolPatch, targetDebateId) => {
     if (!targetDebateId || busy) return;
     setBusy(true);
     setBanner(null);
@@ -1185,7 +1311,7 @@ export function DebateWorkbenchPanel({
     } finally {
       setBusy(false);
     }
-  };
+  }, [busy, sessionId, betterSidebar, ingestRecord, t]);
 
   const handleDebateControl = async (op, targetDebateId) => {
     if (!targetDebateId || busy) return;
@@ -1219,8 +1345,9 @@ export function DebateWorkbenchPanel({
       setRecordsById((prev) => {
         const next = { ...prev };
         delete next[targetId];
-        if (data.activeDebate?.id) next[data.activeDebate.id] = data.activeDebate;
-        return next;
+        return data.activeDebate?.id
+          ? upsertBoundedRecords(next, data.activeDebate, activeIdsRef.current)
+          : next;
       });
       if (activeCollabId === targetId) {
         setActiveCollabId('');
@@ -1352,7 +1479,7 @@ export function DebateWorkbenchPanel({
     }
   }, [t]);
 
-  const handleToggleSupervise = async () => {
+  const handleToggleSupervise = useCallback(async () => {
     if (!sessionId || busy) return;
     setBusy(true);
     setBanner(null);
@@ -1369,7 +1496,7 @@ export function DebateWorkbenchPanel({
     } finally {
       setBusy(false);
     }
-  };
+  }, [sessionId, busy, superviseState.active, betterSidebar, syncContractForm, t]);
 
   const handleSaveContract = async () => {
     if (!sessionId || busy) return false;
@@ -1443,7 +1570,7 @@ export function DebateWorkbenchPanel({
     }
   };
 
-  const handleAuditNow = async () => {
+  const handleAuditNow = useCallback(async () => {
     if (!sessionId || busy) return;
     setBusy(true);
     setBanner(null);
@@ -1451,7 +1578,7 @@ export function DebateWorkbenchPanel({
       const data = await callDebateRpc({ action: 'supervise-audit-now', sessionId }, betterSidebar);
       if (data.supervise) setSuperviseState(data.supervise);
       if (data.recentAudits) setRecentAudits(data.recentAudits);
-      if (data.ledgerEntries) setLedgerEntries(data.ledgerEntries);
+      if (data.ledgerEntries) setLedgerEntries(data.ledgerEntries.slice(-MAX_LEDGER_ENTRIES));
       setBanner({
         error: false,
         text: t('auditCompletedBanner').replace('{verdict}', data.audit?.verdict || 'PASS'),
@@ -1461,7 +1588,7 @@ export function DebateWorkbenchPanel({
     } finally {
       setBusy(false);
     }
-  };
+  }, [sessionId, busy, betterSidebar, t]);
 
   const handleReopenEmpirical = async (targetDebateId = activeCollabId) => {
     if (!sessionId || busy) return;
@@ -1578,16 +1705,20 @@ export function DebateWorkbenchPanel({
     navigateTab('debate');
     setCollabSetupOpen(false);
     setActiveCollabId(targetId);
-    if (!recordsById[targetId]) void loadSingleRecord(targetId);
-  }, [navigateTab, recordsById, loadSingleRecord]);
+    if (!recordsByIdRef.current[targetId]) void loadSingleRecord(targetId);
+  }, [navigateTab, loadSingleRecord]);
 
   const openAutoSession = useCallback((targetId) => {
     if (!targetId) return;
     navigateTab('automation');
     setAutoSetupOpen(false);
     setActiveAutoId(targetId);
-    if (!recordsById[targetId]) void loadSingleRecord(targetId);
-  }, [navigateTab, recordsById, loadSingleRecord]);
+    if (!recordsByIdRef.current[targetId]) void loadSingleRecord(targetId);
+  }, [navigateTab, loadSingleRecord]);
+
+  const handleOpenSuperviseTab = useCallback(() => {
+    navigateTab('supervise');
+  }, [navigateTab]);
 
   const openQuickSetup = useCallback((mode) => {
     if (mode === 'bot' || mode === 'patrol') {
@@ -1686,18 +1817,34 @@ export function DebateWorkbenchPanel({
       const byId = clientSessionsSvc.list.getSnapshot()?.byId;
       if (!byId || typeof byId !== 'object') return sessionOrch;
 
+      const sidechatsByParentId = new Map();
+      for (const row of Object.values(byId)) {
+        if (
+          row
+          && row.origin === 'subagent'
+          && row.parentId
+          && SIDECHAT_TITLE_PREFIX_RE.test(String(row.displayTitle || ''))
+        ) {
+          let bucket = sidechatsByParentId.get(row.parentId);
+          if (!bucket) {
+            bucket = [];
+            sidechatsByParentId.set(row.parentId, bucket);
+          }
+          bucket.push(row);
+        }
+      }
+      if (sidechatsByParentId.size === 0) return sessionOrch;
+
       const mergeSidechatsForRoot = (rootSid, baseSides = [], baseSubs = []) => {
         if (!rootSid) return { sidechats: baseSides, subagents: baseSubs, changed: false };
+        const candidates = sidechatsByParentId.get(rootSid);
+        if (!candidates || candidates.length === 0) {
+          return { sidechats: baseSides, subagents: baseSubs, changed: false };
+        }
         const seen = new Set(baseSides.map(sc => sc.id));
         const coldExtras = [];
-        for (const row of Object.values(byId)) {
-          if (
-            row
-            && row.origin === 'subagent'
-            && row.parentId === rootSid
-            && SIDECHAT_TITLE_PREFIX_RE.test(String(row.displayTitle || ''))
-            && !seen.has(row.id)
-          ) {
+        for (const row of candidates) {
+          if (!seen.has(row.id)) {
             seen.add(row.id);
             coldExtras.push({
               id: row.id,
@@ -1936,7 +2083,7 @@ export function DebateWorkbenchPanel({
           onOpenSubagent={canOpenSubagent ? handleOpenSubagent : undefined}
           onLocateMainCheckpoint={handleLocateMainCheckpoint}
           onOpenQuickSetup={openQuickSetup}
-          onOpenSupervise={() => navigateTab('supervise')}
+          onOpenSupervise={handleOpenSuperviseTab}
           onPatchPatrol={handlePatchPatrol}
           onContinueDebate={handleContinueDebate}
           onToggleSupervise={handleToggleSupervise}

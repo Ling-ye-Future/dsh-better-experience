@@ -190,7 +190,6 @@ export function parseBibFile(source: string, fileRel: string): BibEntry[] {
       doi: fields.doi,
       file: fileRel,
       line: lineAtOffset(lineStarts, entryStart),
-      raw: source.slice(entryStart, bodyEnd + 1).trim(),
     });
   }
 

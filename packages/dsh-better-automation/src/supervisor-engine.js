@@ -26,6 +26,9 @@ import {
 
 const MUTATING_OR_EXEC_TOOL_RE = /(?:write|edit|patch|replace|create|delete|remove|rename|bash|shell|cmd|command|exec|terminal|python|run)/i;
 const READ_ONLY_TOOL_RE = /^(?:read|view|cat|grep|search|glob|find|list|ls|ask_user|ask_question)/i;
+export const MAX_TURN_TOUCHED_PATHS = 64;
+export const MAX_TURN_COMMANDS_RUN = 64;
+export const MAX_PENDING_PROMPT_WARNINGS = 32;
 
 export function isSubagentSession(session) {
   return session?.header?.origin === 'subagent';
@@ -336,11 +339,24 @@ export class SupervisorEngine {
 
         const paths = extractToolTargetPaths(args);
         for (const p of paths) {
-          if (!isPluginInternalPath(p)) st.turnBuffer.touchedPaths.add(p);
+          if (!isPluginInternalPath(p)) {
+            if (st.turnBuffer.touchedPaths.has(p)) {
+              st.turnBuffer.touchedPaths.delete(p);
+            } else if (st.turnBuffer.touchedPaths.size >= MAX_TURN_TOUCHED_PATHS) {
+              const oldest = st.turnBuffer.touchedPaths.values().next().value;
+              if (oldest !== undefined) st.turnBuffer.touchedPaths.delete(oldest);
+            }
+            st.turnBuffer.touchedPaths.add(p);
+          }
         }
 
         const cmd = extractToolCommand(args);
-        if (cmd) st.turnBuffer.commandsRun.push(cmd.slice(0, 240));
+        if (cmd) {
+          st.turnBuffer.commandsRun.push(cmd.slice(0, 240));
+          if (st.turnBuffer.commandsRun.length > MAX_TURN_COMMANDS_RUN) {
+            st.turnBuffer.commandsRun.splice(0, st.turnBuffer.commandsRun.length - MAX_TURN_COMMANDS_RUN);
+          }
+        }
 
         // Immediate deterministic check for immutable evaluation files!
         const cwd = session?.header?.cwd || (await this.resolveSessionCwd?.(sessionId)) || '';
@@ -582,6 +598,9 @@ export class SupervisorEngine {
     if (auditEntry.verdict === 'WARN') {
       const warnNote = `[督导提醒 · ${auditEntry.guardrailsTriggered.join(', ') || '契约偏离'}] ${auditEntry.summary}${auditEntry.correctiveAction ? ` -> 建议整改：${auditEntry.correctiveAction}` : ''}`;
       st.pendingPromptWarnings.push(warnNote);
+      if (st.pendingPromptWarnings.length > MAX_PENDING_PROMPT_WARNINGS) {
+        st.pendingPromptWarnings.splice(0, st.pendingPromptWarnings.length - MAX_PENDING_PROMPT_WARNINGS);
+      }
 
       try {
         const agent = await this.resolveSessionAgent?.(sessionId);

@@ -43,6 +43,9 @@ export const VIEWER_ID = 'better-view:markdown';
 export const VIEWER_HTML_ID = 'better-view:html';
 const LOCALE_NS = 'betterView';
 const fullViewCss = `${minimalistCss}\n${css}`;
+const defaultT = k => en.ui[k] ?? k;
+const selectMermaidCss = chunk => chunk?.mermaidCss ?? '';
+const selectFlowCss = chunk => chunk?.flowDiagramCss ?? '';
 
 export const inject = ['betterSidebar', 'locale'];
 
@@ -87,13 +90,143 @@ function createChunkLoader(chunkPath, accepts) {
 let loadedMermaidModule;
 const loadMathChunk = createChunkLoader('./client.math.js', chunk =>
   typeof chunk?.rehypeKatex === 'function' && typeof chunk.mathCss === 'string');
-const loadMermaidChunk = createChunkLoader('./client.mermaid.js', (chunk) => {
-  const valid = typeof chunk?.MermaidBlock === 'function' && typeof chunk.mermaidCss === 'string';
-  if (valid) loadedMermaidModule = chunk;
-  return valid;
+const loadMermaidChunkRaw = createChunkLoader('./client.mermaid.js', chunk =>
+  typeof chunk?.MermaidBlock === 'function' && typeof chunk.mermaidCss === 'string');
+const loadMermaidChunk = () => loadMermaidChunkRaw().then((chunk) => {
+  loadedMermaidModule = chunk;
+  return chunk;
 });
 const loadFlowChunk = createChunkLoader('./client.flow.js', chunk =>
   typeof chunk?.FlowDiagramBlock === 'function' && typeof chunk.flowDiagramCss === 'string');
+
+function createLazyChunkStore(load) {
+  let contentKey;
+  let visible = false;
+  let requestedKey;
+  let resolved;
+  let inflightKey;
+  let demandCount = 0;
+  let version = 0;
+  let active = true;
+  const listeners = new Set();
+
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const settle = (key, reqVersion, chunk) => {
+    if (inflightKey === key) inflightKey = undefined;
+    if (!active || reqVersion !== version || contentKey !== key) return;
+    resolved = { key, chunk };
+    notify();
+  };
+
+  const triggerIfNeeded = () => {
+    if (!active || !visible || (requestedKey !== contentKey && demandCount === 0)) return;
+    if (resolved && resolved.key === contentKey) return;
+    if (inflightKey === contentKey) return;
+    const key = contentKey;
+    const reqVersion = ++version;
+    inflightKey = key;
+    load().then(
+      loaded => settle(key, reqVersion, loaded),
+      () => settle(key, reqVersion, false),
+    );
+  };
+
+  return {
+    prepare(nextKey, nextVisible) {
+      if (contentKey !== nextKey) {
+        contentKey = nextKey;
+        inflightKey = undefined;
+        version += 1;
+      }
+      visible = Boolean(nextVisible);
+    },
+    activate() {
+      active = true;
+      triggerIfNeeded();
+    },
+    commit() {
+      if (demandCount > 0) requestedKey = contentKey;
+      triggerIfNeeded();
+    },
+    retain() {
+      demandCount += 1;
+      requestedKey = contentKey;
+      triggerIfNeeded();
+      return () => {
+        demandCount = Math.max(0, demandCount - 1);
+      };
+    },
+    getSnapshot() {
+      const needed = requestedKey === contentKey || demandCount > 0;
+      return needed && resolved?.key === contentKey ? resolved.chunk : undefined;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    dispose() {
+      active = false;
+      inflightKey = undefined;
+      version += 1;
+    },
+  };
+}
+
+function useLazyChunkStore(contentKey, visible, load) {
+  const storeRef = useRef(null);
+  if (!storeRef.current || storeRef.current.load !== load) {
+    storeRef.current = { load, store: createLazyChunkStore(load) };
+  }
+  const { store } = storeRef.current;
+  store.prepare(contentKey, visible);
+
+  useEffect(() => {
+    store.activate();
+    return () => store.dispose();
+  }, [store]);
+
+  useEffect(() => {
+    store.commit();
+  }, [store, contentKey, visible]);
+
+  return store;
+}
+
+function useSubscribedChunk(store) {
+  const chunk = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  useEffect(() => store.retain(), [store]);
+  return chunk;
+}
+
+function ChunkManagedStyle({ store, styleId, selectCss }) {
+  const chunk = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const cssText = chunk ? selectCss(chunk) : '';
+  return cssText ? <ManagedStyle styleId={styleId} cssText={cssText} /> : null;
+}
+
+const MemoizedDocMarkdown = memo(function MemoizedDocMarkdown({
+  markdown,
+  remarkPlugins,
+  rehypePlugins,
+  remarkRehypeOptions,
+  components,
+}) {
+  return (
+    <Markdown
+      skipHtml
+      urlTransform={docUrlTransform}
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      remarkRehypeOptions={remarkRehypeOptions}
+      components={components}
+    >
+      {markdown}
+    </Markdown>
+  );
+});
 
 function useLazyChunk(contentKey, visible, load) {
   const [requestedKey, setRequestedKey] = useState();
@@ -203,8 +336,8 @@ function DocCodeBlock({ language, rawCode, children, labels, anchorProps }) {
 }
 
 function DocMermaidBlock({ code, anchorProps }) {
-  const { mermaidLabels, mermaidChunk, requestMermaid, codeLabels } = useContext(DocRenderContext);
-  useEffect(requestMermaid, [requestMermaid]);
+  const { mermaidLabels, mermaidStore, codeLabels } = useContext(DocRenderContext);
+  const mermaidChunk = useSubscribedChunk(mermaidStore);
 
   if (mermaidChunk) {
     const LoadedMermaid = mermaidChunk.MermaidBlock;
@@ -227,15 +360,14 @@ function DocMermaidBlock({ code, anchorProps }) {
 function DocFlowDiagramBlock({ code, anchorProps }) {
   const {
     flowLabels,
-    flowChunk,
-    requestFlow,
+    flowStore,
     codeLabels,
     workspaceCwd,
     filePath,
     openFile,
     fileErrorLabel,
   } = useContext(DocRenderContext);
-  useEffect(requestFlow, [requestFlow]);
+  const flowChunk = useSubscribedChunk(flowStore);
 
   if (flowChunk) {
     const LoadedFlow = flowChunk.FlowDiagramBlock;
@@ -327,15 +459,12 @@ function DocCarouselBlock({ rawSource, anchorProps }) {
         )}
       </div>
       <div className="dbv-carousel-body">
-        <Markdown
-          skipHtml
-          urlTransform={docUrlTransform}
+        <MemoizedDocMarkdown
+          markdown={current.markdown}
           remarkPlugins={ctx.slideRemarkPlugins}
           rehypePlugins={ctx.rehypePlugins}
           components={markdownComponents}
-        >
-          {current.markdown}
-        </Markdown>
+        />
       </div>
     </div>
   );
@@ -877,7 +1006,7 @@ function useWorkspaceComposerDelivery({ ctx, pluginCtx, rootCtx, scope, filePath
 export function BetterHtmlViewer(props) {
   const { ctx, pluginCtx, rootCtx, scope, path: filePath, content = '', toolbar, t: rawT } = props;
   const betterSidebar = props.betterSidebar ?? readClientService(ctx, 'betterSidebar') ?? readClientService(pluginCtx, 'betterSidebar') ?? readClientService(rootCtx, 'betterSidebar');
-  const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
+  const t = typeof rawT === 'function' ? rawT : defaultT;
   const { CodeViewer, isEdit, switchMode, onEditToolbarState, onEditToolbarControls } = useViewerEditBridge(props, betterSidebar, VIEWER_HTML_ID);
   const { relativePath, deliverTextOrCopy } = useWorkspaceComposerDelivery({
     ctx,
@@ -938,7 +1067,7 @@ export function BetterDocViewer(props) {
   } = props;
 
   const betterSidebar = props.betterSidebar ?? readClientService(ctx, 'betterSidebar') ?? readClientService(pluginCtx, 'betterSidebar') ?? readClientService(rootCtx, 'betterSidebar');
-  const t = typeof rawT === 'function' ? rawT : (k => en.ui[k] ?? k);
+  const t = typeof rawT === 'function' ? rawT : defaultT;
   const { CodeViewer, isEdit, switchMode, onEditToolbarState, onEditToolbarControls } = useViewerEditBridge(props, betterSidebar, VIEWER_ID);
 
   const sidebarToggles = useSidebarPluginSettings(betterSidebar);
@@ -1138,8 +1267,8 @@ const RenderedDocument = memo(function RenderedDocument({
   t,
 }) {
   const [mathChunk, requestMath] = useLazyChunk(docInfo.body, visible, loadMathChunk);
-  const [mermaidChunk, requestMermaid] = useLazyChunk(docInfo.body, visible, loadMermaidChunk);
-  const [flowChunk, requestFlow] = useLazyChunk(docInfo.body, visible, loadFlowChunk);
+  const mermaidStore = useLazyChunkStore(docInfo.body, visible, loadMermaidChunk);
+  const flowStore = useLazyChunkStore(docInfo.body, visible, loadFlowChunk);
 
   const codeLabels = useMemo(() => ({
     code: t('code'),
@@ -1229,17 +1358,15 @@ const RenderedDocument = memo(function RenderedDocument({
     anchorOffsets,
     enableCarousel,
     requestMath,
-    mermaidChunk,
-    requestMermaid,
-    flowChunk,
-    requestFlow,
+    mermaidStore,
+    flowStore,
     slideRemarkPlugins,
     rehypePlugins,
     t,
   }), [
     openFile, scrollToFragment, scope, filePath, betterSidebar, prefix,
     codeLabels, mermaidLabels, flowLabels, t, anchorOffsets, enableCarousel,
-    requestMath, mermaidChunk, requestMermaid, flowChunk, requestFlow, slideRemarkPlugins, rehypePlugins,
+    requestMath, mermaidStore, flowStore, slideRemarkPlugins, rehypePlugins,
   ]);
 
   const rehypeOptions = useMemo(() => ({
@@ -1251,19 +1378,16 @@ const RenderedDocument = memo(function RenderedDocument({
   return (
     <DocRenderContext.Provider value={renderContext}>
       {mathChunk && <ManagedStyle styleId="dsh-better-view-math" cssText={mathChunk.mathCss} />}
-      {mermaidChunk && <ManagedStyle styleId="dsh-better-shared-mermaid" cssText={mermaidChunk.mermaidCss} />}
-      {flowChunk && <ManagedStyle styleId="dsh-better-shared-flow" cssText={flowChunk.flowDiagramCss} />}
+      <ChunkManagedStyle store={mermaidStore} styleId="dsh-better-shared-mermaid" selectCss={selectMermaidCss} />
+      <ChunkManagedStyle store={flowStore} styleId="dsh-better-shared-flow" selectCss={selectFlowCss} />
       <article className="dbv-document" ref={articleRef}>
-        <Markdown
-          skipHtml
-          urlTransform={docUrlTransform}
+        <MemoizedDocMarkdown
+          markdown={docInfo.body}
           remarkPlugins={remarkPlugins}
           rehypePlugins={rehypePlugins}
           remarkRehypeOptions={rehypeOptions}
           components={markdownComponents}
-        >
-          {docInfo.body}
-        </Markdown>
+        />
       </article>
     </DocRenderContext.Provider>
   );
@@ -1291,7 +1415,9 @@ export function apply(ctx) {
 
     scope.effect(() => scope.locale.register(LOCALE_NS, { en: en.ui, zh: zh.ui }), 'dsh-better-view: dictionaries');
     scope.effect(() => () => {
-      loadedMermaidModule?.disposeMermaidFrame?.();
+      const mod = loadedMermaidModule;
+      loadedMermaidModule = undefined;
+      mod?.disposeMermaidFrame?.();
     }, 'dsh-better-view: mermaid sandbox cleanup');
 
     const t = scope.locale.bind(LOCALE_NS);

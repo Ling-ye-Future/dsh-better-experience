@@ -13,7 +13,12 @@ import { AUTOMATION_ORBIT_MINI_SPEC } from '@local/dsh-better-shared/client';
 import en from '../locale/en.json' with { type: 'json' };
 import zh from '../locale/zh.json' with { type: 'json' };
 import { SUITE_CATEGORIES, SUITE_MODULES } from '../src/catalog.js';
-import { apply as applyHost, inspectSuiteEntries } from '../src/host.js';
+import {
+  apply as applyHost,
+  inspectSuiteEntries,
+  inspectSuiteEntriesAsync,
+  invalidateSuiteStatusCache,
+} from '../src/host.js';
 
 const execFileAsync = promisify(execFile);
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -309,7 +314,7 @@ test('host /better-experience/api/status reports showSettingsOverview, showCompo
 
   let code = 200;
   let body = '';
-  statusHandler(
+  await statusHandler(
     { method: 'GET', headers: {} },
     { writeHead(s) { code = s; }, end(str) { body = str ?? ''; } },
   );
@@ -322,13 +327,55 @@ test('host /better-experience/api/status reports showSettingsOverview, showCompo
   assert.equal(grillMod.version, '0.8.8');
 });
 
+test('Phase 1: inspectSuiteEntriesAsync caches async manifest reads with TTL and invalidates on entry change or explicit invalidation', async () => {
+  invalidateSuiteStatusCache();
+  let readCalls = 0;
+  const fakeReadFile = async (manifestPath) => {
+    readCalls += 1;
+    if (String(manifestPath).includes('dsh-better-grill')) {
+      return JSON.stringify({ version: '9.1.0' });
+    }
+    return JSON.stringify({ version: '1.2.3' });
+  };
+
+  const entries = [
+    { disabled: false, options: { id: 'exp-better-grill', name: '@local/dsh-better-grill' } },
+  ];
+
+  const first = await inspectSuiteEntriesAsync(entries, { readFileFn: fakeReadFile, now: 1000, ttlMs: 15_000 });
+  const readsAfterFirst = readCalls;
+  assert.ok(readsAfterFirst > 0, 'First async status probe reads package manifests');
+  assert.equal(first.find(m => m.packageName === '@local/dsh-better-grill')?.version, '9.1.0');
+
+  // Second call within TTL with identical entries hits cache with ZERO additional fs reads
+  const second = await inspectSuiteEntriesAsync(entries, { readFileFn: fakeReadFile, now: 5000, ttlMs: 15_000 });
+  assert.equal(readCalls, readsAfterFirst, 'Cached status probe must perform zero additional readFile calls');
+  assert.equal(second, first);
+
+  // Entry mutation (plugin toggled disabled) invalidates snapshot cache immediately
+  const toggledEntries = [
+    { disabled: true, options: { id: 'exp-better-grill', name: '@local/dsh-better-grill' } },
+  ];
+  const third = await inspectSuiteEntriesAsync(toggledEntries, { readFileFn: fakeReadFile, now: 6000, ttlMs: 15_000 });
+  assert.equal(third.find(m => m.packageName === '@local/dsh-better-grill')?.state, 'disabled');
+
+  // Explicit invalidation forces fresh async reads
+  invalidateSuiteStatusCache();
+  const beforeInvalidated = readCalls;
+  await inspectSuiteEntriesAsync(entries, { readFileFn: fakeReadFile, now: 7000, ttlMs: 15_000 });
+  assert.ok(readCalls > beforeInvalidated, 'invalidateSuiteStatusCache must force fresh manifest reads');
+  invalidateSuiteStatusCache();
+});
+
 test('built suite client bundle renders grouped settings, loading/error/disabled states, localized opener, and minimalist SuiteComposerHub', async () => {
-  const [clientCode, cssText, latexManifest] = await Promise.all([
+  const [clientCode, cssText, latexManifest, grillManifest] = await Promise.all([
     readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8'),
     readFile(path.join(pkgRoot, 'src', 'suite.css'), 'utf8'),
     readFile(path.join(repoRoot, 'packages', 'dsh-better-latex', 'package.json'), 'utf8'),
+    readFile(path.join(repoRoot, 'packages', 'dsh-better-grill', 'package.json'), 'utf8'),
   ]);
   const { name: latexName, version: latexVersion } = JSON.parse(latexManifest);
+  const { name: grillName, version: grillVersion } = JSON.parse(grillManifest);
   assert.doesNotMatch(cssText, /#7c3aed|#2563eb|#d97706|#16a34a|#1f2328/, 'suite.css must not use flashy tinted or mismatched hardcoded hexes');
 
   let captured;
@@ -406,7 +453,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.match(zhHtml, />自动化与工具</);
   assert.match(zhHtml, />文档与工作区</);
   assert.match(zhHtml, />上下文与通知</);
-  assert.match(zhHtml, /@local\/dsh-better-grill@0\.2\.2/);
+  assert.ok(zhHtml.includes(`${grillName}@${grillVersion}`), 'Suite overview shows the current Grill version');
   assert.ok(zhHtml.includes(`${latexName}@${latexVersion}`), 'Suite overview shows the current LaTeX version');
   assert.match(zhHtml, /dbe-row-desc/);
   assert.match(zhHtml, /需 Better Sidebar/);
@@ -560,17 +607,21 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.match(activeHubHtml, /<span class="dbe-hub-item-meta">CRITICAL<\/span>/);
 
   // Verify live refreshSuiteStatus toggles window.__DSH_EXPERIENCE_COMPOSER_HUB__ reactively
-  sandbox.fetch = async () => ({
-    ok: true,
-    status: 200,
-    async json() {
-      return {
-        ok: true,
-        config: { showSettingsOverview: true, showComposerHub: false },
-        modules: SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
-      };
-    },
-  });
+  let fetchCount = 0;
+  sandbox.fetch = async () => {
+    fetchCount += 1;
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          ok: true,
+          config: { showSettingsOverview: true, showComposerHub: false },
+          modules: SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
+        };
+      },
+    };
+  };
   await exportsObj.refreshSuiteStatus();
   assert.equal(sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__, false);
   const yieldedHubHtml = renderToStaticMarkup(
@@ -580,4 +631,21 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
     }),
   );
   assert.equal(yieldedHubHtml, '');
+
+  // Phase 1: Background focus refresh respects 500ms cooldown and emits zero store updates when unchanged
+  let notifications = 0;
+  const unsubStore = exportsObj.subscribeSuiteStore(() => { notifications += 1; });
+  try {
+    const beforeCooldown = fetchCount;
+    await exportsObj.refreshSuiteStatus(null, { background: true });
+    assert.equal(fetchCount, beforeCooldown, 'Background refresh within 500ms cooldown must skip duplicate fetch');
+    assert.equal(notifications, 0, 'Skipped cooldown refresh must emit zero notifications');
+
+    // Force a background refresh returning identical payload -> still emits zero loading:true or store updates!
+    await exportsObj.refreshSuiteStatus(null, { background: true, force: true });
+    assert.equal(fetchCount, beforeCooldown + 1);
+    assert.equal(notifications, 0, 'Unchanged background refresh must emit zero React re-renders');
+  } finally {
+    unsubStore();
+  }
 });
