@@ -1,8 +1,13 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SyncTexForwardBox, SyncTexInverseTarget } from '../shared/types.js';
-import { deliverTextToComposer, resolveLatexHostUrl } from './composer-bridge.js';
+import { copyTextFallback, deliverTextToComposer, resolveLatexHostUrl } from './composer-bridge.js';
 import { DownloadIcon, FileIcon, MoonIcon, PopOutIcon, SparkleIcon } from './icons.js';
+import {
+  normalizePdfSelectedText,
+  registerPdfTextLayerSelection,
+  shouldActivatePdfDragShield,
+} from './pdf-text-selection.js';
 import {
   buildPdfPageLayouts,
   computeEffectivePdfDpr,
@@ -69,10 +74,20 @@ const PdfPageCanvas = memo(function PdfPageCanvas(props: {
   const textLayerRef = useRef<HTMLDivElement>(null);
   const pageProxyRef = useRef<pdfjsLib.PDFPageProxy | null>(null);
   const renderTaskRef = useRef<any>(null);
+  const textLayerTaskRef = useRef<pdfjsLib.TextLayer | null>(null);
+  const selectionCleanupRef = useRef<(() => void) | null>(null);
   const renderedSigRef = useRef<{ doc: pdfjsLib.PDFDocumentProxy; scale: number } | null>(null);
 
   const cssWidth = Math.round(geom.widthPt * scale);
   const cssHeight = Math.round(geom.heightPt * scale);
+
+  const clearTextLayer = useCallback(() => {
+    try { textLayerTaskRef.current?.cancel?.(); } catch { /* ignore */ }
+    textLayerTaskRef.current = null;
+    selectionCleanupRef.current?.();
+    selectionCleanupRef.current = null;
+    textLayerRef.current?.replaceChildren();
+  }, []);
 
   // Release canvas & text layer memory whenever page scrolls outside keepAlive window (±EVICT_MARGIN_PAGES)
   useEffect(() => {
@@ -85,11 +100,11 @@ const PdfPageCanvas = memo(function PdfPageCanvas(props: {
       canvas.width = 0;
       canvas.height = 0;
     }
-    textLayerRef.current?.replaceChildren();
+    clearTextLayer();
     const pageProxy = pageProxyRef.current;
     pageProxyRef.current = null;
     try { pageProxy?.cleanup?.(); } catch { /* ignore */ }
-  }, [keepAlive]);
+  }, [keepAlive, clearTextLayer]);
 
   // Zero canvas backing store & cleanup PDFPageProxy on unmount
   useEffect(() => () => {
@@ -101,11 +116,12 @@ const PdfPageCanvas = memo(function PdfPageCanvas(props: {
       canvas.width = 0;
       canvas.height = 0;
     }
-    textLayerRef.current?.replaceChildren();
+    clearTextLayer();
     const pageProxy = pageProxyRef.current;
     pageProxyRef.current = null;
     try { pageProxy?.cleanup?.(); } catch { /* ignore */ }
-  }, []);
+    try { pdfjsLib.TextLayer?.cleanup?.(); } catch { /* ignore */ }
+  }, [clearTextLayer]);
 
   useEffect(() => {
     if (!visible) return undefined;
@@ -114,6 +130,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas(props: {
     }
     let cancelled = false;
     let renderTask: any = null;
+    let textLayerTask: pdfjsLib.TextLayer | null = null;
 
     void (async () => {
       let offscreen: HTMLCanvasElement | null = null;
@@ -157,23 +174,26 @@ const PdfPageCanvas = memo(function PdfPageCanvas(props: {
 
         const textLayerEl = textLayerRef.current;
         if (textLayerEl) {
-          const textContent = await page.getTextContent();
+          clearTextLayer();
+          textLayerEl.style.setProperty('--scale-factor', String(scale));
+          const textContentSource = typeof page.streamTextContent === 'function'
+            ? page.streamTextContent()
+            : await page.getTextContent();
           if (cancelled) return;
-          const frag = document.createDocumentFragment();
-          for (const item of textContent.items as any[]) {
-            if (!item?.str) continue;
-            const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
-            const fontHeight = Math.hypot(tx[2], tx[3]);
-            if (fontHeight < 2) continue;
-            const span = document.createElement('span');
-            span.textContent = item.str;
-            span.style.left = `${tx[4]}px`;
-            span.style.top = `${tx[5] - fontHeight * 0.85}px`;
-            span.style.fontSize = `${fontHeight}px`;
-            span.style.fontFamily = 'sans-serif';
-            frag.appendChild(span);
-          }
-          textLayerEl.replaceChildren(frag);
+          textLayerTask = new pdfjsLib.TextLayer({
+            textContentSource,
+            container: textLayerEl,
+            viewport,
+          });
+          textLayerTaskRef.current = textLayerTask;
+          await textLayerTask.render();
+          if (textLayerTaskRef.current === textLayerTask) textLayerTaskRef.current = null;
+          if (cancelled) return;
+
+          const endOfContent = document.createElement('div');
+          endOfContent.className = 'endOfContent';
+          textLayerEl.append(endOfContent);
+          selectionCleanupRef.current = registerPdfTextLayerSelection(textLayerEl, endOfContent);
         }
       } catch {
         // Aborted or superseded render
@@ -185,6 +205,9 @@ const PdfPageCanvas = memo(function PdfPageCanvas(props: {
         if (renderTaskRef.current === renderTask) {
           renderTaskRef.current = null;
         }
+        if (textLayerTaskRef.current === textLayerTask) {
+          textLayerTaskRef.current = null;
+        }
       }
     })();
 
@@ -192,8 +215,10 @@ const PdfPageCanvas = memo(function PdfPageCanvas(props: {
       cancelled = true;
       try { renderTask?.cancel?.(); } catch { /* ignore */ }
       if (renderTaskRef.current === renderTask) renderTaskRef.current = null;
+      try { textLayerTask?.cancel?.(); } catch { /* ignore */ }
+      if (textLayerTaskRef.current === textLayerTask) textLayerTaskRef.current = null;
     };
-  }, [pdfDoc, geom.pageNumber, geom.widthPt, geom.heightPt, scale, visible, cssWidth, cssHeight]);
+  }, [pdfDoc, geom.pageNumber, geom.widthPt, geom.heightPt, scale, visible, cssWidth, cssHeight, clearTextLayer]);
 
   const handleClick = useCallback((ev: React.MouseEvent<HTMLDivElement>) => {
     if (!enableInverseSync || !(ev.ctrlKey || ev.metaKey)) return;
@@ -224,18 +249,36 @@ const PdfPageCanvas = memo(function PdfPageCanvas(props: {
     >
       <canvas ref={canvasRef} style={{ display: 'block', width: `${cssWidth}px`, height: `${cssHeight}px` }} />
       <div ref={textLayerRef} className="dbl-pdf-text-layer" />
-      {highlightBox && highlightBox.page === geom.pageNumber && (
-        <div
-          key={highlightBox.key}
-          className="dbl-synctex-pulse"
-          style={{
-            left: `${Math.max(0, highlightBox.x * scale - 3)}px`,
-            top: `${Math.max(0, highlightBox.y * scale - 2)}px`,
-            width: `${Math.min(cssWidth, Math.max(36, highlightBox.width * scale + 6))}px`,
-            height: `${Math.max(14, highlightBox.height * scale + 4)}px`,
-          }}
-        />
-      )}
+      {highlightBox && (() => {
+        const pageRects = (highlightBox.rects && highlightBox.rects.length > 0
+          ? highlightBox.rects
+          : [{
+              page: highlightBox.page,
+              x: highlightBox.x,
+              y: highlightBox.y,
+              width: highlightBox.width,
+              height: highlightBox.height,
+              primary: true,
+            }]
+        ).filter(r => r.page === geom.pageNumber);
+        if (pageRects.length === 0) return null;
+        const isMulti = (highlightBox.rects?.length ?? 0) > 1;
+        return pageRects.map((rect, idx) => {
+          const isPrimary = rect.primary !== false && (rect.primary === true || !isMulti);
+          return (
+            <div
+              key={`${highlightBox.key}-${idx}`}
+              className={`dbl-synctex-pulse ${isPrimary ? 'is-primary' : 'is-paragraph'}`}
+              style={{
+                left: `${Math.max(0, rect.x * scale - 3)}px`,
+                top: `${Math.max(0, rect.y * scale - 1.5)}px`,
+                width: `${Math.min(cssWidth, Math.max(36, rect.width * scale + 6))}px`,
+                height: `${Math.max(13, rect.height * scale + 3)}px`,
+              }}
+            />
+          );
+        });
+      })()}
     </div>
   );
 });
@@ -250,7 +293,7 @@ export function LatexPdfViewer(props: {
   defaultDarkPaper?: boolean;
   visible?: boolean;
   inStudio?: boolean;
-  onInverseNavigate?: (fileRel: string, line: number) => void;
+  onInverseNavigate?: (fileRel: string, line: number, range?: { startLine?: number; endLine?: number }) => void;
   onPopOut?: () => void;
   t: (k: string) => string;
 }) {
@@ -670,7 +713,11 @@ export function LatexPdfViewer(props: {
   }, [activeHighlight]);
 
   useEffect(() => {
-    const onDragStart = () => setDragShield(true);
+    const onDragStart = (event: DragEvent) => {
+      if (shouldActivatePdfDragShield(event, shellRef.current)) {
+        setDragShield(true);
+      }
+    };
     const onEnd = () => setDragShield(false);
     document.addEventListener('dragstart', onDragStart, true);
     document.addEventListener('dragend', onEnd, true);
@@ -687,16 +734,29 @@ export function LatexPdfViewer(props: {
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return undefined;
-    const onMouseUp = () => {
+    let rafId = 0;
+    const syncSelection = () => {
       const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || !vp.contains(sel.anchorNode)) {
+      if (!sel || sel.isCollapsed || !sel.anchorNode || !vp.contains(sel.anchorNode)) {
         setSelectedPdfText('');
         return;
       }
-      setSelectedPdfText(sel.toString().trim());
+      setSelectedPdfText(normalizePdfSelectedText(sel.toString()));
     };
-    vp.addEventListener('mouseup', onMouseUp);
-    return () => vp.removeEventListener('mouseup', onMouseUp);
+    const onSelectionChange = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncSelection();
+      });
+    };
+    window.addEventListener('mouseup', syncSelection);
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      window.removeEventListener('mouseup', syncSelection);
+      document.removeEventListener('selectionchange', onSelectionChange);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const handleInverseSyncClick = useCallback(async (pageNumber: number, xPt: number, yPt: number) => {
@@ -709,8 +769,14 @@ export function LatexPdfViewer(props: {
         y: yPt,
       });
       if (res?.target) {
-        if (onInverseNavigate) onInverseNavigate(res.target.file, res.target.line);
-        else store.openFileInEditor(res.target.file, res.target.line);
+        if (onInverseNavigate) {
+          onInverseNavigate(res.target.file, res.target.line, {
+            startLine: res.target.startLine,
+            endLine: res.target.endLine,
+          });
+        } else {
+          store.openFileInEditor(res.target.file, res.target.line);
+        }
       }
     } catch (err: any) {
       setToast(err instanceof Error ? err.message : String(err));
@@ -860,7 +926,10 @@ export function LatexPdfViewer(props: {
                 scale={scale}
                 visible={visibleSet.has(geom.pageNumber)}
                 keepAlive={geom.pageNumber >= visibleRange.keepMinPage && geom.pageNumber <= visibleRange.keepMaxPage}
-                highlightBox={highlightMatchesPdf && activeHighlight!.page === geom.pageNumber ? activeHighlight : null}
+                highlightBox={highlightMatchesPdf && (
+                  activeHighlight!.page === geom.pageNumber
+                  || Boolean(activeHighlight!.rects?.some(r => r.page === geom.pageNumber))
+                ) ? activeHighlight : null}
                 enableInverseSync={hasLatexProject}
                 onInverseSyncClick={handleInverseSyncClick}
               />
@@ -871,6 +940,18 @@ export function LatexPdfViewer(props: {
 
       {selectedPdfText && (
         <div className="dbl-selection-bar">
+          <button
+            type="button"
+            className="dbl-btn dbl-btn-sm"
+            onClick={() => {
+              void copyTextFallback(selectedPdfText);
+              setToast(t('copiedFallback'));
+              setSelectedPdfText('');
+              window.getSelection()?.removeAllRanges();
+            }}
+          >
+            <span>{t('copySelection')}</span>
+          </button>
           <button
             type="button"
             className="dbl-btn dbl-btn-sm is-primary"

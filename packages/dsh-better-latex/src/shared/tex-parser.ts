@@ -13,6 +13,7 @@ export interface FlatSectionItem {
   file: string;
   line: number;
   label?: string;
+  mathLatex?: string;
 }
 
 export interface TexIncludeEdge {
@@ -123,6 +124,239 @@ const MATH_ENV_SET = new Set([
   'eqnarray', 'eqnarray*',
 ]);
 
+const ALIGNED_LIKE_ENVS = new Set([
+  'align', 'align*', 'flalign', 'flalign*', 'alignat', 'alignat*', 'eqnarray', 'eqnarray*',
+]);
+const GATHERED_LIKE_ENVS = new Set([
+  'gather', 'gather*', 'multline', 'multline*',
+]);
+
+const BLOCK_PARAGRAPH_ENV_SET = new Set([
+  ...MATH_ENV_SET,
+  'figure', 'figure*',
+  'table', 'table*',
+  'tabular', 'tabular*', 'tabularx',
+  'theorem', 'lemma', 'proposition', 'corollary', 'definition', 'proof', 'remark', 'example',
+  'algorithm', 'algorithmic',
+  'verbatim', 'lstlisting', 'minted',
+  'quote', 'quotation', 'verse', 'center', 'minipage',
+]);
+
+const LIST_ENV_SET = new Set(['itemize', 'enumerate', 'description']);
+const SECTION_CMD_LINE_RE = /^\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?(?=\s*\[|\s*\{)/;
+const MAX_PARAGRAPH_SPAN = 40;
+
+function countPrecedingBackslashes(line: string, index: number): number {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && line[i] === '\\'; i -= 1) count += 1;
+  return count;
+}
+
+function findUnescapedDelimiter(line: string, delim: '\\[' | '\\]' | '$$', fromIdx = 0): number {
+  let idx = line.indexOf(delim, fromIdx);
+  while (idx !== -1) {
+    const bs = countPrecedingBackslashes(line, idx);
+    if (bs % 2 === 0) return idx;
+    idx = line.indexOf(delim, idx + delim.length);
+  }
+  return -1;
+}
+
+function normalizeMathForKatex(rawBody: string, envName?: string): string {
+  let body = rawBody
+    .replace(/\\label\{[^}]*\}/g, '')
+    .replace(/\\(?:nonumber|notag)\b/g, '')
+    .replace(/\\tag\*?\{[^}]*\}/g, '')
+    .trim();
+  if (!body) return '';
+  if (envName) {
+    const esc = envName.replace(/\*/g, '\\*');
+    body = body
+      .replace(new RegExp(`^\\\\begin\\{${esc}\\}(?:\\{[^}]*\\})?\\s*`), '')
+      .replace(new RegExp(`\\s*\\\\end\\{${esc}\\}$`), '')
+      .trim();
+    if (!body) return '';
+    if (ALIGNED_LIKE_ENVS.has(envName)) {
+      body = `\\begin{aligned}${body}\\end{aligned}`;
+    } else if (GATHERED_LIKE_ENVS.has(envName)) {
+      body = `\\begin{gathered}${body}\\end{gathered}`;
+    }
+  }
+  return body.length > 512 ? body.slice(0, 512) : body;
+}
+
+function summarizeEquationTitle(rawBody: string, label: string | undefined, fallbackLabel: string): string {
+  const compact = rawBody
+    .replace(/\\begin\{[A-Za-z*]+\}(?:\{[^}]*\})?/g, ' ')
+    .replace(/\\end\{[A-Za-z*]+\}/g, ' ')
+    .replace(/\\label\{[^}]*\}/g, ' ')
+    .replace(/\\(?:nonumber|notag|quad|qquad|hspace\{[^}]*\})\b/g, ' ')
+    .replace(/\\tag\*?\{[^}]*\}/g, ' ')
+    .replace(/(?:^|\s)&(?:\s|$)/g, ' ')
+    .replace(/\\\\(?:\[[^\]]*\])?/g, ' ; ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const clipped = compact.length > 56 ? `${compact.slice(0, 55)}…` : compact;
+  if (label) {
+    return clipped ? `${label} · ${clipped}` : label;
+  }
+  return clipped || fallbackLabel;
+}
+
+/**
+ * Determine the 1-based inclusive `[startLine, endLine]` range of the LaTeX paragraph
+ * or semantic block enclosing `targetLine`. Shared by host SyncTeX & client editor flash.
+ */
+export function findTexParagraphRange(
+  source: string,
+  targetLine: number,
+): { startLine: number; endLine: number } {
+  const rawLines = String(source ?? '').replace(/\r\n/g, '\n').split('\n');
+  const total = rawLines.length;
+  if (total === 0) return { startLine: 1, endLine: 1 };
+  const clamped = Math.min(total, Math.max(1, Math.floor(targetLine)));
+  const targetIdx = clamped - 1;
+
+  // 1. Check if target line sits inside a block environment or display math block
+  const envStack: Array<{ env: string; startIdx: number }> = [];
+  let displayDelim: { kind: '\\[' | '$$'; startIdx: number } | null = null;
+  let enclosingBlock: { startIdx: number; endIdx: number } | null = null;
+  let enclosingList: { startIdx: number; endIdx: number } | null = null;
+
+  for (let i = 0; i < total; i += 1) {
+    const { code } = stripLineComment(rawLines[i]);
+
+    // Check \[ ... \] and $$ ... $$ display math blocks
+    if (!displayDelim) {
+      const openBracket = findUnescapedDelimiter(code, '\\[');
+      const openDollars = findUnescapedDelimiter(code, '$$');
+      if (openBracket !== -1 && (openDollars === -1 || openBracket < openDollars)) {
+        const closeBracket = findUnescapedDelimiter(code, '\\]', openBracket + 2);
+        if (closeBracket !== -1) {
+          if (i === targetIdx) return { startLine: i + 1, endLine: i + 1 };
+        } else {
+          displayDelim = { kind: '\\[', startIdx: i };
+        }
+      } else if (openDollars !== -1) {
+        const closeDollars = findUnescapedDelimiter(code, '$$', openDollars + 2);
+        if (closeDollars !== -1) {
+          if (i === targetIdx) return { startLine: i + 1, endLine: i + 1 };
+        } else {
+          displayDelim = { kind: '$$', startIdx: i };
+        }
+      }
+    } else {
+      const closeDelim = displayDelim.kind === '\\[' ? '\\]' : '$$';
+      if (findUnescapedDelimiter(code, closeDelim) !== -1) {
+        if (targetIdx >= displayDelim.startIdx && targetIdx <= i) {
+          return { startLine: displayDelim.startIdx + 1, endLine: i + 1 };
+        }
+        displayDelim = null;
+      }
+    }
+
+    // Track \begin{...} / \end{...} on this line
+    const tokenRe = /\\(begin|end)\{([A-Za-z*]+)\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = tokenRe.exec(code)) !== null) {
+      const action = m[1];
+      const env = m[2];
+      if (action === 'begin') {
+        envStack.push({ env, startIdx: i });
+      } else {
+        for (let s = envStack.length - 1; s >= 0; s -= 1) {
+          if (envStack[s].env === env) {
+            const popped = envStack.splice(s, 1)[0];
+            if (targetIdx >= popped.startIdx && targetIdx <= i) {
+              if (BLOCK_PARAGRAPH_ENV_SET.has(env) && !enclosingBlock) {
+                enclosingBlock = { startIdx: popped.startIdx, endIdx: i };
+              } else if (LIST_ENV_SET.has(env) && !enclosingList) {
+                enclosingList = { startIdx: popped.startIdx, endIdx: i };
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (enclosingBlock && (enclosingBlock.endIdx - enclosingBlock.startIdx + 1) <= MAX_PARAGRAPH_SPAN * 2) {
+    return { startLine: enclosingBlock.startIdx + 1, endLine: enclosingBlock.endIdx + 1 };
+  }
+
+  // 2. If inside a list environment (itemize/enumerate/description), narrow to the enclosing \item
+  if (enclosingList) {
+    const minIdx = enclosingList.startIdx + 1;
+    const maxIdx = enclosingList.endIdx - 1;
+    let startIdx = targetIdx;
+    while (startIdx > minIdx) {
+      const curCode = stripLineComment(rawLines[startIdx]).code;
+      if (/^\s*\\item(?:\b|\[)/.test(curCode)) break;
+      const prevCode = stripLineComment(rawLines[startIdx - 1]).code.trim();
+      if (!prevCode || /\\par\b/.test(prevCode)) break;
+      startIdx -= 1;
+    }
+    let endIdx = targetIdx;
+    while (endIdx < maxIdx) {
+      const nextCode = stripLineComment(rawLines[endIdx + 1]).code.trim();
+      if (!nextCode || /^\\item(?:\b|\[)/.test(nextCode) || /\\par\b/.test(nextCode)) break;
+      endIdx += 1;
+    }
+    return {
+      startLine: Math.max(1, startIdx + 1),
+      endLine: Math.min(total, endIdx + 1),
+    };
+  }
+
+  // 3. Check if target line itself is a heading or blank/comment-only line
+  const targetCode = stripLineComment(rawLines[targetIdx]).code;
+  if (!targetCode.trim()) return { startLine: clamped, endLine: clamped };
+  if (SECTION_CMD_LINE_RE.test(targetCode)) {
+    return { startLine: clamped, endLine: clamped };
+  }
+
+  const isBoundaryLine = (lineText: string): boolean => {
+    const code = stripLineComment(lineText).code.trim();
+    if (!code) return true;
+    if (SECTION_CMD_LINE_RE.test(code)) return true;
+    if (/^\\(?:begin|end)\{[A-Za-z*]+\}/.test(code)) return true;
+    if (/^\\par\b/.test(code)) return true;
+    if (/^\\(?:documentclass|usepackage|maketitle|tableofcontents|bibliography|bibliographystyle|input|include|subfile|newpage|clearpage|pagebreak|noindent\s*$)\b/.test(code)) {
+      return true;
+    }
+    if (findUnescapedDelimiter(code, '\\[') !== -1 || findUnescapedDelimiter(code, '\\]') !== -1 || findUnescapedDelimiter(code, '$$') !== -1) {
+      return true;
+    }
+    return false;
+  };
+
+  if (isBoundaryLine(rawLines[targetIdx])) {
+    return { startLine: clamped, endLine: clamped };
+  }
+
+  // 4. Normal prose paragraph: scan up & down until blank/structural boundary
+  let startIdx = targetIdx;
+  while (startIdx > 0 && (targetIdx - startIdx) < MAX_PARAGRAPH_SPAN) {
+    const prevRaw = rawLines[startIdx - 1];
+    if (isBoundaryLine(prevRaw)) break;
+    const prevCode = stripLineComment(prevRaw).code;
+    if (/\\par\s*$/.test(prevCode.trim())) break;
+    startIdx -= 1;
+  }
+
+  let endIdx = targetIdx;
+  while (endIdx < total - 1 && (endIdx - startIdx + 1) < MAX_PARAGRAPH_SPAN) {
+    const curCode = stripLineComment(rawLines[endIdx]).code;
+    if (/\\par\s*$/.test(curCode.trim())) break;
+    const nextRaw = rawLines[endIdx + 1];
+    if (isBoundaryLine(nextRaw)) break;
+    endIdx += 1;
+  }
+
+  return { startLine: startIdx + 1, endLine: endIdx + 1 };
+}
+
 export function scanTexDocument(source: string, fileRel: string): ScannedTexFile {
   const rawLines = source.replace(/\r\n/g, '\n').split('\n');
   const sections: FlatSectionItem[] = [];
@@ -140,7 +374,8 @@ export function scanTexDocument(source: string, fileRel: string): ScannedTexFile
 
   // Track active float/math environment for richer outline & label previews
   let activeFloat: { kind: 'figure' | 'table'; startLine: number; caption?: string; label?: string } | null = null;
-  let activeMathEnv: { env: string; startLine: number; lines: string[] } | null = null;
+  let activeMathEnv: { env: string; startLine: number; lines: string[]; label?: string } | null = null;
+  let activeDisplayMath: { delim: '\\[' | '$$'; startLine: number; lines: string[]; label?: string } | null = null;
 
   for (let idx = 0; idx < rawLines.length; idx += 1) {
     const lineNum = idx + 1;
@@ -173,6 +408,7 @@ export function scanTexDocument(source: string, fileRel: string): ScannedTexFile
 
     if (!code.trim()) {
       if (activeMathEnv) activeMathEnv.lines.push('');
+      if (activeDisplayMath) activeDisplayMath.lines.push('');
       continue;
     }
 
@@ -249,12 +485,92 @@ export function scanTexDocument(source: string, fileRel: string): ScannedTexFile
       }
     }
 
-    // Math environments (for rich equation hover previews on \ref)
+    // Math environments & display math blocks (for outline equations + \ref hover previews)
     const envBeginMatch = /\\begin\{([A-Za-z*]+)\}/.exec(code);
     if (envBeginMatch && MATH_ENV_SET.has(envBeginMatch[1])) {
       activeMathEnv = { env: envBeginMatch[1], startLine: lineNum, lines: [code] };
     } else if (activeMathEnv) {
       activeMathEnv.lines.push(code);
+    }
+
+    if (!activeMathEnv) {
+      if (!activeDisplayMath) {
+        const openBracket = findUnescapedDelimiter(code, '\\[');
+        const openDollars = findUnescapedDelimiter(code, '$$');
+        if (openBracket !== -1 && (openDollars === -1 || openBracket < openDollars)) {
+          const closeBracket = findUnescapedDelimiter(code, '\\]', openBracket + 2);
+          if (closeBracket !== -1) {
+            const inner = code.slice(openBracket + 2, closeBracket);
+            const eqLabel = /\\label\{([^}]+)\}/.exec(inner)?.[1]?.trim();
+            const mathLatex = normalizeMathForKatex(inner);
+            sections.push({
+              kind: 'equation',
+              depth: 6,
+              title: summarizeEquationTitle(inner, eqLabel, `equation (L${lineNum})`),
+              file: fileRel,
+              line: lineNum,
+              ...(eqLabel ? { label: eqLabel } : {}),
+              ...(mathLatex ? { mathLatex } : {}),
+            });
+          } else {
+            activeDisplayMath = {
+              delim: '\\[',
+              startLine: lineNum,
+              lines: [code.slice(openBracket + 2)],
+            };
+          }
+        } else if (openDollars !== -1) {
+          const closeDollars = findUnescapedDelimiter(code, '$$', openDollars + 2);
+          if (closeDollars !== -1) {
+            const inner = code.slice(openDollars + 2, closeDollars);
+            const eqLabel = /\\label\{([^}]+)\}/.exec(inner)?.[1]?.trim();
+            const mathLatex = normalizeMathForKatex(inner);
+            sections.push({
+              kind: 'equation',
+              depth: 6,
+              title: summarizeEquationTitle(inner, eqLabel, `equation (L${lineNum})`),
+              file: fileRel,
+              line: lineNum,
+              ...(eqLabel ? { label: eqLabel } : {}),
+              ...(mathLatex ? { mathLatex } : {}),
+            });
+          } else {
+            activeDisplayMath = {
+              delim: '$$',
+              startLine: lineNum,
+              lines: [code.slice(openDollars + 2)],
+            };
+          }
+        }
+      } else {
+        const closeDelim = activeDisplayMath.delim === '\\[' ? '\\]' : '$$';
+        const closeIdx = findUnescapedDelimiter(code, closeDelim);
+        if (closeIdx !== -1) {
+          activeDisplayMath.lines.push(code.slice(0, closeIdx));
+          const rawInner = activeDisplayMath.lines.join('\n');
+          const eqLabel = activeDisplayMath.label || /\\label\{([^}]+)\}/.exec(rawInner)?.[1]?.trim();
+          const mathLatex = normalizeMathForKatex(rawInner);
+          sections.push({
+            kind: 'equation',
+            depth: 6,
+            title: summarizeEquationTitle(rawInner, eqLabel, `equation (L${activeDisplayMath.startLine})`),
+            file: fileRel,
+            line: activeDisplayMath.startLine,
+            ...(eqLabel ? { label: eqLabel } : {}),
+            ...(mathLatex ? { mathLatex } : {}),
+          });
+          if (mathLatex) {
+            for (const l of labels) {
+              if (l.file === fileRel && l.line >= activeDisplayMath.startLine && l.line <= lineNum) {
+                l.mathPreview = mathLatex;
+              }
+            }
+          }
+          activeDisplayMath = null;
+        } else {
+          activeDisplayMath.lines.push(code);
+        }
+      }
     }
 
     // Includes (\input, \include, \subfile, \import)
@@ -309,6 +625,8 @@ export function scanTexDocument(source: string, fileRel: string): ScannedTexFile
         contextSnippet: snippet,
         sectionTitle: currentSectionTitle,
       });
+      if (activeMathEnv && !activeMathEnv.label) activeMathEnv.label = labelName;
+      if (activeDisplayMath && !activeDisplayMath.label) activeDisplayMath.label = labelName;
     }
 
     if (activeMathEnv && code.includes(`\\end{${activeMathEnv.env}}`)) {
@@ -316,6 +634,17 @@ export function scanTexDocument(source: string, fileRel: string): ScannedTexFile
       const cleanedMath = fullMath
         .replace(/\\label\{[^}]+\}/g, '')
         .trim();
+      const mathLatex = normalizeMathForKatex(fullMath, activeMathEnv.env);
+      const eqLabel = activeMathEnv.label || /\\label\{([^}]+)\}/.exec(fullMath)?.[1]?.trim();
+      sections.push({
+        kind: 'equation',
+        depth: 6,
+        title: summarizeEquationTitle(fullMath, eqLabel, `${activeMathEnv.env} (L${activeMathEnv.startLine})`),
+        file: fileRel,
+        line: activeMathEnv.startLine,
+        ...(eqLabel ? { label: eqLabel } : {}),
+        ...(mathLatex ? { mathLatex } : {}),
+      });
       for (const l of labels) {
         if (l.file === fileRel && l.line >= activeMathEnv.startLine && l.line <= lineNum) {
           l.mathPreview = cleanedMath;
@@ -377,6 +706,7 @@ export function buildOutlineTree(items: FlatSectionItem[]): OutlineNode[] {
       file: item.file,
       line: item.line,
       ...(item.label ? { label: item.label } : {}),
+      ...(item.mathLatex ? { mathLatex: item.mathLatex } : {}),
       children: [],
     };
 

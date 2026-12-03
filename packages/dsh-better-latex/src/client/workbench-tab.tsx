@@ -18,6 +18,7 @@ import {
 import {
   formatForwardSyncError,
   getSessionLatexStore,
+  loadLatexChunk,
   useLatexSelector,
   type SessionLatexStore,
 } from './sync-bus.js';
@@ -66,6 +67,7 @@ function outlineKindBadge(kind: OutlineNode['kind']): string {
     case 'subsubsection': return '§§§';
     case 'figure': return 'FIG';
     case 'table': return 'TAB';
+    case 'equation': return 'EQ';
     case 'todo': return 'TODO';
     default: return '•';
   }
@@ -159,7 +161,16 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
   const [symbolsOpen, setSymbolsOpen] = useState(() => drawerMem.symbols);
 
   const [outlineQuery, setOutlineQuery] = useState('');
-  const [outlineKindFilter, setOutlineKindFilter] = useState<'all' | 'sections' | 'floats' | 'todos'>('all');
+  const [outlineKindFilter, setOutlineKindFilter] = useState<'all' | 'sections' | 'floats' | 'equations' | 'todos'>('all');
+  const [hoveredEquation, setHoveredEquation] = useState<{
+    id: string;
+    latex: string;
+    label?: string;
+    html: string | null;
+    top: number;
+    left: number;
+  } | null>(null);
+  const mathRendererRef = useRef<((latex: string, displayMode?: boolean) => string | null) | null>(null);
   const [bibQuery, setBibQuery] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const [wordCount, setWordCount] = useState<WordCountResult | null>(null);
@@ -218,10 +229,16 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
     const all = flattenOutline(state.index.outline);
     const q = outlineQuery.trim().toLowerCase();
     return all.filter(({ node }) => {
-      if (outlineKindFilter === 'sections' && (node.kind === 'figure' || node.kind === 'table' || node.kind === 'todo')) {
+      if (
+        outlineKindFilter === 'sections'
+        && (node.kind === 'figure' || node.kind === 'table' || node.kind === 'equation' || node.kind === 'todo')
+      ) {
         return false;
       }
       if (outlineKindFilter === 'floats' && node.kind !== 'figure' && node.kind !== 'table') {
+        return false;
+      }
+      if (outlineKindFilter === 'equations' && node.kind !== 'equation') {
         return false;
       }
       if (outlineKindFilter === 'todos' && node.kind !== 'todo') {
@@ -232,9 +249,46 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
         node.title.toLowerCase().includes(q)
         || node.file.toLowerCase().includes(q)
         || (node.label?.toLowerCase().includes(q) ?? false)
+        || (node.mathLatex?.toLowerCase().includes(q) ?? false)
       );
     });
   }, [state.index.outline, outlineQuery, outlineKindFilter]);
+
+  const handleEquationHover = useCallback((node: OutlineNode, targetEl: HTMLElement) => {
+    if (node.kind !== 'equation' || !node.mathLatex) {
+      setHoveredEquation(null);
+      return;
+    }
+    const rect = targetEl.getBoundingClientRect();
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const popWidth = 310;
+    const left = Math.max(8, Math.min(vw - popWidth - 8, rect.left));
+    const showAbove = rect.bottom + 110 > vh && rect.top > 120;
+    const top = showAbove ? Math.max(8, rect.top - 96) : Math.min(vh - 90, rect.bottom + 6);
+
+    const existingRenderer = mathRendererRef.current;
+    const immediateHtml = existingRenderer ? existingRenderer(node.mathLatex, true) : null;
+    setHoveredEquation({
+      id: node.id,
+      latex: node.mathLatex,
+      label: node.label,
+      html: immediateHtml,
+      top,
+      left,
+    });
+
+    if (!existingRenderer) {
+      void loadLatexChunk<{ renderLatexMathToHtml?: (latex: string, displayMode?: boolean) => string | null }>('editor', betterSidebar)
+        .then((mod) => {
+          if (typeof mod?.renderLatexMathToHtml !== 'function') return;
+          mathRendererRef.current = mod.renderLatexMathToHtml;
+          const rendered = mod.renderLatexMathToHtml(node.mathLatex!, true);
+          setHoveredEquation(cur => (cur && cur.id === node.id ? { ...cur, html: rendered } : cur));
+        })
+        .catch(() => {});
+    }
+  }, [betterSidebar]);
 
   const filteredCitations = useMemo(() => {
     const q = bibQuery.trim().toLowerCase();
@@ -578,32 +632,51 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
                 onChange={e => setOutlineQuery(e.target.value)}
               />
               <div className="dbl-row" style={{ justifyContent: 'flex-start', flexWrap: 'wrap' }}>
-                {(['all', 'sections', 'floats', 'todos'] as const).map(k => (
+                {(['all', 'sections', 'floats', 'equations', 'todos'] as const).map(k => (
                   <button
                     key={k}
                     type="button"
                     className={`dbl-btn dbl-btn-sm ${outlineKindFilter === k ? 'is-primary' : ''}`}
                     onClick={() => setOutlineKindFilter(k)}
                   >
-                    {t(k === 'all' ? 'filterAll' : k === 'sections' ? 'filterSections' : k === 'floats' ? 'filterFloats' : 'filterTodos')}
+                    {t(
+                      k === 'all'
+                        ? 'filterAll'
+                        : k === 'sections'
+                          ? 'filterSections'
+                          : k === 'floats'
+                            ? 'filterFloats'
+                            : k === 'equations'
+                              ? 'filterEquations'
+                              : 'filterTodos',
+                    )}
                   </button>
                 ))}
               </div>
               {flattenedOutline.length === 0 ? (
                 <div className="dbl-label">{t('outlineEmpty')}</div>
               ) : (
-                <ul className="dbl-tree-list">
+                <ul className="dbl-tree-list" onMouseLeave={() => setHoveredEquation(null)}>
                   {flattenedOutline.map(({ node, level }) => (
                     <li key={node.id}>
                       <button
                         type="button"
                         className="dbl-tree-item"
                         style={{ paddingInlineStart: `${8 + level * 12}px` }}
-                        onClick={() => jumpToSource(node.file, node.line)}
-                        title={`${node.file}:${node.line}`}
+                        onClick={() => {
+                          setHoveredEquation(null);
+                          jumpToSource(node.file, node.line);
+                        }}
+                        onMouseEnter={e => handleEquationHover(node, e.currentTarget)}
+                        onMouseLeave={() => setHoveredEquation(cur => (cur?.id === node.id ? null : cur))}
+                        onFocus={e => handleEquationHover(node, e.currentTarget)}
+                        onBlur={() => setHoveredEquation(cur => (cur?.id === node.id ? null : cur))}
+                        title={node.kind === 'equation' && node.mathLatex ? `${node.file}:${node.line}\n${node.mathLatex}` : `${node.file}:${node.line}`}
                       >
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          <span className="dbl-badge" style={{ marginRight: 6 }}>{outlineKindBadge(node.kind)}</span>
+                          <span className={`dbl-badge${node.kind === 'equation' ? ' dbl-badge-eq' : ''}`} style={{ marginRight: 6 }}>
+                            {outlineKindBadge(node.kind)}
+                          </span>
                           {node.title}
                         </span>
                         <span className="dbl-tree-meta">
@@ -613,6 +686,26 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
                     </li>
                   ))}
                 </ul>
+              )}
+              {hoveredEquation && (
+                <div
+                  className="dbl-outline-math-popover dbl-hover-math"
+                  style={{ top: `${hoveredEquation.top}px`, left: `${hoveredEquation.left}px` }}
+                  role="tooltip"
+                >
+                  {hoveredEquation.label && (
+                    <div className="dbl-outline-math-label">{hoveredEquation.label}</div>
+                  )}
+                  {hoveredEquation.html ? (
+                    <div
+                      className="dbl-outline-math-rendered"
+                      // Safe: generated locally via KaTeX with `trust: false`
+                      dangerouslySetInnerHTML={{ __html: hoveredEquation.html }}
+                    />
+                  ) : (
+                    <code className="dbl-outline-math-raw">{hoveredEquation.latex}</code>
+                  )}
+                </div>
               )}
             </CollapsibleDrawer>
 

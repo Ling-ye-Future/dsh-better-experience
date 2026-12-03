@@ -178,7 +178,8 @@ class SessionLineageTracker {
 
     const rawTitle = (isObj && typeof sessionOrId.title === 'string' ? sessionOrId.title.trim() : '')
       || (typeof header?.title === 'string' ? header.title.trim() : '');
-    const originHint = header?.origin || 'main';
+    const parentHint = String(header?.parentSession ?? header?.parentSessionId ?? header?.parentId ?? '').trim();
+    const originHint = header?.origin || (parentHint ? 'subagent' : 'main');
     const sideHint = originHint === 'subagent' && SIDECHAT_TITLE_PREFIX_RE.test(rawTitle);
 
     let node = this.nodes.get(id);
@@ -191,7 +192,7 @@ class SessionLineageTracker {
         id,
         origin: originHint,
         isSidechat: sideHint,
-        parentSession: header?.parentSession || '',
+        parentSession: parentHint,
         agentPreset: header?.agentPreset || '',
         delegationDepth: Number(header?.delegationDepth) || 0,
         cwd: header?.cwd || '',
@@ -208,7 +209,8 @@ class SessionLineageTracker {
       this.nodes.set(id, node);
     } else if (header || rawTitle) {
       if (header?.origin) node.origin = header.origin;
-      if (header?.parentSession) node.parentSession = header.parentSession;
+      else if (parentHint) node.origin = 'subagent';
+      if (parentHint) node.parentSession = parentHint;
       if (header?.agentPreset) node.agentPreset = header.agentPreset;
       if (header?.delegationDepth !== undefined) node.delegationDepth = Number(header.delegationDepth) || 0;
       if (header?.cwd) node.cwd = header.cwd;
@@ -424,14 +426,19 @@ class SessionLineageTracker {
         candidates = sessionsService.values();
       } else if (typeof sessionsService.list === 'function') {
         candidates = sessionsService.list();
-      } else if (sessionsService instanceof Map) {
-        candidates = sessionsService.values();
+      } else if (typeof sessionsService.entries === 'function') {
+        candidates = sessionsService.entries();
+      } else if (typeof sessionsService[Symbol.iterator] === 'function') {
+        candidates = sessionsService;
       }
       if (!candidates || typeof candidates[Symbol.iterator] !== 'function') return;
       const hydrated = new Set();
       for (const item of candidates) {
         const sess = Array.isArray(item) ? item[1] : item;
-        if (sess?.header?.origin !== 'subagent' || !sess?.header?.id) continue;
+        const h = sess?.header;
+        if (!h?.id) continue;
+        const isSub = h.origin === 'subagent' || Boolean(h.parentSession || h.parentSessionId || h.parentId);
+        if (!isSub) continue;
         const node = this.#ensureNode(sess);
         if (this.resolveRootSessionId(node.id, sessionsService) === rootSessionId) {
           this.#hydrateFromLiveSession(node, sess);
@@ -796,12 +803,45 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
 
   const storageOpts = globalDir ? { globalDir } : {};
   const cachedClusterBySession = new Map();
+  const pendingColdDiscoverySessions = new Set();
   const flushingHandoffSessions = new Set();
+
+  const serializeTriggerRecord = (r, targetSid) => {
+    const isBot = r.patrol.trigger === 'turn_end';
+    const running = Boolean(debateEngine.activeRuns.has(r.id) && r.phase !== 'paused');
+    return {
+      id: r.id,
+      sessionId: r.sessionId || targetSid,
+      kind: isBot ? 'bot' : 'patrol',
+      isBot,
+      topic: r.topic || '',
+      title: r.topic || '',
+      enabled: Boolean(r.patrol.enabled),
+      patrolEnabled: Boolean(r.patrol.enabled),
+      running,
+      runCount: r.patrol.runCount || 0,
+      patrolRunCount: r.patrol.runCount || 0,
+      maxRuns: r.patrol.maxRuns || 0,
+      patrolMaxRuns: r.patrol.maxRuns || 0,
+      intervalMinutes: r.patrol.intervalMinutes || 60,
+      nextRunAt: r.patrol.nextRunAt || null,
+      lastVerdict: r.patrol.lastVerdict || null,
+      targetChannel: r.patrol.targetChannel || 'main',
+      targetDebateId: r.patrol.targetDebateId || '',
+    };
+  };
 
   const refreshUnitLiveState = (unit, sessionsService) => {
     const sub = lineageTracker.getCompanionSubtree(unit.id, sessionsService);
     const memSup = supervisorEngine.getSessionStatus(unit.id);
     const prevSup = unit.companions?.supervise || {};
+    const prevTriggers = Array.isArray(unit.companions?.triggers) ? unit.companions.triggers : [];
+    const triggerMap = new Map(prevTriggers.map(tr => [tr.id, tr]));
+    for (const rec of debateEngine.patrolRecords.values()) {
+      if (!rec?.patrol || rec.sessionId !== unit.id) continue;
+      triggerMap.set(rec.id, serializeTriggerRecord(rec, unit.id));
+    }
+    const refreshedTriggers = [...triggerMap.values()].slice(0, 10);
     const prevGroups = Array.isArray(unit.companions?.groups) ? unit.companions.groups : [];
     const groupMap = new Map(prevGroups.map(g => [g.id, g]));
     for (const run of debateEngine.activeRuns.values()) {
@@ -822,6 +862,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
       recentTools: (sub.node?.recentTools?.length ? sub.node.recentTools : unit.recentTools) || [],
       companions: {
         ...(unit.companions || {}),
+        triggers: refreshedTriggers,
         sidechats: sub.sidechats,
         subagents: sub.subagents,
         groups: refreshedGroups,
@@ -854,6 +895,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
   const buildSessionOrchestration = async (sessionId, {
     cwd = '',
     recentDebates = null,
+    clientHints = [],
     clientCompanionHints = [],
     webScope = ctx,
     skipColdDiscovery = false,
@@ -865,7 +907,10 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     if (Array.isArray(clientCompanionHints) && clientCompanionHints.length > 0) {
       lineageTracker.ingestSubtreeDescriptors(clientCompanionHints);
     }
-    const resolvedCwd = cwd || (await resolveSessionCwd(sessionId));
+    const resolvedCwd = cwd || (await resolveSessionCwdWithColdFallback(scope, sessionId, {
+      lineageNodes: lineageTracker.nodes,
+      clientHints,
+    }));
     const mainWsMeta = resolveWorkspaceMeta(scope, { sessionId, cwd: resolvedCwd });
     const debates = Array.isArray(recentDebates)
       ? recentDebates
@@ -919,6 +964,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
 
     const hasConvergence = orderedSessionIds.length >= 2;
     if (!skipColdDiscovery) {
+      pendingColdDiscoverySessions.delete(sessionId);
       const coldSubtree = await discoverColdSubtreeSessions(
         scope,
         hasConvergence ? orderedSessionIds : [sessionId],
@@ -927,6 +973,8 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
       if (coldSubtree.length > 0) {
         lineageTracker.ingestSubtreeDescriptors(coldSubtree);
       }
+    } else {
+      pendingColdDiscoverySessions.add(sessionId);
     }
 
     const pendingItems = hasConvergence ? await readPendingHandoffs(storageOpts) : [];
@@ -934,16 +982,12 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     const projections = readService(scope, 'sessionProjections');
     const peerRecordsByCwd = new Map();
     const contractByCwd = new Map();
-    if (resolvedCwd) {
-      const wsKey = computeWorkspaceKey(resolvedCwd) || resolvedCwd;
-      peerRecordsByCwd.set(wsKey, debates);
-    }
 
     const readCachedWorkspaceDebates = async (unitCwd) => {
       if (!unitCwd) return [];
       const wsCacheKey = computeWorkspaceKey(unitCwd) || unitCwd;
       if (!peerRecordsByCwd.has(wsCacheKey)) {
-        peerRecordsByCwd.set(wsCacheKey, await listDebateRecords(unitCwd, 15).catch(() => []));
+        peerRecordsByCwd.set(wsCacheKey, await listDebateRecords(unitCwd, 60).catch(() => []));
       }
       return peerRecordsByCwd.get(wsCacheKey) || [];
     };
@@ -962,7 +1006,12 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
         const bucket = sessionBuckets.get(targetSid) || null;
         const [{ events, isLive, header }, rawUnitCwd] = await Promise.all([
           readSessionEventsWithColdFallback(scope, targetSid),
-          targetSid === sessionId && resolvedCwd ? resolvedCwd : resolveSessionCwd(targetSid),
+          targetSid === sessionId && resolvedCwd
+            ? resolvedCwd
+            : resolveSessionCwdWithColdFallback(scope, targetSid, {
+              lineageNodes: lineageTracker.nodes,
+              clientHints,
+            }),
         ]);
         const unitCwd = rawUnitCwd || header?.cwd || '';
         const wsMeta = resolveWorkspaceMeta(scope, { sessionId: targetSid, cwd: unitCwd });
@@ -1004,30 +1053,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
         const sortedTriggers = [...triggerMap.values()].sort(
           (a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0),
         );
-        const triggers = sortedTriggers.slice(0, 10).map((r) => {
-          const isBot = r.patrol.trigger === 'turn_end';
-          const running = Boolean(debateEngine.activeRuns.has(r.id) && r.phase !== 'paused');
-          return {
-            id: r.id,
-            sessionId: r.sessionId || targetSid,
-            kind: isBot ? 'bot' : 'patrol',
-            isBot,
-            topic: r.topic || '',
-            title: r.topic || '',
-            enabled: Boolean(r.patrol.enabled),
-            patrolEnabled: Boolean(r.patrol.enabled),
-            running,
-            runCount: r.patrol.runCount || 0,
-            patrolRunCount: r.patrol.runCount || 0,
-            maxRuns: r.patrol.maxRuns || 0,
-            patrolMaxRuns: r.patrol.maxRuns || 0,
-            intervalMinutes: r.patrol.intervalMinutes || 60,
-            nextRunAt: r.patrol.nextRunAt || null,
-            lastVerdict: r.patrol.lastVerdict || null,
-            targetChannel: r.patrol.targetChannel || 'main',
-            targetDebateId: r.patrol.targetDebateId || '',
-          };
-        });
+        const triggers = sortedTriggers.slice(0, 10).map(r => serializeTriggerRecord(r, targetSid));
 
         // Gather this participating session's own single-session group chats (`localGroups`)
         const localGroupMap = new Map();
@@ -1799,6 +1825,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
             const sessionOrchestration = await buildSessionOrchestration(sessionId, {
               cwd,
               recentDebates,
+              clientHints: body.clientHints,
               clientCompanionHints: body.clientCompanionHints,
               webScope,
             });
@@ -1854,6 +1881,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
             const sessionOrchestration = await buildSessionOrchestration(sessionId, {
               cwd,
               recentDebates,
+              clientHints: body.clientHints,
               clientCompanionHints: body.clientCompanionHints,
               webScope,
               skipColdDiscovery: true,
@@ -2181,6 +2209,9 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
         res.write(`data: ${JSON.stringify({ type: 'connected', sessionId })}\n\n`);
 
         const unsubscribe = sseHub.subscribe(sessionId, res);
+        if (sessionId && pendingColdDiscoverySessions.has(sessionId)) {
+          scheduleClusterRefresh(sessionId);
+        }
         let closed = false;
         const cleanup = () => {
           if (closed) return;

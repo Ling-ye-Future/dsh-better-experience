@@ -99,8 +99,7 @@ function looksLikeFilesystemPath(str = '') {
   return /^[a-z]:[\\/]/i.test(s) || s.startsWith('/') || s.startsWith('\\\\') || /[\\/]/.test(s);
 }
 
-export function resolveWorkspaceMeta(ctx, { sessionId = '', cwd = '' } = {}) {
-  const normCwd = normalizeCwdKey(cwd);
+function buildWorkspaceRecordIndex(ctx) {
   const registry = readService(ctx, 'workspaceRegistry');
   let records = [];
   try {
@@ -110,27 +109,47 @@ export function resolveWorkspaceMeta(ctx, { sessionId = '', cwd = '' } = {}) {
     records = [];
   }
 
-  let matched = null;
-  if (sessionId) {
-    for (const rec of records) {
-      const list = rec?.sessions ?? rec?.sessionIds;
-      const hasHit = typeof list?.has === 'function'
-        ? list.has(sessionId)
-        : (Array.isArray(list) && list.some(it => it === sessionId || it?.id === sessionId || it?.sessionId === sessionId));
-      if (hasHit) {
-        matched = rec;
+  const bySessionId = new Map();
+  const byNormCwd = new Map();
+  const hasOnlyRecords = [];
+
+  for (const rec of records) {
+    if (!rec || typeof rec !== 'object') continue;
+    const normPath = normalizeCwdKey(rec.path ?? rec.cwd ?? '');
+    if (normPath && !byNormCwd.has(normPath)) {
+      byNormCwd.set(normPath, rec);
+    }
+    const list = rec.sessions ?? rec.sessionIds;
+    if (Array.isArray(list) || (list && typeof list[Symbol.iterator] === 'function')) {
+      for (const item of list) {
+        const sid = String(typeof item === 'string' ? item : (item?.id ?? item?.sessionId ?? '')).trim();
+        if (sid && !bySessionId.has(sid)) {
+          bySessionId.set(sid, rec);
+        }
+      }
+    } else if (typeof list?.has === 'function') {
+      hasOnlyRecords.push({ rec, list });
+    }
+  }
+
+  return { records, bySessionId, byNormCwd, hasOnlyRecords };
+}
+
+function resolveWorkspaceMetaFromIndex(index, { sessionId = '', cwd = '' } = {}) {
+  const cleanId = String(sessionId ?? '').trim();
+  const normCwd = normalizeCwdKey(cwd);
+
+  let matched = (cleanId && index?.bySessionId?.get(cleanId)) || null;
+  if (!matched && cleanId && Array.isArray(index?.hasOnlyRecords)) {
+    for (const entry of index.hasOnlyRecords) {
+      if (entry.list.has(cleanId)) {
+        matched = entry.rec;
         break;
       }
     }
   }
   if (!matched && normCwd) {
-    for (const rec of records) {
-      const recPath = normalizeCwdKey(rec?.path ?? rec?.cwd ?? '');
-      if (recPath && recPath === normCwd) {
-        matched = rec;
-        break;
-      }
-    }
+    matched = index?.byNormCwd?.get(normCwd) || null;
   }
 
   const effectiveCwd = cwd || matched?.path || matched?.cwd || '';
@@ -146,6 +165,10 @@ export function resolveWorkspaceMeta(ctx, { sessionId = '', cwd = '' } = {}) {
     workspaceKey,
     workspaceLabel: safeTitle || 'workspace',
   };
+}
+
+export function resolveWorkspaceMeta(ctx, { sessionId = '', cwd = '' } = {}) {
+  return resolveWorkspaceMetaFromIndex(buildWorkspaceRecordIndex(ctx), { sessionId, cwd });
 }
 
 export async function resolveSessionCwdWithColdFallback(ctx, sessionId, {
@@ -256,7 +279,11 @@ function iterateLiveSessions(sessionsSvc) {
   try {
     const raw = typeof sessionsSvc.values === 'function'
       ? sessionsSvc.values()
-      : (typeof sessionsSvc.list === 'function' ? sessionsSvc.list() : null);
+      : (typeof sessionsSvc.list === 'function'
+        ? sessionsSvc.list()
+        : (typeof sessionsSvc.entries === 'function'
+          ? sessionsSvc.entries()
+          : (typeof sessionsSvc[Symbol.iterator] === 'function' ? sessionsSvc : null)));
     if (!raw || typeof raw[Symbol.iterator] !== 'function') return [];
     const out = [];
     for (const item of raw) {
@@ -278,7 +305,7 @@ export async function listCandidateMainSessions(ctx, {
 } = {}) {
   const sessionsSvc = readService(ctx, 'sessions');
   const persistence = readService(ctx, 'sessionPersistence');
-  const registry = readService(ctx, 'workspaceRegistry');
+  const wsIndex = buildWorkspaceRecordIndex(ctx);
 
   const resolvedCurrentCwd = currentCwd
     || (currentSessionId ? await resolveSessionCwdWithColdFallback(ctx, currentSessionId, { lineageNodes, clientHints }) : '')
@@ -300,7 +327,7 @@ export async function listCandidateMainSessions(ctx, {
 
   for (const live of iterateLiveSessions(sessionsSvc)) {
     const h = live.header || {};
-    if (h.origin === 'subagent' || h.parentSession) continue;
+    if (h.origin === 'subagent' || h.parentSession || h.parentSessionId) continue;
     const rawTitle = String(live.title ?? h.title ?? '').trim();
     if (SIDECHAT_TITLE_PREFIX_RE.test(rawTitle)) continue;
     upsertDraft(h.id, {
@@ -314,7 +341,7 @@ export async function listCandidateMainSessions(ctx, {
 
   if (lineageNodes && typeof lineageNodes.values === 'function') {
     for (const node of lineageNodes.values()) {
-      if (!node?.id || node.origin === 'subagent' || node.isSidechat || node.parentSession) continue;
+      if (!node?.id || node.origin === 'subagent' || node.isSidechat || node.parentSession || node.parentSessionId) continue;
       upsertDraft(node.id, {
         cwd: byId.get(node.id)?.cwd || node.cwd || '',
         title: byId.get(node.id)?.title || node.title || '',
@@ -325,41 +352,26 @@ export async function listCandidateMainSessions(ctx, {
     }
   }
 
-  const regMetaBySession = new Map();
-  try {
-    const regList = typeof registry?.list === 'function' ? registry.list() : [];
-    if (Array.isArray(regList)) {
-      for (const rec of regList) {
-        const wsPath = String(rec?.path ?? rec?.cwd ?? '').trim();
-        const wsName = String(rec?.name ?? '').trim();
-        const rawIds = rec?.sessions ?? rec?.sessionIds;
-        const iter = Array.isArray(rawIds)
-          ? rawIds
-          : (rawIds && typeof rawIds[Symbol.iterator] === 'function' ? [...rawIds] : []);
-        for (const item of iter) {
-          const sid = typeof item === 'string' ? item : (item?.id ?? item?.sessionId ?? '');
-          if (!sid) continue;
-          if (wsPath || wsName) regMetaBySession.set(sid, { path: wsPath, name: wsName });
-          upsertDraft(sid, { cwd: byId.get(sid)?.cwd || wsPath });
-        }
-      }
-    }
-  } catch {
-    // Optional workspaceRegistry surface unavailable.
+  for (const [sid, rec] of wsIndex.bySessionId.entries()) {
+    const wsPath = String(rec?.path ?? rec?.cwd ?? '').trim();
+    upsertDraft(sid, { cwd: byId.get(sid)?.cwd || wsPath });
   }
 
   if (Array.isArray(clientHints)) {
     for (const hint of clientHints.slice(0, 60)) {
       if (!hint || typeof hint !== 'object') continue;
-      if (hint.origin === 'subagent' || hint.parentId) continue;
+      if (hint.origin === 'subagent' || hint.parentId || hint.parentSession || hint.parentSessionId) continue;
       const rawTitle = String(hint.title ?? hint.displayTitle ?? '').trim();
       if (SIDECHAT_TITLE_PREFIX_RE.test(rawTitle)) continue;
       const sid = String(hint.id ?? '').trim();
       if (!sid) continue;
+      const prev = byId.get(sid);
       upsertDraft(sid, {
-        cwd: byId.get(sid)?.cwd || String(hint.cwd ?? '').trim(),
-        title: byId.get(sid)?.title || rawTitle,
+        cwd: prev?.cwd || String(hint.cwd ?? '').trim(),
+        title: prev?.title || rawTitle,
         hintRunning: Boolean(hint.running),
+        updatedAt: prev?.updatedAt || String(hint.updatedAt ?? '').trim(),
+        createdAt: prev?.createdAt || String(hint.createdAt ?? '').trim(),
       });
     }
   }
@@ -376,7 +388,7 @@ export async function listCandidateMainSessions(ctx, {
         const snap = await persistence.stat(sid);
         const h = snap?.header;
         if (!h) return;
-        if (h.origin === 'subagent' || h.parentSession) {
+        if (h.origin === 'subagent' || h.parentSession || h.parentSessionId) {
           byId.delete(sid);
           return;
         }
@@ -410,14 +422,7 @@ export async function listCandidateMainSessions(ctx, {
     const title = draft.title
       || (events.length > 0 ? extractTitleFromEvents(events) : '')
       || '';
-    const regRec = regMetaBySession.get(draft.id);
-    const effCwd = draft.cwd || regRec?.path || '';
-    const wsMeta = effCwd
-      ? {
-          workspaceKey: computeWorkspaceKey(effCwd),
-          workspaceLabel: regRec?.name || deriveWorkspaceLabel(effCwd),
-        }
-      : resolveWorkspaceMeta(ctx, { sessionId: draft.id, cwd: '' });
+    const wsMeta = resolveWorkspaceMetaFromIndex(wsIndex, { sessionId: draft.id, cwd: draft.cwd || '' });
     const isCurrent = draft.id === currentSessionId;
     const isSameWorkspace = isCurrent || Boolean(
       currentWsKey && wsMeta.workspaceKey && currentWsKey === wsMeta.workspaceKey,
@@ -499,36 +504,81 @@ export async function discoverColdSubtreeSessions(ctx, rootSessionIds = [], {
 
   const statCache = getColdStatCache(persistence);
   const now = Date.now();
+  const effectiveMaxInspect = Math.max(maxInspect, rootSet.size * 24);
   const candidateIds = [];
   const seen = new Set();
+
+  const extractSessionId = (item) => String(typeof item === 'string' ? item : (item?.id ?? item?.sessionId ?? '')).trim();
+  const isCandidateEligible = (sid) => {
+    if (!sid || rootSet.has(sid) || seen.has(sid)) return false;
+    if (knownIds?.has?.(sid) || sessionsSvc?.get?.(sid)) return false;
+    const cached = statCache.get(sid);
+    if (cached && (now - cached.checkedAt) < COLD_STAT_NEG_TTL_MS) {
+      if (cached.origin !== 'subagent' || !rootSet.has(cached.parentSession)) return false;
+    }
+    return true;
+  };
+
   try {
     const regList = typeof registry.list === 'function' ? registry.list() : [];
     if (Array.isArray(regList)) {
+      const prioritizedQueues = [];
+      const secondaryQueues = [];
+
       for (const rec of regList) {
         const rawIds = rec?.sessions ?? rec?.sessionIds;
         const iter = Array.isArray(rawIds)
           ? rawIds
           : (rawIds && typeof rawIds[Symbol.iterator] === 'function' ? [...rawIds] : []);
-        for (const item of iter) {
-          const sid = String(typeof item === 'string' ? item : (item?.id ?? item?.sessionId ?? '')).trim();
-          if (!sid || rootSet.has(sid) || seen.has(sid)) continue;
-          if (knownIds?.has?.(sid) || sessionsSvc?.get?.(sid)) continue;
-          const cached = statCache.get(sid);
-          if (cached && (now - cached.checkedAt) < COLD_STAT_NEG_TTL_MS) {
-            if (cached.origin !== 'subagent' || !rootSet.has(cached.parentSession)) continue;
+        if (iter.length === 0) continue;
+
+        let containsRoot = false;
+        const revIds = [];
+        for (let i = iter.length - 1; i >= 0; i -= 1) {
+          const sid = extractSessionId(iter[i]);
+          if (!sid) continue;
+          if (rootSet.has(sid)) {
+            containsRoot = true;
+            continue;
           }
-          seen.add(sid);
-          candidateIds.push(sid);
-          if (candidateIds.length >= maxInspect) break;
+          revIds.push(sid);
         }
-        if (candidateIds.length >= maxInspect) break;
+        if (revIds.length === 0) continue;
+        if (containsRoot) prioritizedQueues.push(revIds);
+        else secondaryQueues.push(revIds);
       }
+
+      // Drain queues round-robin (prioritizing workspaces containing root sessions) so no workspace starves another.
+      const drainRoundRobin = (queues) => {
+        const cursors = queues.map(() => 0);
+        while (candidateIds.length < effectiveMaxInspect) {
+          let progressed = false;
+          for (let qIdx = 0; qIdx < queues.length && candidateIds.length < effectiveMaxInspect; qIdx += 1) {
+            const q = queues[qIdx];
+            while (cursors[qIdx] < q.length) {
+              const sid = q[cursors[qIdx]];
+              cursors[qIdx] += 1;
+              if (!isCandidateEligible(sid)) continue;
+              seen.add(sid);
+              candidateIds.push(sid);
+              progressed = true;
+              break;
+            }
+          }
+          if (!progressed) break;
+        }
+      };
+
+      drainRoundRobin(prioritizedQueues);
+      drainRoundRobin(secondaryQueues);
     }
   } catch {
     return [];
   }
 
   if (candidateIds.length === 0) return [];
+
+  const readParentId = (h) => String(h?.parentSession ?? h?.parentSessionId ?? h?.parentId ?? '').trim();
 
   const discovered = await Promise.all(candidateIds.map(async (sid) => {
     try {
@@ -541,28 +591,30 @@ export async function discoverColdSubtreeSessions(ctx, rootSessionIds = [], {
           setColdStatCache(statCache, sid, { checkedAt: now, origin: 'missing', parentSession: '' });
           return null;
         }
-        const parentSession = String(header.parentSession || '').trim();
+        const parentSession = readParentId(header);
+        const isSub = header.origin === 'subagent' || Boolean(parentSession);
         setColdStatCache(statCache, sid, {
           checkedAt: now,
-          origin: String(header.origin || 'main'),
+          origin: isSub ? 'subagent' : String(header.origin || 'main'),
           parentSession,
         });
-        if (header.origin !== 'subagent' || !rootSet.has(parentSession)) {
+        if (!isSub || !rootSet.has(parentSession)) {
           return null;
         }
       }
 
       const { events, header: openHeader } = await readSessionEventsWithColdFallback(ctx, sid);
       const effHeader = header || openHeader;
-      if (!effHeader || effHeader.origin !== 'subagent') {
+      const parentSession = readParentId(effHeader);
+      const isSub = Boolean(effHeader && (effHeader.origin === 'subagent' || parentSession));
+      if (!isSub) {
         setColdStatCache(statCache, sid, {
           checkedAt: now,
           origin: String(effHeader?.origin || 'main'),
-          parentSession: String(effHeader?.parentSession || '').trim(),
+          parentSession,
         });
         return null;
       }
-      const parentSession = String(effHeader.parentSession || '').trim();
       setColdStatCache(statCache, sid, { checkedAt: now, origin: 'subagent', parentSession });
       if (!rootSet.has(parentSession)) return null;
 

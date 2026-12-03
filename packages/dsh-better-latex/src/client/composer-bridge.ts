@@ -2,7 +2,7 @@ import { ensureStyles, readClientService, resolveHostApiUrl } from '@local/dsh-b
 import { copyTextFallback, insertTextIntoComposer } from '@local/dsh-better-shared/composer-bridge';
 import type { LatexDiagnostic } from '../shared/types.js';
 
-export { ensureStyles, readClientService };
+export { copyTextFallback, ensureStyles, readClientService };
 
 export function resolveLatexHostUrl(betterSidebar: any, routePath: string): string {
   const clean = String(routePath ?? '').replace(/^\/+/, '');

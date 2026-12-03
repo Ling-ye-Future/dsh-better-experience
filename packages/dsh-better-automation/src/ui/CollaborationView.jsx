@@ -31,6 +31,8 @@ export function CollaborationView({
   onAddSkepticTaskRow,
   onRemoveTaskRow,
   candidateMainSessions = [],
+  candidateSessionsLoading = false,
+  candidateSessionsError = '',
   onToggleLinkedSession,
   onRefreshCandidateSessions,
   defaultOpenSessionPicker = false,
@@ -91,9 +93,12 @@ export function CollaborationView({
   useEffect(() => {
     if (defaultOpenSessionPicker) {
       setPickerOpen(true);
+      if (candidateMainSessions.length === 0 && !candidateSessionsLoading) {
+        onRefreshCandidateSessions?.();
+      }
       onConsumeAutoPicker?.();
     }
-  }, [defaultOpenSessionPicker, onConsumeAutoPicker]);
+  }, [defaultOpenSessionPicker, candidateMainSessions.length, candidateSessionsLoading, onRefreshCandidateSessions, onConsumeAutoPicker]);
 
   const sessionActions = useMemo(
     () => (Array.isArray(activeGroup?.synthesis?.sessionActions) ? activeGroup.synthesis.sessionActions : []),
@@ -208,6 +213,7 @@ export function CollaborationView({
                           className="dad-icon-btn"
                           title={t('refresh')}
                           aria-label={t('refresh')}
+                          disabled={candidateSessionsLoading}
                           onClick={() => onRefreshCandidateSessions()}
                         >
                           <RefreshMiniIcon size={12} />
@@ -215,8 +221,43 @@ export function CollaborationView({
                       )}
                     </div>
 
+                    {candidateSessionsError && candidateMainSessions.length > 0 && (
+                      <div className="dad-session-picker-error" role="alert">
+                        <span className="dad-truncate">{t('sessionPickerLoadFailed')}</span>
+                        {typeof onRefreshCandidateSessions === 'function' && (
+                          <button
+                            type="button"
+                            className="dad-btn-link"
+                            disabled={candidateSessionsLoading}
+                            onClick={() => onRefreshCandidateSessions()}
+                          >
+                            {t('sessionPickerRetryBtn')}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
                     {candidateMainSessions.length === 0 ? (
-                      <div className="dad-subtle" style={{ padding: '6px 8px' }}>{t('sessionPickerEmpty')}</div>
+                      candidateSessionsLoading ? (
+                        <div className="dad-subtle dad-session-picker-state" role="status">
+                          {t('sessionPickerLoading')}
+                        </div>
+                      ) : candidateSessionsError ? (
+                        <div className="dad-session-picker-error" role="alert">
+                          <span className="dad-truncate">{t('sessionPickerLoadFailed')}</span>
+                          {typeof onRefreshCandidateSessions === 'function' && (
+                            <button
+                              type="button"
+                              className="dad-btn-link"
+                              onClick={() => onRefreshCandidateSessions()}
+                            >
+                              {t('sessionPickerRetryBtn')}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="dad-subtle dad-session-picker-state">{t('sessionPickerEmpty')}</div>
+                      )
                     ) : (
                       <div className="dad-session-picker-scroll">
                         {sameWsCandidates.length > 0 && (

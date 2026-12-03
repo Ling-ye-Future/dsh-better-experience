@@ -4,6 +4,7 @@ import {
   buildOutlineTree,
   countTexWordsFallback,
   findLatexHoverTarget,
+  findTexParagraphRange,
   parseBibFile,
   parseBibtexLog,
   parseChktexOutput,
@@ -62,7 +63,75 @@ test('scanTexDocument and buildOutlineTree extract multi-level headings, labels,
   const tree = buildOutlineTree(scanned.sections);
   assert.equal(tree.length, 1);
   assert.equal(tree[0].title, 'Introduction');
-  assert.equal(tree[0].children.length, 2); // TODO + Subsection (which holds figure)
+  assert.equal(tree[0].children.length, 2); // TODO + Subsection (which holds equation + figure)
+  const subsec = tree[0].children[1];
+  assert.equal(subsec.children.length, 2);
+  assert.equal(subsec.children[0].kind, 'equation');
+  assert.equal(subsec.children[0].label, 'eq:loss');
+  assert.ok(subsec.children[0].title.includes('eq:loss'));
+  assert.ok(subsec.children[0].mathLatex?.includes('\\mathcal{L}(\\theta)'));
+  assert.equal(subsec.children[1].kind, 'figure');
+});
+
+test('scanTexDocument extracts all display math equations (env, \\[...\\], $$...$$) without false positives on inline math or \\\\[6pt]', () => {
+  const tex = [
+    '\\section{Math}',
+    'Inline $a + b = c$ and line break\\\\[6pt] should be ignored.',
+    '\\begin{equation} E = mc^2 \\label{eq:single} \\end{equation}',
+    '\\begin{align*}',
+    '  x &= y + z \\\\[4pt]',
+    '  w &= u + v',
+    '\\end{align*}',
+    '\\[',
+    '  \\int_0^1 f(x)\\,dx = F(1) - F(0)',
+    '\\]',
+    '$$ \\alpha^2 + \\beta^2 = \\gamma^2 $$',
+    '% \\begin{equation} commented out \\end{equation}',
+  ].join('\n');
+  const scanned = scanTexDocument(tex, 'math.tex');
+  const eqs = scanned.sections.filter(s => s.kind === 'equation');
+  assert.equal(eqs.length, 4);
+  assert.equal(eqs[0].label, 'eq:single');
+  assert.equal(eqs[0].line, 3);
+  assert.equal(eqs[0].mathLatex, 'E = mc^2');
+
+  assert.equal(eqs[1].line, 4);
+  assert.match(eqs[1].mathLatex ?? '', /^\\begin\{aligned\}/);
+
+  assert.equal(eqs[2].line, 8);
+  assert.ok(eqs[2].mathLatex?.includes('\\int_0^1'));
+
+  assert.equal(eqs[3].line, 11);
+  assert.ok(eqs[3].mathLatex?.includes('\\alpha^2'));
+});
+
+test('findTexParagraphRange identifies prose paragraphs, math environments, display blocks, and list items', () => {
+  const tex = [
+    '\\section{Intro}',        // 1
+    'First line of para 1.',  // 2
+    'Second line of para 1.', // 3
+    'Third line of para 1.',  // 4
+    '',                       // 5
+    '\\begin{equation}',      // 6
+    '  a = b + c',            // 7
+    '\\end{equation}',        // 8
+    '',                       // 9
+    '\\begin{itemize}',       // 10
+    '  \\item First bullet',  // 11
+    '  continuation line',    // 12
+    '  \\item Second bullet', // 13
+    '\\end{itemize}',         // 14
+    '\\[',                    // 15
+    '  x = 1',                // 16
+    '\\]',                    // 17
+  ].join('\n');
+
+  assert.deepEqual(findTexParagraphRange(tex, 1), { startLine: 1, endLine: 1 });
+  assert.deepEqual(findTexParagraphRange(tex, 3), { startLine: 2, endLine: 4 });
+  assert.deepEqual(findTexParagraphRange(tex, 7), { startLine: 6, endLine: 8 });
+  assert.deepEqual(findTexParagraphRange(tex, 12), { startLine: 11, endLine: 12 });
+  assert.deepEqual(findTexParagraphRange(tex, 13), { startLine: 13, endLine: 13 });
+  assert.deepEqual(findTexParagraphRange(tex, 16), { startLine: 15, endLine: 17 });
 });
 
 test('findLatexHoverTarget detects citations, cross-references, and math spans', () => {

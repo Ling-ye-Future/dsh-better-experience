@@ -40,6 +40,7 @@ export {
   countTexWordsFallback,
   findLatexHoverTarget,
   findMathSpanAtOffset,
+  findTexParagraphRange,
   scanTexDocument,
 } from '../shared/tex-parser.js';
 export { parseBibFile } from '../shared/bib-parser.js';
@@ -56,6 +57,7 @@ export {
   forwardSyncTex,
   getSynctexCacheStats,
   inverseSyncTex,
+  mergeSyncTexRects,
   parseSynctexContent,
 } from './synctex.js';
 

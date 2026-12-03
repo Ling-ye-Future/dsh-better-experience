@@ -117,6 +117,33 @@ function formatViewportTransform(vp) {
   return `translate3d(${Math.round(vp.x)}px, ${Math.round(vp.y)}px, 0) scale(${vp.scale})`;
 }
 
+export const HUD_OVERLAY_SAFE_INSET = 56;
+
+export function computeFitViewport({
+  containerW,
+  containerH,
+  worldW = 640,
+  worldH = 320,
+  minScale = CANVAS_MIN_SCALE,
+  fitPadding = 12,
+  fitBottomInset = 0,
+}) {
+  const cw = containerW || worldW;
+  const ch = containerH || worldH;
+  const bottomInset = Math.max(0, Number(fitBottomInset) || 0);
+  const usableH = Math.max(120, ch - bottomInset);
+  const gw = Math.max(180, worldW);
+  const gh = Math.max(140, worldH);
+  const rawScale = Math.min(
+    (cw - fitPadding * 2) / gw,
+    (usableH - fitPadding * 2) / gh,
+  );
+  const scale = Number(Math.min(1, Math.max(Math.max(minScale, 0.45), rawScale)).toFixed(3));
+  const x = Math.round((cw - gw * scale) / 2);
+  const y = Math.round((usableH - gh * scale) / 2);
+  return { x, y, scale };
+}
+
 export function useCanvasViewport({
   shellRef,
   worldRef = null,
@@ -125,8 +152,10 @@ export function useCanvasViewport({
   minScale = CANVAS_MIN_SCALE,
   maxScale = CANVAS_MAX_SCALE,
   fitPadding = 12,
+  fitBottomInset = 0,
   autoFitKey = '',
   resetOnKeyChange = false,
+  suspendAutoFit = false,
   onBlankClick = null,
 }) {
   const [viewport, setViewport] = useState({ x: 0, y: 0, scale: 1 });
@@ -134,6 +163,9 @@ export function useCanvasViewport({
   const viewportRef = useRef(viewport);
   const panRef = useRef(null);
   const userAdjustedRef = useRef(false);
+  const suspendAutoFitRef = useRef(Boolean(suspendAutoFit));
+  suspendAutoFitRef.current = Boolean(suspendAutoFit);
+  const pendingAutoFitRef = useRef(false);
   const prevAutoFitKeyRef = useRef(autoFitKey);
   const suppressClickUntilRef = useRef(0);
   const wheelCommitTimerRef = useRef(null);
@@ -179,19 +211,16 @@ export function useCanvasViewport({
       commitViewport({ x: 0, y: 0, scale: 1 });
       return;
     }
-    const cw = el.clientWidth || worldW;
-    const ch = el.clientHeight || worldH;
-    const gw = Math.max(180, worldW);
-    const gh = Math.max(140, worldH);
-    const rawScale = Math.min(
-      (cw - fitPadding * 2) / gw,
-      (ch - fitPadding * 2) / gh,
-    );
-    const scale = Number(Math.min(1, Math.max(Math.max(minScale, 0.45), rawScale)).toFixed(3));
-    const x = Math.round((cw - gw * scale) / 2);
-    const y = Math.round((ch - gh * scale) / 2);
-    commitViewport({ x, y, scale });
-  }, [shellRef, worldW, worldH, fitPadding, minScale, commitViewport]);
+    commitViewport(computeFitViewport({
+      containerW: el.clientWidth,
+      containerH: el.clientHeight,
+      worldW,
+      worldH,
+      minScale,
+      fitPadding,
+      fitBottomInset,
+    }));
+  }, [shellRef, worldW, worldH, fitPadding, fitBottomInset, minScale, commitViewport]);
 
   useEffect(() => {
     if (resetOnKeyChange && prevAutoFitKeyRef.current !== autoFitKey) {
@@ -199,15 +228,32 @@ export function useCanvasViewport({
       userAdjustedRef.current = false;
     }
     if (!userAdjustedRef.current) {
-      fitView();
+      if (suspendAutoFitRef.current) {
+        pendingAutoFitRef.current = true;
+      } else {
+        pendingAutoFitRef.current = false;
+        fitView();
+      }
     }
   }, [autoFitKey, resetOnKeyChange, fitView]);
+
+  useEffect(() => {
+    if (!suspendAutoFit && pendingAutoFitRef.current && !userAdjustedRef.current) {
+      pendingAutoFitRef.current = false;
+      fitView();
+    }
+  }, [suspendAutoFit, fitView]);
 
   useEffect(() => {
     const el = shellRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return undefined;
     const ro = new ResizeObserver(() => {
-      if (!userAdjustedRef.current) fitView();
+      if (userAdjustedRef.current) return;
+      if (suspendAutoFitRef.current) {
+        pendingAutoFitRef.current = true;
+        return;
+      }
+      fitView();
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -464,6 +510,68 @@ export function resolveGroupParticipantSessionIds(groupNode, sessionUnits = []) 
   return matched.length > 0 ? matched : validIds;
 }
 
+export function resolveParticipantSessionBriefs(participantIds = [], sessionUnits = []) {
+  if (!Array.isArray(participantIds) || participantIds.length === 0 || !Array.isArray(sessionUnits) || sessionUnits.length === 0) {
+    return [];
+  }
+  const unitById = new Map();
+  for (const raw of sessionUnits) {
+    const u = raw?.unit || raw;
+    const uid = String(u?.id || raw?.id || raw?.sessionId || '').trim();
+    if (uid && !unitById.has(uid)) unitById.set(uid, u);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const rawId of participantIds) {
+    const sid = String(rawId ?? '').trim();
+    if (!sid || seen.has(sid)) continue;
+    const u = unitById.get(sid);
+    if (!u) continue;
+    seen.add(sid);
+    out.push({
+      id: sid,
+      title: cleanDisplayTitle(u.title) || sid.slice(0, 8),
+      workspaceLabel: String(u.workspaceLabel || '').trim(),
+      isCurrent: Boolean(u.isCurrent),
+      isLive: u.isLive !== false,
+      isTurnActive: Boolean(u.isTurnActive),
+    });
+  }
+  return out;
+}
+
+export function LinkedSessionChips({ t, sessions = [] }) {
+  if (!Array.isArray(sessions) || sessions.length === 0) return null;
+  return (
+    <div className="dad-hud-linked-sessions" data-linked-sessions-strip="true">
+      <span className="dad-hud-linked-label">{t('orchHudLinkedSessions')}：</span>
+      <div className="dad-hud-linked-chips">
+        {sessions.map((s) => {
+          const dotTone = s.isTurnActive ? 'pass' : (s.isLive ? 'accent' : 'idle');
+          return (
+            <span
+              key={s.id}
+              className="dad-hud-session-chip"
+              data-current={String(Boolean(s.isCurrent))}
+              data-session-id={s.id}
+              title={s.workspaceLabel ? `[${s.workspaceLabel}] ${s.title}` : s.title}
+            >
+              <span className="dad-sdot" data-tone={dotTone} />
+              {s.workspaceLabel && (
+                <span className="dad-hud-session-ws">[{s.workspaceLabel}]</span>
+              )}
+              <span className="dad-truncate">{s.title}</span>
+              {s.isCurrent && (
+                <span className="dad-hud-session-cur">{t('sessionPickerCurrentTag')}</span>
+              )}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Produces a deterministic, cross-session-identical ordered list of participating main session units
  * whenever a multi-main-session converged group chat exists.
@@ -472,6 +580,7 @@ export function resolveCanonicalSessionUnits({
   sessionId = '',
   mainInfo = null,
   triggerItems = [],
+  allTriggerItems = null,
   sidechats = [],
   subagents = [],
   superviseState = null,
@@ -615,6 +724,8 @@ export function resolveCanonicalSessionUnits({
     },
   } : null;
 
+  const effectiveTriggerPool = Array.isArray(allTriggerItems) ? allTriggerItems : triggerItems;
+
   const units = [];
   for (const sid of orderedIds) {
     if (selfUnit && sid === selfUnit.id) {
@@ -635,6 +746,12 @@ export function resolveCanonicalSessionUnits({
           && !isGroupConverged(g, { peerMains, canonicalUnits: canonicalMainSessions }),
       ),
     );
+    const peerTriggers = mergeCompanionById(
+      (src.companions?.triggers || []).map(normalizeTriggerEntry),
+      effectiveTriggerPool
+        .filter(tr => tr && tr.sessionId === sid)
+        .map(normalizeTriggerEntry),
+    );
     units.push({
       id: sid,
       isCurrent: Boolean(effectiveSessionId && sid === effectiveSessionId),
@@ -651,7 +768,7 @@ export function resolveCanonicalSessionUnits({
       botPending: Boolean(src.botPending),
       linkedDebateIds: resolveLinkedDebateIdsForSession(sid, src.linkedDebateIds),
       handoffReceipt: fallbackReceipt,
-      triggers: (src.companions?.triggers || []).map(normalizeTriggerEntry),
+      triggers: peerTriggers,
       sidechats: src.companions?.sidechats || [],
       subagents: src.companions?.subagents || [],
       groups: peerLocalGroups,
@@ -953,6 +1070,7 @@ export function buildOrchestrationModel({
   activeCollabId,
   activeAutoId,
   triggerItems = [],
+  allTriggerItems = null,
   groupItems = [],
   mainInfo,
   mainVerdict,
@@ -995,6 +1113,7 @@ export function buildOrchestrationModel({
     sessionId: effectiveSessionId,
     mainInfo,
     triggerItems: ownTriggersInput,
+    allTriggerItems: Array.isArray(allTriggerItems) ? allTriggerItems : triggerItems,
     sidechats,
     subagents,
     superviseState,
@@ -1020,10 +1139,14 @@ export function buildOrchestrationModel({
   const rawLocalSingleGroups = rawGroups.filter(g => !g.isConvergedHub);
   const rawConvergedGroups = rawGroups
     .filter(g => g.isConvergedHub)
-    .map(g => ({
-      ...g,
-      participantSessionIds: resolveGroupParticipantSessionIds(g, canonical.units),
-    }));
+    .map((g) => {
+      const participantSessionIds = resolveGroupParticipantSessionIds(g, canonical.units);
+      return {
+        ...g,
+        participantSessionIds,
+        participantSessions: resolveParticipantSessionBriefs(participantSessionIds, canonical.units),
+      };
+    });
 
   const toolBadges = summarizeToolTrail(mainInfo?.recentTools, 3);
   const fullToolBadges = summarizeToolTrail(mainInfo?.recentTools, 6);
@@ -1107,10 +1230,12 @@ export function buildOrchestrationModel({
   });
   const metroConvergedGroups = metroConvergedPart.visible.map((item) => {
     if (item.kind !== 'archive') return item;
+    const participantSessionIds = resolveGroupParticipantSessionIds(item, canonical.units);
     return {
       ...item,
       isConvergedArchive: true,
-      participantSessionIds: resolveGroupParticipantSessionIds(item, canonical.units),
+      participantSessionIds,
+      participantSessions: resolveParticipantSessionBriefs(participantSessionIds, canonical.units),
     };
   });
   const starfieldConvergedGroups = activeOnly
@@ -1654,6 +1779,7 @@ function OrchHudBar({
       className="dad-hud-bar"
       data-role={effectiveNode.role || 'main'}
       data-state={effectiveNode.visualState || 'main-idle'}
+      onPointerDown={e => e.stopPropagation()}
       onClick={e => e.stopPropagation()}
     >
       <div className="dad-space-between">
@@ -1704,6 +1830,10 @@ function OrchHudBar({
           effectiveNode.detail || effectiveNode.sub
         )}
       </div>
+
+      {Array.isArray(effectiveNode.participantSessions) && effectiveNode.participantSessions.length > 0 && (
+        <LinkedSessionChips t={t} sessions={effectiveNode.participantSessions} />
+      )}
 
       {isArchive && rawActiveNode.archivedItems.length > 1 && (
         <div className="dad-hud-archive-strip">
@@ -1808,7 +1938,16 @@ function buildDirect45HubPath(supExitX, sy, hubX, gy, ringRadius, supSafeRight) 
  * updates `transform: translate3d(x, y, 0) scale(s)` directly during gestures
  * via rAF coalescing without mutating layout width/height.
  */
-function PanZoomSvgFrame({ t, worldW, worldH, autoFitKey, onBlankClick, children }) {
+function PanZoomSvgFrame({
+  t,
+  worldW,
+  worldH,
+  autoFitKey,
+  fitBottomInset = HUD_OVERLAY_SAFE_INSET,
+  suspendAutoFit = false,
+  onBlankClick,
+  children,
+}) {
   const shellRef = useRef(null);
   const worldRef = useRef(null);
   const { viewport, isPanning, zoomBy, resetView, bindCanvasHandlers } = useCanvasViewport({
@@ -1817,7 +1956,9 @@ function PanZoomSvgFrame({ t, worldW, worldH, autoFitKey, onBlankClick, children
     worldW,
     worldH,
     fitPadding: 12,
+    fitBottomInset,
     autoFitKey,
+    suspendAutoFit,
     onBlankClick,
   });
 
@@ -1850,7 +1991,16 @@ function PanZoomSvgFrame({ t, worldW, worldH, autoFitKey, onBlankClick, children
   );
 }
 
-const MetroLineageStage = memo(function MetroLineageStage({ t, model, activeId, bindItemEvents, setLockedId, onOpenNode }) {
+const MetroLineageStage = memo(function MetroLineageStage({
+  t,
+  model,
+  activeId,
+  hoveredId = '',
+  lockedId = '',
+  bindItemEvents,
+  setLockedId,
+  onOpenNode,
+}) {
   const onBlankClick = useCallback(() => setLockedId(''), [setLockedId]);
 
   const metroLayout = useMemo(() => {
@@ -2191,17 +2341,46 @@ const MetroLineageStage = memo(function MetroLineageStage({ t, model, activeId, 
     hubX,
   } = metroLayout;
 
+  const explicitFocusId = lockedId || hoveredId || '';
+  const focusedHub = hasDownstreamHub && explicitFocusId
+    ? (laidDownstreamHubs.find(h => h.id === explicitFocusId) || null)
+    : null;
+  const focusedCorridor = hasMultiSessionConvergence && !focusedHub && explicitFocusId
+    ? (laidCorridors.find(cor => cor.mainNode.id === explicitFocusId) || null)
+    : null;
+  const hasSpotlight = Boolean(focusedHub || focusedCorridor);
+
+  const isCorridorLinked = (cor) => {
+    if (focusedHub) return focusedHub.participantIdSet.has(cor.id);
+    if (focusedCorridor) return focusedCorridor.id === cor.id;
+    return false;
+  };
+  const isCorridorDim = (cor) => hasSpotlight && !isCorridorLinked(cor);
+  const isHubLinked = (hub) => {
+    if (focusedHub) return focusedHub.id === hub.id;
+    if (focusedCorridor) return hub.participantIdSet.has(focusedCorridor.id);
+    return false;
+  };
+  const isHubDim = (hub) => hasSpotlight && !isHubLinked(hub);
+  const isConvEdgeSpotlight = (cor, hub) => {
+    if (focusedHub) return focusedHub.id === hub.id && hub.participantIdSet.has(cor.id);
+    if (focusedCorridor) return focusedCorridor.id === cor.id && hub.participantIdSet.has(cor.id);
+    return false;
+  };
+
   return (
     <PanZoomSvgFrame
       t={t}
       worldW={worldW}
       worldH={svgH}
       autoFitKey={`metro:${laidCorridors.length}:${Number(hasAnyLocalGroups)}:${laidDownstreamHubs.length}:${worldW}x${svgH}`}
+      suspendAutoFit={Boolean(hoveredId)}
       onBlankClick={onBlankClick}
     >
       <svg
         className="dad-metro-svg"
         data-multi-trunk={String(hasMultiSessionConvergence)}
+        data-spotlight-active={hasSpotlight ? 'true' : undefined}
         viewBox={`0 0 ${worldW} ${svgH}`}
         preserveAspectRatio="xMidYMid meet"
       >
@@ -2244,9 +2423,17 @@ const MetroLineageStage = memo(function MetroLineageStage({ t, model, activeId, 
           connectedHubGeos,
         }) => {
           const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
+          const corDim = isCorridorDim(cor);
+          const corSpot = hasSpotlight && isCorridorLinked(cor);
 
           return (
-            <g key={`cor_tracks_${cor.id}`}>
+            <g
+              key={`cor_tracks_${cor.id}`}
+              className="dad-metro-corridor-tracks"
+              data-corridor-id={cor.id}
+              data-dim={corDim ? 'true' : undefined}
+              data-spotlight={corSpot ? 'true' : undefined}
+            >
               {/* Left Feeder Tracks starting from feederDotX (text sits cleanly on the left with zero line overlap) */}
               {feederGeos.map(({ node, d }) => (
                 <path
@@ -2368,22 +2555,28 @@ const MetroLineageStage = memo(function MetroLineageStage({ t, model, activeId, 
                   data-animated={String(Boolean(cSup.isLive && cMain.isLive))}
                 />
               ) : (
-                connectedHubGeos.map(({ grp, bendX, d }) => (
-                  <path
-                    key={`conv_${cor.id}_${grp.id}`}
-                    d={d}
-                    className="dad-metro-track"
-                    data-route="direct-45"
-                    data-source-corridor={cor.id}
-                    data-target-hub={grp.id}
-                    data-bend-x={bendX}
-                    data-trunk={grp.isConvergedHub ? 'true' : undefined}
-                    data-role={grp.isConvergedHub || grp.isArchivedHub ? 'collab' : cSup.role}
-                    data-state={grp.isArchivedHub ? 'muted' : (grp.isConvergedHub ? grp.visualState : cMain.visualState)}
-                    data-dashed={String(Boolean(grp.isArchivedHub || (!cMain.isLive && !grp.isLive)))}
-                    data-animated={String(Boolean(!grp.isArchivedHub && (grp.isLive || cMain.peer?.isTurnActive)))}
-                  />
-                ))
+                connectedHubGeos.map(({ grp, bendX, d }) => {
+                  const edgeSpot = isConvEdgeSpotlight(cor, grp);
+                  const edgeDim = hasSpotlight && !edgeSpot;
+                  return (
+                    <path
+                      key={`conv_${cor.id}_${grp.id}`}
+                      d={d}
+                      className="dad-metro-track"
+                      data-route="direct-45"
+                      data-source-corridor={cor.id}
+                      data-target-hub={grp.id}
+                      data-bend-x={bendX}
+                      data-trunk={grp.isConvergedHub ? 'true' : undefined}
+                      data-role={grp.isConvergedHub || grp.isArchivedHub ? 'collab' : cSup.role}
+                      data-state={grp.isArchivedHub ? 'muted' : (grp.isConvergedHub ? grp.visualState : cMain.visualState)}
+                      data-dashed={String(Boolean(!edgeSpot && (grp.isArchivedHub || (!cMain.isLive && !grp.isLive))))}
+                      data-animated={String(Boolean(edgeSpot || (!grp.isArchivedHub && (grp.isLive || cMain.peer?.isTurnActive))))}
+                      data-spotlight={edgeSpot ? 'true' : undefined}
+                      data-dim={edgeDim ? 'true' : undefined}
+                    />
+                  );
+                })
               )}
 
               {/* Origin Terminal Ring when corridor has 0 triggers */}
@@ -2412,9 +2605,17 @@ const MetroLineageStage = memo(function MetroLineageStage({ t, model, activeId, 
           localGroupGeos,
         }) => {
           const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
+          const corDim = isCorridorDim(cor);
+          const corSpot = hasSpotlight && isCorridorLinked(cor);
 
           return (
-            <g key={`cor_stops_${cor.id}`}>
+            <g
+              key={`cor_stops_${cor.id}`}
+              className="dad-metro-corridor-stops"
+              data-corridor-id={cor.id}
+              data-dim={corDim ? 'true' : undefined}
+              data-spotlight={corSpot ? 'true' : undefined}
+            >
               {/* Feeder Stations (Bot / Patrol): Text placed to LEFT of ring so track never passes through text */}
               {feederGeos.map(({ node, fy }) => (
                 <g
@@ -2518,12 +2719,18 @@ const MetroLineageStage = memo(function MetroLineageStage({ t, model, activeId, 
                 tabIndex={0}
                 className="dad-metro-stop"
                 data-kind="main-hub"
+                data-session-id={cor.id}
                 data-role={cMain.role}
                 data-state={cMain.visualState}
                 data-current-session={String(Boolean(cor.isCurrent))}
                 data-active={String(activeId === cMain.id)}
+                data-spotlight={corSpot ? 'true' : undefined}
+                data-dim={corDim ? 'true' : undefined}
                 {...bindItemEvents(cMain, onOpenNode)}
               >
+                {corSpot && (
+                  <circle cx={mainX} cy={trunkY} r="16.5" className="dad-metro-spotlight-ring" />
+                )}
                 <rect
                   x={Math.round(mainX - mainPillW / 2)}
                   y={trunkY - 33}
@@ -2659,6 +2866,8 @@ const MetroLineageStage = memo(function MetroLineageStage({ t, model, activeId, 
         {laidDownstreamHubs.map((grp) => {
           const { gy, grpTitle, subText, grpPillW, isArchivedHub } = grp;
           const pillX = hubX + 20;
+          const hubSpot = hasSpotlight && isHubLinked(grp);
+          const hubDim = isHubDim(grp);
           return (
             <g
               key={grp.id}
@@ -2671,6 +2880,8 @@ const MetroLineageStage = memo(function MetroLineageStage({ t, model, activeId, 
               data-state={grp.visualState}
               data-converged={String(Boolean(grp.isConvergedHub))}
               data-active={String(activeId === grp.id)}
+              data-spotlight={hubSpot ? 'true' : undefined}
+              data-dim={hubDim ? 'true' : undefined}
               {...bindItemEvents(grp, onOpenNode)}
             >
               {grp.isConvergedHub && !isArchivedHub && (
@@ -3125,7 +3336,9 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
   }, [showGalaxyOverview, activeStarGroups, orderedSubsystems]);
 
   const worldW = orbitalSystem ? orbitalSystem.worldW : Math.max(420, stageSize.w || 580);
-  const worldH = orbitalSystem ? orbitalSystem.worldH : Math.max(276, stageSize.h || 292);
+  const worldH = orbitalSystem
+    ? orbitalSystem.worldH
+    : Math.max(220, (stageSize.h || 292) - HUD_OVERLAY_SAFE_INSET);
 
   const { viewport, isPanning, zoomBy, resetView, bindCanvasHandlers } = useCanvasViewport({
     shellRef,
@@ -3133,8 +3346,10 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
     worldW,
     worldH,
     fitPadding: showGalaxyOverview ? 16 : 12,
+    fitBottomInset: HUD_OVERLAY_SAFE_INSET,
     autoFitKey: `${showGalaxyOverview ? `galaxy:${activeStarGroups.length}` : `domain:${focusedSubsystem?.id || 'self'}`}:${worldW}x${worldH}:${orderedSubsystems.length}:${groups.length}`,
     resetOnKeyChange: true,
+    suspendAutoFit: Boolean(hoveredId),
     onBlankClick,
   });
 
@@ -3330,27 +3545,33 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
             ))}
 
             {/* Gravitational Arcs (Planet->Linked Suns & Planet->Moon) */}
-            {arcGeos.map(({ arc, d }, idx) => (
-              <path
-                key={arc.id}
-                d={d}
-                className="dad-syn-arc"
-                data-tier={arc.tier}
-                data-owner-planet={arc.ownerId}
-                data-target-sun={arc.sunId || undefined}
-                data-role={arc.role}
-                data-state={arc.visualState}
-                data-dashed={String(!arc.isLive)}
-                data-animated={String(Boolean(arc.isLive))}
-                data-dim={String(isArcDim(arc))}
-                style={{ stroke: `url(#${gradPrefix}-sem-${idx})` }}
-              />
-            ))}
+            {arcGeos.map(({ arc, d }, idx) => {
+              const arcDim = isArcDim(arc);
+              const arcSpot = Boolean((focusedSun || focusedPlanet) && !arcDim && arc.tier === 'planet');
+              return (
+                <path
+                  key={arc.id}
+                  d={d}
+                  className="dad-syn-arc"
+                  data-tier={arc.tier}
+                  data-owner-planet={arc.ownerId}
+                  data-target-sun={arc.sunId || undefined}
+                  data-role={arc.role}
+                  data-state={arc.visualState}
+                  data-dashed={String(!arc.isLive && !arcSpot)}
+                  data-animated={String(Boolean(arc.isLive || arcSpot))}
+                  data-dim={String(arcDim)}
+                  data-spotlight={arcSpot ? 'true' : undefined}
+                  style={{ stroke: `url(#${gradPrefix}-sem-${idx})` }}
+                />
+              );
+            })}
           </svg>
 
           {/* Multiple Converged Group Stars (Zero collapsing: every multi-session converged group renders as its own Sun!) */}
           {suns.map((sun) => {
             const dim = isSunDim(sun);
+            const spot = Boolean((focusedSun || focusedPlanet) && !dim);
             return (
               <button
                 key={sun.id}
@@ -3362,6 +3583,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
                 data-sun-id={sun.id}
                 data-active={String(activeId === sun.id)}
                 data-dim={String(dim)}
+                data-spotlight={spot ? 'true' : undefined}
                 style={{ left: `${sun.x}px`, top: `${sun.y}px` }}
                 {...bindItemEvents(sun.node, onOpenNode)}
               >
@@ -3379,6 +3601,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
           {/* Participating Main Session Planets (Shared single-node intersection + Double-click enters dedicated Star Domain!) */}
           {planets.map((pl) => {
             const dim = isPlanetDim(pl);
+            const spot = Boolean((focusedSun || focusedPlanet) && !dim);
             const planetEvents = bindItemEvents(pl.node, () => {
               onChangeFocusedDomainId?.(pl.sessionId);
               setLockedId('');
@@ -3396,6 +3619,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
                 data-current-session={String(Boolean(pl.isCurrent))}
                 data-active={String(activeId === pl.node.id)}
                 data-dim={String(dim)}
+                data-spotlight={spot ? 'true' : undefined}
                 title={`${pl.node.title} · ${t('orchDoubleClickDomainHint')}`}
                 style={{ left: `${pl.x}px`, top: `${pl.y}px` }}
                 {...planetEvents}
@@ -3675,6 +3899,8 @@ export function NovelOrchestrationSurface({
             t={t}
             model={model}
             activeId={selection.activeId}
+            hoveredId={selection.hoveredId}
+            lockedId={selection.lockedId}
             bindItemEvents={selection.bindItemEvents}
             setLockedId={selection.setLockedId}
             onOpenNode={onOpenNode}

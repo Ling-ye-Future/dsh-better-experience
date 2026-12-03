@@ -812,6 +812,43 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.ok(overviewJson.sessionOrchestration?.events?.some(e => e.kind === 'subagent-start'));
     assert.ok(overviewJson.sessionOrchestration?.events?.some(e => e.kind === 'sidechat-start' && e.unit === 'sidechat'));
 
+    // Verify `/agents-debate/api/rpc` `sessions-list` returns current + hint main sessions while excluding subagents & sidechats
+    let sessionsListStatus = 0;
+    let sessionsListBody = '';
+    const sessionsListPayload = JSON.stringify({
+      action: 'sessions-list',
+      sessionId: 'sess-e2e',
+      clientHints: [
+        { id: 'sess-peer-hint', title: '跨工作区协同会话', cwd: '/workspaces/peer-service', running: false, updatedAt: '2026-12-01T12:00:00Z' },
+        { id: 'sub-exp-1', title: '子代理', cwd: tmpCwd, origin: 'subagent', parentId: 'sess-e2e' },
+      ],
+    });
+    await rpcRoute.handler({
+      method: 'POST',
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(sessionsListPayload, 'utf8');
+      },
+    }, {
+      writeHead(status) { sessionsListStatus = status; },
+      end(chunk) { sessionsListBody = String(chunk || ''); },
+    });
+    assert.equal(sessionsListStatus, 200);
+    const sessionsListJson = JSON.parse(sessionsListBody);
+    assert.equal(sessionsListJson.ok, true);
+    assert.ok(Array.isArray(sessionsListJson.candidateMainSessions));
+    const candIds = sessionsListJson.candidateMainSessions.map(c => c.id);
+    assert.ok(candIds.includes('sess-e2e'));
+    assert.ok(candIds.includes('sess-peer-hint'));
+    assert.ok(!candIds.includes('sub-exp-1'));
+    assert.ok(!candIds.includes('side-qa-1'));
+    const selfCand = sessionsListJson.candidateMainSessions.find(c => c.id === 'sess-e2e');
+    assert.equal(selfCand?.isCurrent, true);
+    assert.equal(selfCand?.isSameWorkspace, true);
+    assert.ok(selfCand?.workspaceLabel);
+    const peerCand = sessionsListJson.candidateMainSessions.find(c => c.id === 'sess-peer-hint');
+    assert.equal(peerCand?.workspaceLabel, 'peer-service');
+    assert.equal(peerCand?.isSameWorkspace, false);
+
     // 3. Verify Multi-Main-Session Convergence UI across Collaboration setup/dispatch & all 5 Orchestration views (Metro, Sequencer, Sun-Earth-Moon Synapse & Graph, List)
     const multiSessionCandidates = [
       { id: 'sess-e2e', title: '重构支付网关', workspaceKey: 'ws_a1b2c3d4e5', workspaceLabel: 'ws-gateway', isCurrent: true, isSameWorkspace: true, isLive: true, isTurnActive: false, turnCount: 3 },
@@ -831,6 +868,89 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(multiPickerHtml, /当前工作区/);
     assert.match(multiPickerHtml, /其他工作区/);
     assert.match(multiPickerHtml, /订单清算服务/);
+
+    // Verify CollaborationView session picker renders distinct loading, error-retry, cached-error, and empty states
+    const zhLocale = JSON.parse(await readFile(path.join(pkgRoot, 'locale', 'zh.json'), 'utf8'));
+    const tPicker = k => zhLocale.ui[k] ?? k;
+    const baseCollabProps = {
+      t: tPicker,
+      busy: false,
+      currentSessionId: 'sess-e2e',
+      groupItems: [],
+      setupOpen: true,
+      setSetupOpen: () => {},
+      setupMode: 'tasks',
+      onSwitchSetupMode: () => {},
+      taskRows: [{ id: 'r1', task: '', showModel: false, route: '' }],
+      onUpdateTaskRow: () => {},
+      onAddTaskRow: () => {},
+      onRemoveTaskRow: () => {},
+      onToggleLinkedSession: () => {},
+      onRefreshCandidateSessions: () => {},
+      defaultOpenSessionPicker: true,
+      sharedGoalInput: '',
+      setSharedGoalInput: () => {},
+      setupMaxTurns: 6,
+      setSetupMaxTurns: () => {},
+      templates: [],
+      templateId: '',
+      onTemplateChange: () => {},
+      visibleRoles: [],
+      selectedRoleIds: [],
+      onToggleParticipantRole: () => {},
+      foldedCount: 0,
+      showAllRoles: false,
+      setShowAllRoles: () => {},
+      settings: {},
+      topicInput: '',
+      setTopicInput: () => {},
+      allModelOptions: [],
+      canStartCollabSetup: false,
+      onStartCollab: () => {},
+    };
+    const pickerLoadingHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.CollaborationView, {
+        ...baseCollabProps,
+        candidateMainSessions: [],
+        candidateSessionsLoading: true,
+        candidateSessionsError: '',
+      }),
+    );
+    assert.match(pickerLoadingHtml, /正在加载主会话…/);
+    assert.doesNotMatch(pickerLoadingHtml, /未发现可引入的主会话/);
+
+    const pickerErrorHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.CollaborationView, {
+        ...baseCollabProps,
+        candidateMainSessions: [],
+        candidateSessionsLoading: false,
+        candidateSessionsError: 'HTTP 500',
+      }),
+    );
+    assert.match(pickerErrorHtml, /主会话列表加载失败/);
+    assert.match(pickerErrorHtml, /重试/);
+    assert.doesNotMatch(pickerErrorHtml, /未发现可引入的主会话/);
+
+    const pickerCachedErrorHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.CollaborationView, {
+        ...baseCollabProps,
+        candidateMainSessions: multiSessionCandidates,
+        candidateSessionsLoading: false,
+        candidateSessionsError: 'HTTP 503',
+      }),
+    );
+    assert.match(pickerCachedErrorHtml, /主会话列表加载失败/);
+    assert.match(pickerCachedErrorHtml, /订单清算服务/);
+
+    const pickerEmptyHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.CollaborationView, {
+        ...baseCollabProps,
+        candidateMainSessions: [],
+        candidateSessionsLoading: false,
+        candidateSessionsError: '',
+      }),
+    );
+    assert.match(pickerEmptyHtml, /未发现可引入的主会话/);
 
     const convergedDebateRecord = {
       id: 'grp_converged_1',
@@ -990,6 +1110,77 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(convMetroHtml, /清算对账锁粒度评…|清算对账锁粒度评审/);
     assert.match(convMetroHtml, /死信队列重试策略/);
     assert.match(convMetroHtml, /汇聚 ×3/);
+    assert.match(convMetroHtml, /data-corridor-id="sess-e2e"/);
+    assert.match(convMetroHtml, /data-corridor-id="sess-peer-be"/);
+    assert.match(convMetroHtml, /data-corridor-id="sess-peer-ml"/);
+
+    // Verify buildOrchestrationModel backfills 2nd+ main session triggers from allTriggerItems AND builds participantSessions for converged hubs
+    const multiModel = loadedClientModule.buildOrchestrationModel({
+      t: tPicker,
+      sessionId: 'sess-e2e',
+      triggerItems: [
+        { id: 'tr_self', sessionId: 'sess-e2e', isPatrol: true, isBot: true, topic: '网关自动推进', patrolEnabled: true, patrolRunCount: 1, patrolMaxRuns: 10 },
+      ],
+      allTriggerItems: [
+        { id: 'tr_self', sessionId: 'sess-e2e', isPatrol: true, isBot: true, topic: '网关自动推进', patrolEnabled: true, patrolRunCount: 1, patrolMaxRuns: 10 },
+        { id: 'tr_ml_backfill', sessionId: 'sess-peer-ml', isPatrol: true, isBot: false, topic: '风控定时巡检', patrolEnabled: true, patrolRunCount: 3, patrolMaxRuns: 12 },
+      ],
+      groupItems: [convergedDebateRecord, feLocalGroupSummary],
+      mainInfo: multiSessionOrch.main,
+      mainVerdict: 'PASS',
+      mainStatusLabel: '运行中',
+      sidechats: multiSessionOrch.sidechats,
+      subagents: multiSessionOrch.subagents,
+      peerMains: multiSessionOrch.peerMains,
+      superviseState: { active: true, lastVerdict: 'PASS' },
+      activeVerdict: 'PASS',
+    });
+    const mlSubsys = multiModel.orderedSubsystems.find(s => s.id === 'sess-peer-ml');
+    assert.ok(mlSubsys?.triggers?.some(tr => tr.shortTitle === '风控定时巡检'), 'Peer session must backfill triggers from allTriggerItems');
+    const convHubNode = multiModel.metroConvergedGroups.find(g => g.group?.id === 'grp_converged_1');
+    assert.deepEqual(
+      Array.from(convHubNode?.participantSessions || [], s => s.id),
+      ['sess-e2e', 'sess-peer-be', 'sess-peer-ml'],
+      'Converged hub must carry ordered participantSessions briefs for HUD linked-session chips',
+    );
+    const linkedChipsHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.LinkedSessionChips, {
+        t: tPicker,
+        sessions: convHubNode.participantSessions,
+      }),
+    );
+    assert.match(linkedChipsHtml, /关联主会话/);
+    assert.match(linkedChipsHtml, /\[ws-gateway\]/);
+    assert.match(linkedChipsHtml, /重构支付网关/);
+    assert.match(linkedChipsHtml, /\[ws-OrderSvc\]/);
+    assert.match(linkedChipsHtml, /订单清算服务/);
+    assert.match(linkedChipsHtml, /\[ws-risk\]/);
+    assert.match(linkedChipsHtml, /风控评分模型/);
+
+    // Verify bottom HUD is positioned as an independent bottom overlay (never shrinking canvas on hover)
+    // and computeFitViewport centers content cleanly above the resting HUD safe inset
+    assert.match(clientCode, /\.dad-hud-bar\s*\{[^}]*position:\s*absolute[^}]*inset-block-end:\s*0/);
+    const fitWithoutInset = loadedClientModule.computeFitViewport({
+      containerW: 720,
+      containerH: 360,
+      worldW: 900,
+      worldH: 300,
+      fitPadding: 12,
+      fitBottomInset: 0,
+    });
+    const fitWithHudInset = loadedClientModule.computeFitViewport({
+      containerW: 720,
+      containerH: 360,
+      worldW: 900,
+      worldH: 300,
+      fitPadding: 12,
+      fitBottomInset: 56,
+    });
+    assert.ok(fitWithHudInset.y < fitWithoutInset.y, 'HUD bottom safe inset must shift resting diagram upward above the HUD');
+    assert.ok(
+      fitWithHudInset.y + 300 * fitWithHudInset.scale <= 360 - 56,
+      'Fitted diagram bottom must stay clear of the 56px bottom HUD safe inset',
+    );
 
     // Verify Option B centered subagent loop + Option A horizontal station ordering:
     // Main Hub < Subagent Loop Midpoint < Local Group Capsule < Supervisor Gate < Converged Hub!

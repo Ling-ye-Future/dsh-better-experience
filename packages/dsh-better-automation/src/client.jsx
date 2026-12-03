@@ -26,6 +26,8 @@ import { locateConversationCheckpoint } from './checkpoint-navigation.js';
 export { clearLocatedCheckpointFlash, locateConversationCheckpoint } from './checkpoint-navigation.js';
 import { AutomationConsoleView } from './ui/AutomationConsoleView.jsx';
 import { CollaborationView } from './ui/CollaborationView.jsx';
+export { CollaborationView } from './ui/CollaborationView.jsx';
+export { LinkedSessionChips, buildOrchestrationModel, computeFitViewport } from './ui/orch-views.jsx';
 import { OrchestrationView } from './ui/OrchestrationView.jsx';
 import { RolePresetsView } from './ui/RolePresetsView.jsx';
 import { SupervisorView } from './ui/SupervisorView.jsx';
@@ -524,6 +526,8 @@ export function DebateWorkbenchPanel({
   const t = typeof rawT === 'function' ? rawT : defaultTranslate;
   const cachedInit = sessionId ? overviewCacheBySession.get(sessionId) : null;
   const overviewSeqRef = useRef(0);
+  const candidateSessionsSeqRef = useRef(0);
+  const prevSessionIdRef = useRef(sessionId);
   const catalogFetchRef = useRef({ sessionId: '', inFlight: false, loaded: false });
   const clientSessionsSvc = readClientService(rootCtx, 'sessions') ?? readClientService(scope, 'sessions');
   const clientSidebarRight = readClientService(rootCtx, 'sidebarRight') ?? readClientService(scope, 'sidebarRight');
@@ -627,6 +631,11 @@ export function DebateWorkbenchPanel({
   const [candidateMainSessions, setCandidateMainSessions] = useState(
     () => (Array.isArray(initialCandidateMainSessions) ? initialCandidateMainSessions : []),
   );
+  const [candidateSessionsStatus, setCandidateSessionsStatus] = useState(() => ({
+    loading: false,
+    error: '',
+    loaded: Array.isArray(initialCandidateMainSessions) && initialCandidateMainSessions.length > 0,
+  }));
   const [pendingHandoffs, setPendingHandoffs] = useState(
     () => (Array.isArray(initialPendingHandoffs) ? initialPendingHandoffs : []),
   );
@@ -645,11 +654,24 @@ export function DebateWorkbenchPanel({
 
   const mountedRef = useRef(true);
   const lastSseAtRef = useRef(0);
+  const [clientSessionsRev, setClientSessionsRev] = useState(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  useEffect(() => {
+    if (typeof clientSessionsSvc?.list?.subscribe !== 'function') return undefined;
+    try {
+      const unsub = clientSessionsSvc.list.subscribe(() => {
+        if (mountedRef.current) setClientSessionsRev(r => r + 1);
+      });
+      return typeof unsub === 'function' ? unsub : undefined;
+    } catch {
+      return undefined;
+    }
+  }, [clientSessionsSvc]);
 
   const navigateTab = useCallback((nextTab) => {
     setSubTab((cur) => {
@@ -689,7 +711,7 @@ export function DebateWorkbenchPanel({
       if (!byId || typeof byId !== 'object') return [];
       const out = [];
       for (const row of Object.values(byId)) {
-        if (!row?.id || row.origin === 'subagent' || row.parentId) continue;
+        if (!row?.id || row.origin === 'subagent' || row.parentId || row.parentSessionId) continue;
         const title = String(row.displayTitle ?? row.title ?? '').trim();
         if (SIDECHAT_TITLE_PREFIX_RE.test(title)) continue;
         out.push({
@@ -699,14 +721,22 @@ export function DebateWorkbenchPanel({
           running: Boolean(row.running),
           origin: String(row.origin ?? ''),
           parentId: '',
+          updatedAt: String(row.updatedAt ?? row.lastActivityAt ?? '').trim(),
+          createdAt: String(row.createdAt ?? '').trim(),
         });
-        if (out.length >= 50) break;
       }
-      return out;
+      out.sort((a, b) => {
+        const aCur = a.id === sessionId ? 1 : 0;
+        const bCur = b.id === sessionId ? 1 : 0;
+        if (aCur !== bCur) return bCur - aCur;
+        if (a.running !== b.running) return a.running ? -1 : 1;
+        return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+      });
+      return out.slice(0, 50);
     } catch {
       return [];
     }
-  }, [clientSessionsSvc]);
+  }, [clientSessionsSvc, sessionId]);
 
   const collectClientCompanionHints = useCallback(() => {
     if (typeof clientSessionsSvc?.list?.getSnapshot !== 'function') return [];
@@ -715,20 +745,28 @@ export function DebateWorkbenchPanel({
       if (!byId || typeof byId !== 'object') return [];
       const out = [];
       for (const row of Object.values(byId)) {
-        if (!row?.id || row.origin !== 'subagent' || !row.parentId) continue;
+        if (!row?.id) continue;
+        const parentSession = String(row.parentId ?? row.parentSession ?? row.parentSessionId ?? '').trim();
+        if (!parentSession || (row.origin && row.origin !== 'subagent' && !parentSession)) continue;
+        if (row.origin !== 'subagent' && !parentSession) continue;
         const rawTitle = String(row.displayTitle ?? row.title ?? '').trim();
         const isSidechat = SIDECHAT_TITLE_PREFIX_RE.test(rawTitle);
         out.push({
           id: String(row.id),
-          parentSession: String(row.parentId),
+          parentSession,
           agentPreset: String(row.agentPreset ?? (isSidechat ? 'sidechat' : 'subagent')),
           isSidechat,
           title: isSidechat ? cleanClientSidechatTitle(rawTitle) : rawTitle,
           isTurnActive: Boolean(row.running),
+          updatedAt: String(row.updatedAt ?? row.lastActivityAt ?? row.createdAt ?? '').trim(),
         });
-        if (out.length >= 60) break;
       }
-      return out;
+      out.sort((a, b) => {
+        if (a.isTurnActive !== b.isTurnActive) return a.isTurnActive ? -1 : 1;
+        if (a.isSidechat !== b.isSidechat) return a.isSidechat ? -1 : 1;
+        return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      });
+      return out.slice(0, 120);
     } catch {
       return [];
     }
@@ -781,6 +819,7 @@ export function DebateWorkbenchPanel({
       if (data.sessionOrchestration) setSessionOrch(data.sessionOrchestration);
       if (Array.isArray(data.candidateMainSessions) && data.candidateMainSessions.length > 0) {
         setCandidateMainSessions(data.candidateMainSessions);
+        setCandidateSessionsStatus({ loading: false, error: '', loaded: true });
       }
       if (Array.isArray(data.pendingHandoffs)) setPendingHandoffs(data.pendingHandoffs);
       if (data.supervise) setSuperviseState(data.supervise);
@@ -857,6 +896,8 @@ export function DebateWorkbenchPanel({
 
   const handleRefreshCandidateSessions = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
+    const reqSeq = ++candidateSessionsSeqRef.current;
+    setCandidateSessionsStatus(prev => ({ ...prev, loading: true, error: '' }));
     try {
       const clientHints = collectClientSessionHints();
       const data = await callDebateRpc({
@@ -864,16 +905,26 @@ export function DebateWorkbenchPanel({
         sessionId,
         ...(clientHints.length > 0 ? { clientHints } : {}),
       }, betterSidebar);
-      if (mountedRef.current && Array.isArray(data.candidateMainSessions)) {
+      if (!mountedRef.current || reqSeq !== candidateSessionsSeqRef.current) return;
+      if (Array.isArray(data.candidateMainSessions)) {
         setCandidateMainSessions(data.candidateMainSessions);
       }
-    } catch {
-      // Keep cached session candidates on transient failure.
+      setCandidateSessionsStatus({ loading: false, error: '', loaded: true });
+    } catch (err) {
+      if (!mountedRef.current || reqSeq !== candidateSessionsSeqRef.current) return;
+      const errText = err instanceof Error && err.message ? err.message : t('sessionPickerLoadFailed');
+      setCandidateSessionsStatus(prev => ({ ...prev, loading: false, error: errText }));
     }
-  }, [sessionId, betterSidebar, collectClientSessionHints]);
+  }, [sessionId, betterSidebar, collectClientSessionHints, t]);
 
   useEffect(() => {
     const swr = sessionId ? overviewCacheBySession.get(sessionId) : null;
+    if (prevSessionIdRef.current !== sessionId) {
+      prevSessionIdRef.current = sessionId;
+      candidateSessionsSeqRef.current += 1;
+      setCandidateMainSessions([]);
+      setCandidateSessionsStatus({ loading: false, error: '', loaded: false });
+    }
     setBanner(null);
     setCustomNodePos({});
     setRecordsById({});
@@ -899,6 +950,27 @@ export function DebateWorkbenchPanel({
       void ensureCatalogLoaded();
     }
   }, [subTab, collabSetupOpen, autoSetupOpen, ensureCatalogLoaded]);
+
+  // Eagerly fetch candidate main sessions once user enters collaboration setup or auto-opens the picker.
+  useEffect(() => {
+    if (
+      (collabSetupOpen || autoOpenSessionPicker)
+      && sessionId
+      && !candidateSessionsStatus.loaded
+      && !candidateSessionsStatus.loading
+      && !candidateSessionsStatus.error
+    ) {
+      void handleRefreshCandidateSessions();
+    }
+  }, [
+    collabSetupOpen,
+    autoOpenSessionPicker,
+    sessionId,
+    candidateSessionsStatus.loaded,
+    candidateSessionsStatus.loading,
+    candidateSessionsStatus.error,
+    handleRefreshCandidateSessions,
+  ]);
 
   const groupItems = useMemo(() => recentDebates.filter(d => !d.isPatrol), [recentDebates]);
   const autoItems = useMemo(() => recentDebates.filter(d => d.isPatrol), [recentDebates]);
@@ -1810,6 +1882,7 @@ export function DebateWorkbenchPanel({
   }, [t, sessionId, clientSessionsSvc, rootCtx, scope]);
 
   const effectiveSessionOrch = useMemo(() => {
+    void clientSessionsRev;
     if (!sessionId || typeof clientSessionsSvc?.list?.getSnapshot !== 'function') {
       return sessionOrch;
     }
@@ -1818,59 +1891,90 @@ export function DebateWorkbenchPanel({
       if (!byId || typeof byId !== 'object') return sessionOrch;
 
       const sidechatsByParentId = new Map();
+      const subagentsByParentId = new Map();
       for (const row of Object.values(byId)) {
-        if (
-          row
-          && row.origin === 'subagent'
-          && row.parentId
-          && SIDECHAT_TITLE_PREFIX_RE.test(String(row.displayTitle || ''))
-        ) {
-          let bucket = sidechatsByParentId.get(row.parentId);
+        if (!row?.id) continue;
+        const parentId = String(row.parentId ?? row.parentSession ?? row.parentSessionId ?? '').trim();
+        if (!parentId) continue;
+        const rawTitle = String(row.displayTitle ?? row.title ?? '').trim();
+        const isSidechat = SIDECHAT_TITLE_PREFIX_RE.test(rawTitle);
+        if (isSidechat) {
+          let bucket = sidechatsByParentId.get(parentId);
           if (!bucket) {
             bucket = [];
-            sidechatsByParentId.set(row.parentId, bucket);
+            sidechatsByParentId.set(parentId, bucket);
           }
-          bucket.push(row);
+          bucket.push({ ...row, _rawTitle: rawTitle });
+        } else if (row.origin === 'subagent') {
+          let bucket = subagentsByParentId.get(parentId);
+          if (!bucket) {
+            bucket = [];
+            subagentsByParentId.set(parentId, bucket);
+          }
+          bucket.push({ ...row, _rawTitle: rawTitle });
         }
       }
-      if (sidechatsByParentId.size === 0) return sessionOrch;
+      if (sidechatsByParentId.size === 0 && subagentsByParentId.size === 0) return sessionOrch;
 
-      const mergeSidechatsForRoot = (rootSid, baseSides = [], baseSubs = []) => {
+      const mergeCompanionsForRoot = (rootSid, baseSides = [], baseSubs = []) => {
         if (!rootSid) return { sidechats: baseSides, subagents: baseSubs, changed: false };
-        const candidates = sidechatsByParentId.get(rootSid);
-        if (!candidates || candidates.length === 0) {
+        const sideCandidates = sidechatsByParentId.get(rootSid) || [];
+        const subCandidates = subagentsByParentId.get(rootSid) || [];
+        if (sideCandidates.length === 0 && subCandidates.length === 0) {
           return { sidechats: baseSides, subagents: baseSubs, changed: false };
         }
-        const seen = new Set(baseSides.map(sc => sc.id));
-        const coldExtras = [];
-        for (const row of candidates) {
-          if (!seen.has(row.id)) {
-            seen.add(row.id);
-            coldExtras.push({
+        const seenSide = new Set(baseSides.map(sc => sc.id));
+        const coldSideExtras = [];
+        for (const row of sideCandidates) {
+          if (!seenSide.has(row.id)) {
+            seenSide.add(row.id);
+            coldSideExtras.push({
               id: row.id,
               parentSession: rootSid,
               agentPreset: 'sidechat',
               delegationDepth: 1,
-              title: cleanClientSidechatTitle(row.displayTitle),
+              title: cleanClientSidechatTitle(row._rawTitle),
               isTurnActive: Boolean(row.running),
               turnCount: 0,
               lastEndReason: '',
               recentTools: [],
-              updatedAt: '',
+              updatedAt: String(row.updatedAt ?? row.createdAt ?? ''),
             });
           }
         }
-        if (coldExtras.length === 0) {
+
+        const filteredBaseSubs = baseSubs.filter(sub => !seenSide.has(sub.id));
+        const seenSub = new Set(filteredBaseSubs.map(sub => sub.id));
+        const coldSubExtras = [];
+        for (const row of subCandidates) {
+          if (!seenSide.has(row.id) && !seenSub.has(row.id)) {
+            seenSub.add(row.id);
+            coldSubExtras.push({
+              id: row.id,
+              parentSession: rootSid,
+              agentPreset: String(row.agentPreset || 'subagent'),
+              delegationDepth: 1,
+              title: row._rawTitle,
+              isTurnActive: Boolean(row.running),
+              turnCount: 0,
+              lastEndReason: '',
+              recentTools: [],
+              updatedAt: String(row.updatedAt ?? row.createdAt ?? ''),
+            });
+          }
+        }
+
+        if (coldSideExtras.length === 0 && coldSubExtras.length === 0 && filteredBaseSubs.length === baseSubs.length) {
           return { sidechats: baseSides, subagents: baseSubs, changed: false };
         }
         return {
-          sidechats: [...baseSides, ...coldExtras].slice(0, 12),
-          subagents: baseSubs.filter(sub => !seen.has(sub.id)),
+          sidechats: [...baseSides, ...coldSideExtras].slice(0, 12),
+          subagents: [...filteredBaseSubs, ...coldSubExtras].slice(0, 12),
           changed: true,
         };
       };
 
-      const ownMerged = mergeSidechatsForRoot(
+      const ownMerged = mergeCompanionsForRoot(
         sessionId,
         Array.isArray(sessionOrch?.sidechats) ? sessionOrch.sidechats : [],
         Array.isArray(sessionOrch?.subagents) ? sessionOrch.subagents : [],
@@ -1881,7 +1985,7 @@ export function DebateWorkbenchPanel({
         if (!Array.isArray(list) || list.length === 0) return list;
         return list.map((u) => {
           if (!u?.id) return u;
-          const m = mergeSidechatsForRoot(
+          const m = mergeCompanionsForRoot(
             u.id,
             Array.isArray(u.companions?.sidechats) ? u.companions.sidechats : [],
             Array.isArray(u.companions?.subagents) ? u.companions.subagents : [],
@@ -1913,7 +2017,7 @@ export function DebateWorkbenchPanel({
     } catch {
       return sessionOrch;
     }
-  }, [sessionOrch, sessionId, clientSessionsSvc]);
+  }, [sessionOrch, sessionId, clientSessionsSvc, clientSessionsRev]);
 
   const toggleMsgFold = useCallback((msgId, explicitFolded) => {
     setFoldedMsgIds(prev => ({
@@ -2117,6 +2221,8 @@ export function DebateWorkbenchPanel({
               : [{ id: `task_${Date.now()}`, task: '', showModel: false, route: '' }]
           ))}
           candidateMainSessions={candidateMainSessions}
+          candidateSessionsLoading={candidateSessionsStatus.loading}
+          candidateSessionsError={candidateSessionsStatus.error}
           onToggleLinkedSession={handleToggleLinkedSession}
           onRefreshCandidateSessions={handleRefreshCandidateSessions}
           defaultOpenSessionPicker={autoOpenSessionPicker}

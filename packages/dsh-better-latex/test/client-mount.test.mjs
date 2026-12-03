@@ -266,6 +266,14 @@ test('LaTeX workbench layout, search panel, and capture-phase zoom regressions',
   // Capture-phase Ctrl/Cmd+wheel zoom without visible guard
   assert.match(pdfSrc, /window\.addEventListener\('wheel',\s*onWheel,\s*\{\s*passive:\s*false,\s*capture:\s*true\s*\}\)/);
   assert.match(pdfSrc, /event\.stopPropagation\(\)/);
+
+  // Paragraph SyncTeX multi-rect highlight + Outline equation recognition & lazy KaTeX preview
+  assert.match(pdfSrc, /is-primary[\s\S]*is-paragraph/);
+  assert.match(editorSrc, /export function renderLatexMathToHtml/);
+  assert.match(editorSrc, /flashStartLine/);
+  assert.match(workbenchSrc, /case 'equation': return 'EQ'/);
+  assert.match(workbenchSrc, /filterEquations/);
+  assert.match(workbenchSrc, /dbl-outline-math-popover/);
 });
 
 test('PDF zoom accepts Ctrl/Cmd wheel with delta fallback and shares toolbar limits', async () => {
@@ -286,4 +294,50 @@ test('PDF zoom accepts Ctrl/Cmd wheel with delta fallback and shares toolbar lim
   assert.equal(pdfManualScale(3.45, 1), 3.5);
   assert.equal(pdfManualScale(0.32, -1), 0.32);
   assert.equal(pdfManualScale(3.9, 1), 3.9);
+});
+
+test('PDF text selection uses official pdfjs TextLayer, endOfContent stabilizer, and scoped drag shield', async () => {
+  const [pdfSrc, cssSrc, selSrc, localeZh, localeEn] = await Promise.all([
+    readFile(path.join(pkgRoot, 'src', 'client', 'pdf-viewer-chunk.tsx'), 'utf8'),
+    readFile(path.join(pkgRoot, 'src', 'client', 'better-latex.css'), 'utf8'),
+    readFile(path.join(pkgRoot, 'src', 'client', 'pdf-text-selection.ts'), 'utf8'),
+    readFile(path.join(pkgRoot, 'locale', 'zh.json'), 'utf8'),
+    readFile(path.join(pkgRoot, 'locale', 'en.json'), 'utf8'),
+  ]);
+
+  // Verify pdf-viewer-chunk migrated away from naive sans-serif span loop to pdfjsLib.TextLayer
+  assert.match(pdfSrc, /new\s+pdfjsLib\.TextLayer\(/);
+  assert.match(pdfSrc, /--scale-factor/);
+  assert.match(pdfSrc, /registerPdfTextLayerSelection\(/);
+  assert.match(pdfSrc, /shouldActivatePdfDragShield\(/);
+  assert.match(pdfSrc, /selectionchange/);
+  assert.match(pdfSrc, /copySelection/);
+  assert.doesNotMatch(pdfSrc, /span\.style\.fontFamily\s*=\s*['"]sans-serif['"]/);
+
+  // Verify official PDF.js TextLayer CSS rules are present
+  assert.match(cssSrc, /\.dbl-pdf-text-layer\s+\.endOfContent\b/);
+  assert.match(cssSrc, /\.dbl-pdf-text-layer\.selecting\s+\.endOfContent\b/);
+  assert.match(cssSrc, /\.hiddenCanvasElement\b/);
+  assert.match(cssSrc, /\.dbl-pdf-text-layer\s+br::selection/);
+
+  // Verify locale keys for Copy button exist in both zh & en
+  assert.equal(JSON.parse(localeZh).ui.copySelection, '复制');
+  assert.equal(JSON.parse(localeEn).ui.copySelection, 'Copy');
+
+  // Verify runtime helper behaviors via esbuild transform
+  const { code } = await transform(selSrc, { loader: 'ts', format: 'esm' });
+  const { normalizePdfSelectedText, shouldActivatePdfDragShield } = await import(
+    'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
+  );
+
+  assert.equal(normalizePdfSelectedText('hello\u0000 world  \r\n\r\n\r\nline 2\t '), 'hello world\n\nline 2');
+  assert.equal(normalizePdfSelectedText('   \u0000\n\r  '), '');
+
+  const insideNode = { id: 'span' };
+  const outsideNode = { id: 'external-tab' };
+  const mockShell = { contains: node => node === insideNode };
+  assert.equal(shouldActivatePdfDragShield({ target: insideNode }, mockShell), false);
+  assert.equal(shouldActivatePdfDragShield({ target: outsideNode }, mockShell), true);
+  assert.equal(shouldActivatePdfDragShield({ target: outsideNode }, null), true);
+  assert.equal(shouldActivatePdfDragShield({ target: null }, mockShell), true);
 });

@@ -3,7 +3,8 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
-import type { SyncTexForwardBox, SyncTexInverseTarget } from '../shared/types.js';
+import { findTexParagraphRange } from '../shared/tex-parser.js';
+import type { SyncTexForwardBox, SyncTexHighlightRect, SyncTexInverseTarget } from '../shared/types.js';
 import { toWorkspaceRelative } from './security.js';
 
 const execFileAsync = promisify(execFile);
@@ -36,6 +37,7 @@ export function getSynctexCacheStats(): { size: number; hits: number; misses: nu
 }
 
 interface ParsedSynctexBox {
+  kind: string;
   page: number;
   tag: number;
   line: number;
@@ -133,6 +135,7 @@ export function parseSynctexContent(rawText: string, cwd: string, syncDir: strin
     const topYBp = baselineYBp - Math.max(9, Math.abs(rawH * spToBp));
 
     boxes.push({
+      kind,
       page: currentPage,
       tag,
       line: lineNum,
@@ -193,6 +196,128 @@ async function loadParsedSynctex(cwd: string, pdfAbs: string): Promise<ParsedSyn
   return data;
 }
 
+async function readTexParagraphRangeSafe(
+  texAbs: string,
+  targetLine: number,
+): Promise<{ startLine: number; endLine: number }> {
+  const safeLine = Math.max(1, Math.floor(targetLine));
+  try {
+    const source = await readFile(texAbs, 'utf8');
+    return findTexParagraphRange(source, safeLine);
+  } catch {
+    return { startLine: safeLine, endLine: safeLine };
+  }
+}
+
+const SAME_COLUMN_GAP_BP = 14;
+const OVERSIZED_VBOX_BP = 90;
+
+/**
+ * Merge SyncTeX boxes into clean per-line/per-column highlight rectangles so two-column
+ * layouts never merge across the column gutter while marking cursor-line rects `primary`.
+ */
+export function mergeSyncTexRects(
+  boxes: Array<{ kind?: string; page: number; line?: number; x: number; y: number; width: number; height: number; primary?: boolean }>,
+  primaryLine?: number,
+): SyncTexHighlightRect[] {
+  if (boxes.length === 0) return [];
+  const nonContainer = boxes.filter(b => !(b.kind === '[' && b.height > OVERSIZED_VBOX_BP));
+  const working = nonContainer.length > 0 ? nonContainer : boxes;
+
+  const sorted = [...working].sort((a, b) => (
+    a.page - b.page
+    || a.y - b.y
+    || a.x - b.x
+  ));
+
+  const merged: SyncTexHighlightRect[] = [];
+  for (const box of sorted) {
+    const isPrimary = Boolean(box.primary || (primaryLine !== undefined && box.line === primaryLine));
+    const bx1 = Math.max(0, box.x);
+    const by1 = Math.max(0, box.y);
+    const bw = Math.max(8, box.width);
+    const bh = Math.max(10, box.height);
+    const bx2 = bx1 + bw;
+    const by2 = by1 + bh;
+
+    let hit: SyncTexHighlightRect | null = null;
+    for (let i = merged.length - 1; i >= 0; i -= 1) {
+      const cur = merged[i];
+      if (cur.page !== box.page) break;
+      const curY2 = cur.y + cur.height;
+      const centerDiff = Math.abs((cur.y + cur.height / 2) - (by1 + bh / 2));
+      const sameLine = Math.abs(cur.y - by1) <= Math.max(5, Math.min(cur.height, bh) * 0.55)
+        || (by1 < curY2 && cur.y < by2 && centerDiff <= Math.max(6, Math.min(cur.height, bh) * 0.65));
+      if (!sameLine) continue;
+
+      const curX2 = cur.x + cur.width;
+      const sameColumn = bx1 <= curX2 + SAME_COLUMN_GAP_BP && cur.x <= bx2 + SAME_COLUMN_GAP_BP;
+      if (!sameColumn) continue;
+
+      hit = cur;
+      break;
+    }
+
+    if (hit) {
+      const nextX1 = Math.min(hit.x, bx1);
+      const nextX2 = Math.max(hit.x + hit.width, bx2);
+      const nextY1 = Math.min(hit.y, by1);
+      const nextY2 = Math.max(hit.y + hit.height, by2);
+      hit.x = nextX1;
+      hit.y = nextY1;
+      hit.width = nextX2 - nextX1;
+      hit.height = nextY2 - nextY1;
+      if (isPrimary) hit.primary = true;
+    } else {
+      merged.push({
+        page: box.page,
+        x: bx1,
+        y: by1,
+        width: Math.max(24, bw),
+        height: Math.max(12, bh),
+        ...(isPrimary ? { primary: true } : {}),
+      });
+    }
+  }
+
+  // Final pass: clamp widths/heights for crisp visual highlight strips
+  return merged.map(r => ({
+    page: r.page,
+    x: r.x,
+    y: r.y,
+    width: Math.max(36, r.width),
+    height: Math.max(12, r.height),
+    ...(r.primary ? { primary: true } : {}),
+  }));
+}
+
+function parseSynctexViewCliBlocks(stdout: string): SyncTexHighlightRect[] {
+  const blocks = stdout.split(/(?=^Page:\d+)/m);
+  const raw: Array<{ page: number; x: number; y: number; width: number; height: number; primary: boolean }> = [];
+  for (const block of blocks) {
+    const pageM = /^Page:(\d+)/m.exec(block);
+    const hM = /^h:([-\d.]+)/m.exec(block) ?? /^x:([-\d.]+)/m.exec(block);
+    const vM = /^v:([-\d.]+)/m.exec(block) ?? /^y:([-\d.]+)/m.exec(block);
+    if (!pageM || !hM || !vM) continue;
+    const wM = /^W:([-\d.]+)/m.exec(block);
+    const heightM = /^H:([-\d.]+)/m.exec(block);
+    const page = Number.parseInt(pageM[1], 10);
+    const x = Number.parseFloat(hM[1]);
+    const v = Number.parseFloat(vM[1]);
+    const w = wM ? Math.max(24, Math.abs(Number.parseFloat(wM[1]))) : 180;
+    const h = heightM ? Math.max(12, Math.abs(Number.parseFloat(heightM[1]))) : 14;
+    raw.push({
+      page,
+      x: Math.max(0, x),
+      y: Math.max(0, v - h),
+      width: w,
+      height: h + 4,
+      primary: true,
+    });
+  }
+  return mergeSyncTexRects(raw);
+}
+
 export async function forwardSyncTex(opts: {
   cwd: string;
   pdfAbs: string;
@@ -203,73 +328,99 @@ export async function forwardSyncTex(opts: {
   column?: number;
 }): Promise<SyncTexForwardBox | null> {
   const col = Math.max(0, opts.column ?? 0);
+  const paraRange = await readTexParagraphRangeSafe(opts.texAbs, opts.line);
 
-  // 1. Try native `synctex view` CLI first
+  // 1. Prefer cached pure-Node .synctex.gz parser so we can gather ALL boxes across the full paragraph
+  //    in <1ms without spawning per-line subprocesses.
+  const parsed = await loadParsedSynctex(opts.cwd, opts.pdfAbs);
+  if (parsed) {
+    const targetNorm = opts.texRel.replaceAll('\\', '/').replace(/^\.\//, '').toLowerCase();
+    const matchingTags = new Set<number>();
+    for (const [tag, inputRel] of parsed.inputs.entries()) {
+      const norm = inputRel.replaceAll('\\', '/').replace(/^\.\//, '').toLowerCase();
+      if (norm === targetNorm || path.posix.basename(norm) === path.posix.basename(targetNorm)) {
+        matchingTags.add(tag);
+      }
+    }
+
+    if (matchingTags.size > 0) {
+      const paraBoxes: ParsedSynctexBox[] = [];
+      let closestLine = -1;
+      let closestDiff = Infinity;
+
+      for (const box of parsed.boxes) {
+        if (!matchingTags.has(box.tag)) continue;
+        if (box.line >= paraRange.startLine && box.line <= paraRange.endLine) {
+          paraBoxes.push(box);
+        }
+        const diff = Math.abs(box.line - opts.line);
+        if (diff < closestDiff) {
+          closestDiff = diff;
+          closestLine = box.line;
+        }
+      }
+
+      if (paraBoxes.length === 0 && closestLine > 0 && closestDiff <= 25) {
+        for (const box of parsed.boxes) {
+          if (matchingTags.has(box.tag) && box.line === closestLine) {
+            paraBoxes.push(box);
+          }
+        }
+      }
+
+      if (paraBoxes.length > 0) {
+        // Determine exact primary line inside paraBoxes (closest to opts.line)
+        let primaryLine = paraBoxes[0].line;
+        let bestPrimaryDiff = Infinity;
+        for (const b of paraBoxes) {
+          const d = Math.abs(b.line - opts.line);
+          if (d < bestPrimaryDiff) {
+            bestPrimaryDiff = d;
+            primaryLine = b.line;
+          }
+        }
+        const rects = mergeSyncTexRects(paraBoxes, primaryLine);
+        const anchor = rects.find(r => r.primary) ?? rects[0];
+        if (anchor) {
+          return {
+            pdfPath: opts.pdfRel,
+            page: anchor.page,
+            x: anchor.x,
+            y: anchor.y,
+            width: Math.max(40, anchor.width),
+            height: Math.max(12, anchor.height),
+            rects,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Fallback: native `synctex view` CLI (parse ALL output blocks, not just the first)
   try {
     const { stdout } = await execFileAsync(
       'synctex',
       ['view', '-i', `${opts.line}:${col}:${opts.texAbs}`, '-o', opts.pdfAbs],
       { cwd: opts.cwd, timeout: 5000, maxBuffer: 1024 * 1024 },
     );
-    const pageM = /^Page:(\d+)/m.exec(stdout);
-    const hM = /^h:([-\d.]+)/m.exec(stdout) ?? /^x:([-\d.]+)/m.exec(stdout);
-    const vM = /^v:([-\d.]+)/m.exec(stdout) ?? /^y:([-\d.]+)/m.exec(stdout);
-    const wM = /^W:([-\d.]+)/m.exec(stdout);
-    const heightM = /^H:([-\d.]+)/m.exec(stdout);
-    if (pageM && hM && vM) {
-      const page = Number.parseInt(pageM[1], 10);
-      const x = Number.parseFloat(hM[1]);
-      const v = Number.parseFloat(vM[1]);
-      const w = wM ? Math.max(24, Math.abs(Number.parseFloat(wM[1]))) : 180;
-      const h = heightM ? Math.max(12, Math.abs(Number.parseFloat(heightM[1]))) : 14;
+    const rects = parseSynctexViewCliBlocks(stdout);
+    const anchor = rects[0];
+    if (anchor) {
       return {
         pdfPath: opts.pdfRel,
-        page,
-        x: Math.max(0, x),
-        y: Math.max(0, v - h),
-        width: w,
-        height: h + 4,
+        page: anchor.page,
+        x: anchor.x,
+        y: anchor.y,
+        width: anchor.width,
+        height: anchor.height,
+        rects,
       };
     }
   } catch {
-    // `synctex` CLI missing or failed — fall back to pure Node .synctex.gz parser
+    // `synctex` CLI missing or failed
   }
 
-  // 2. Fallback: pure Node .synctex.gz parser
-  const parsed = await loadParsedSynctex(opts.cwd, opts.pdfAbs);
-  if (!parsed) return null;
-
-  const targetNorm = opts.texRel.replaceAll('\\', '/').replace(/^\.\//, '').toLowerCase();
-  const matchingTags = new Set<number>();
-  for (const [tag, inputRel] of parsed.inputs.entries()) {
-    const norm = inputRel.replaceAll('\\', '/').replace(/^\.\//, '').toLowerCase();
-    if (norm === targetNorm || path.posix.basename(norm) === path.posix.basename(targetNorm)) {
-      matchingTags.add(tag);
-    }
-  }
-  if (matchingTags.size === 0) return null;
-
-  let best: ParsedSynctexBox | null = null;
-  let bestLineDiff = Infinity;
-  for (const box of parsed.boxes) {
-    if (!matchingTags.has(box.tag)) continue;
-    const diff = Math.abs(box.line - opts.line);
-    if (diff < bestLineDiff) {
-      bestLineDiff = diff;
-      best = box;
-      if (diff === 0 && box.width >= 20) break;
-    }
-  }
-  if (!best || bestLineDiff > 25) return null;
-
-  return {
-    pdfPath: opts.pdfRel,
-    page: best.page,
-    x: best.x,
-    y: best.y,
-    width: Math.max(40, best.width),
-    height: Math.max(12, best.height),
-  };
+  return null;
 }
 
 export async function inverseSyncTex(opts: {
@@ -279,6 +430,8 @@ export async function inverseSyncTex(opts: {
   x: number;
   y: number;
 }): Promise<SyncTexInverseTarget | null> {
+  let baseTarget: SyncTexInverseTarget | null = null;
+
   // 1. Try native `synctex edit` CLI first
   try {
     const { stdout } = await execFileAsync(
@@ -292,7 +445,7 @@ export async function inverseSyncTex(opts: {
     if (inputM && lineM) {
       const rawInput = inputM[1].trim();
       const absInput = path.isAbsolute(rawInput) ? path.normalize(rawInput) : path.resolve(path.dirname(opts.pdfAbs), rawInput);
-      return {
+      baseTarget = {
         file: toWorkspaceRelative(opts.cwd, absInput),
         line: Math.max(1, Number.parseInt(lineM[1], 10) || 1),
         column: Math.max(1, Number.parseInt(colM?.[1] ?? '1', 10) || 1),
@@ -303,30 +456,41 @@ export async function inverseSyncTex(opts: {
   }
 
   // 2. Fallback: pure Node .synctex.gz parser
-  const parsed = await loadParsedSynctex(opts.cwd, opts.pdfAbs);
-  if (!parsed) return null;
+  if (!baseTarget) {
+    const parsed = await loadParsedSynctex(opts.cwd, opts.pdfAbs);
+    if (!parsed) return null;
 
-  let best: ParsedSynctexBox | null = null;
-  let bestScore = Infinity;
+    let best: ParsedSynctexBox | null = null;
+    let bestScore = Infinity;
 
-  for (const box of parsed.boxes) {
-    if (box.page !== opts.page) continue;
-    const dx = opts.x < box.x ? box.x - opts.x : opts.x > box.x + box.width ? opts.x - (box.x + box.width) : 0;
-    const dy = opts.y < box.y ? box.y - opts.y : opts.y > box.y + box.height ? opts.y - (box.y + box.height) : 0;
-    // Vertical line proximity carries higher weight than horizontal column offset
-    const score = dy * dy * 4 + dx * dx;
-    if (score < bestScore) {
-      bestScore = score;
-      best = box;
+    for (const box of parsed.boxes) {
+      if (box.page !== opts.page) continue;
+      if (box.kind === '[' && box.height > OVERSIZED_VBOX_BP) continue;
+      const dx = opts.x < box.x ? box.x - opts.x : opts.x > box.x + box.width ? opts.x - (box.x + box.width) : 0;
+      const dy = opts.y < box.y ? box.y - opts.y : opts.y > box.y + box.height ? opts.y - (box.y + box.height) : 0;
+      // Vertical line proximity carries higher weight than horizontal column offset
+      const score = dy * dy * 4 + dx * dx;
+      if (score < bestScore) {
+        bestScore = score;
+        best = box;
+      }
     }
+
+    if (!best) return null;
+    const fileRel = parsed.inputs.get(best.tag);
+    if (!fileRel) return null;
+    baseTarget = {
+      file: fileRel,
+      line: best.line,
+      column: 1,
+    };
   }
 
-  if (!best) return null;
-  const fileRel = parsed.inputs.get(best.tag);
-  if (!fileRel) return null;
+  const texAbs = path.resolve(opts.cwd, baseTarget.file);
+  const range = await readTexParagraphRangeSafe(texAbs, baseTarget.line);
   return {
-    file: fileRel,
-    line: best.line,
-    column: 1,
+    ...baseTarget,
+    startLine: range.startLine,
+    endLine: range.endLine,
   };
 }

@@ -127,7 +127,13 @@ export function LatexStudioWorkbench(props: {
   const [activeTabPath, setActiveTabPath] = useState<string>('');
   const activeTabPathRef = useRef<string>(activeTabPath);
   activeTabPathRef.current = activeTabPath;
-  const [pendingJump, setPendingJump] = useState<{ relPath: string; line: number; nonce: number } | null>(null);
+  const [pendingJump, setPendingJump] = useState<{
+    relPath: string;
+    line: number;
+    flashStartLine?: number;
+    flashEndLine?: number;
+    nonce: number;
+  } | null>(null);
 
   const [manualPdfPath, setManualPdfPath] = useState<string>('');
   const forwardPdfPathRef = useRef('');
@@ -273,7 +279,11 @@ export function LatexStudioWorkbench(props: {
     }
   }, [latexSlice.fileChangeRevision, latexSlice.lastChangedFiles, fetchTabFile]);
 
-  const openInStudioEditor = useCallback((rawFilePath: string, line?: number) => {
+  const openInStudioEditor = useCallback((
+    rawFilePath: string,
+    line?: number,
+    range?: { startLine?: number; endLine?: number },
+  ) => {
     const relPath = toRelativePath(rawFilePath, store.getEffectiveCwd());
     if (!relPath) return;
     if (/\.pdf$/i.test(relPath)) {
@@ -288,7 +298,13 @@ export function LatexStudioWorkbench(props: {
     setActiveTabPath(relPath);
     if (typeof line === 'number' && line >= 1) {
       jumpNonceRef.current += 1;
-      setPendingJump({ relPath, line, nonce: jumpNonceRef.current });
+      setPendingJump({
+        relPath,
+        line,
+        flashStartLine: range?.startLine,
+        flashEndLine: range?.endLine,
+        nonce: jumpNonceRef.current,
+      });
     }
     if (/\.(?:tex|ltx)$/i.test(relPath)) {
       void store.setActiveTexFile(relPath);
@@ -693,6 +709,8 @@ export function LatexStudioWorkbench(props: {
                       largeFile={activeTab.largeFile}
                       externalModified={activeTab.externalModified}
                       line={pendingJump?.relPath === activeTab.relPath ? pendingJump.line : undefined}
+                      flashStartLine={pendingJump?.relPath === activeTab.relPath ? pendingJump.flashStartLine : undefined}
+                      flashEndLine={pendingJump?.relPath === activeTab.relPath ? pendingJump.flashEndLine : undefined}
                       visible={visible && paneVis.editor}
                       toolbar="self"
                       onLineConsumed={handleLineConsumed}

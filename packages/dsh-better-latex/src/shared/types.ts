@@ -40,6 +40,7 @@ export type OutlineNodeKind =
   | 'paragraph'
   | 'figure'
   | 'table'
+  | 'equation'
   | 'todo';
 
 export interface OutlineNode {
@@ -49,6 +50,7 @@ export interface OutlineNode {
   file: string;
   line: number;
   label?: string;
+  mathLatex?: string;
   children: OutlineNode[];
 }
 
@@ -129,6 +131,15 @@ export interface WordCountResult {
   rawSummary?: string;
 }
 
+export interface SyncTexHighlightRect {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  primary?: boolean;
+}
+
 export interface SyncTexForwardBox {
   pdfPath: string;
   page: number;
@@ -136,12 +147,15 @@ export interface SyncTexForwardBox {
   y: number;
   width: number;
   height: number;
+  rects?: SyncTexHighlightRect[];
 }
 
 export interface SyncTexInverseTarget {
   file: string;
   line: number;
   column: number;
+  startLine?: number;
+  endLine?: number;
 }
 
 export interface WorkspaceLatexConfig {

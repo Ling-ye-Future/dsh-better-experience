@@ -5,6 +5,7 @@ import {
   CANVAS_MAX_SCALE,
   CANVAS_MIN_SCALE,
   CanvasViewportToolbar,
+  LinkedSessionChips,
   NovelOrchestrationSurface,
   OrchNodeActions,
   buildOrchestrationModel,
@@ -12,6 +13,8 @@ import {
   isNodeActionable,
   openOrchestrationNode,
   resolveCanonicalSessionUnits,
+  resolveGroupParticipantSessionIds,
+  resolveParticipantSessionBriefs,
   summarizeToolTrail,
 } from './orch-views.jsx';
 import {
@@ -83,6 +86,7 @@ function buildWorkflowGraph({
   activeCollabId,
   activeAutoId,
   triggerItems,
+  allTriggerItems = null,
   groupItems,
   mainInfo,
   mainVerdict,
@@ -306,6 +310,7 @@ function buildWorkflowGraph({
     sessionId,
     mainInfo,
     triggerItems,
+    allTriggerItems: Array.isArray(allTriggerItems) ? allTriggerItems : triggerItems,
     sidechats,
     subagents,
     superviseState,
@@ -334,13 +339,19 @@ function buildWorkflowGraph({
     const moonH = 48;
     const gap = 10;
 
+    const sunParticipantIds = resolveGroupParticipantSessionIds(convergedGrpNode, canonical.units);
+    const sunParticipantSessions = resolveParticipantSessionBriefs(sunParticipantIds, canonical.units);
     const totalMainCount = Math.max(
       Array.isArray(convergedGrpNode.group?.linkedSessionIds) ? convergedGrpNode.group.linkedSessionIds.length : 0,
+      sunParticipantIds.length,
       canonical.units.length,
     );
     const sunNode = {
       ...convergedGrpNode,
       orbitalTier: 'sun',
+      isConvergedHub: true,
+      participantSessionIds: sunParticipantIds,
+      participantSessions: sunParticipantSessions,
       sub: `${convergedGrpNode.sub} · ${t('orchConvergedHubBadge').replace('{count}', String(totalMainCount))}`,
       x: Math.round(cx - sunW / 2),
       y: Math.round(cy - sunH / 2),
@@ -531,6 +542,8 @@ function buildWorkflowGraph({
         id: `e_orb_sun_${placedPlanet.id}`,
         from: placedPlanet.id,
         to: sunNode.id,
+        ownerSessionId: placedPlanet.sessionId,
+        targetSunId: sunNode.id,
         role: 'collab',
         visualState: sunNode.visualState,
         tone: sunNode.gLive ? 'live' : 'accent',
@@ -575,12 +588,13 @@ function buildWorkflowGraph({
             const row = Math.floor(mIdx / cols);
             const mx = blockX + col * (moonW + gap);
             const my = topY + row * (moonH + gap);
-            orbitalNodes.push({ ...m, orbitalTier: 'moon', x: mx, y: my, w: moonW, h: moonH });
+            orbitalNodes.push({ ...m, orbitalTier: 'moon', ownerSessionId: placedPlanet.sessionId, x: mx, y: my, w: moonW, h: moonH });
             memberIds.push(m.id);
             orbitalEdges.push({
               id: `e_orb_moon_${m.id}`,
               from: placedPlanet.id,
               to: m.id,
+              ownerSessionId: placedPlanet.sessionId,
               role: m.role || 'subagent',
               visualState: m.visualState || 'muted',
               tone: m.tone || 'idle',
@@ -598,6 +612,7 @@ function buildWorkflowGraph({
       clusterPods.push({
         id: `pod_${placedPlanet.id}`,
         ownerId: placedPlanet.id,
+        sessionId: placedPlanet.sessionId,
         label: sys.label,
         isCurrent: sys.isCurrent,
         memberIds,
@@ -1042,6 +1057,7 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
   activeCollabId,
   activeAutoId,
   triggerItems,
+  allTriggerItems = null,
   groupItems,
   mainInfo,
   mainVerdict,
@@ -1074,6 +1090,10 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
   const [draggingNodeId, setDraggingNodeId] = useState('');
   const [localDragPos, setLocalDragPos] = useState(null);
   const [selectedNodeId, setSelectedNodeId] = useState('');
+  const [hoveredNodeId, setHoveredNodeId] = useState('');
+  const hoveredNodeIdRef = useRef(hoveredNodeId);
+  hoveredNodeIdRef.current = hoveredNodeId;
+  const pendingResizeFitRef = useRef(false);
 
   const shellRef = useRef(null);
   const stageRef = useRef(null);
@@ -1143,6 +1163,7 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
     activeCollabId,
     activeAutoId,
     triggerItems,
+    allTriggerItems,
     groupItems,
     mainInfo,
     mainVerdict,
@@ -1167,6 +1188,7 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
     activeCollabId,
     activeAutoId,
     triggerItems,
+    allTriggerItems,
     groupItems,
     mainInfo,
     mainVerdict,
@@ -1309,11 +1331,23 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect?.width || el.clientWidth;
       if (w > 120) setShellWidth(Math.round(w));
-      if (!userAdjustedRef.current && !hasCustomRef.current) fitView();
+      if (userAdjustedRef.current || hasCustomRef.current) return;
+      if (hoveredNodeIdRef.current) {
+        pendingResizeFitRef.current = true;
+        return;
+      }
+      fitView();
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, [fitView]);
+
+  useEffect(() => {
+    if (!hoveredNodeId && pendingResizeFitRef.current && !userAdjustedRef.current && !hasCustomRef.current) {
+      pendingResizeFitRef.current = false;
+      fitView();
+    }
+  }, [hoveredNodeId, fitView]);
 
   const nodeSignature = `${orientPrefix}${graph.nodes.map(n => n.id).join('|')}`;
   useEffect(() => {
@@ -1501,6 +1535,59 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
     () => graph.nodes.find(n => n.id === selectedNodeId) || null,
     [graph.nodes, selectedNodeId],
   );
+  const hoveredNode = useMemo(
+    () => (hoveredNodeId ? graph.nodes.find(n => n.id === hoveredNodeId) || null : null),
+    [graph.nodes, hoveredNodeId],
+  );
+  const inspectedNode = selectedNode
+    || (hoveredNode?.isConvergedHub && hoveredNode.participantSessions?.length > 0 ? hoveredNode : null);
+  const isHoverPreviewOnly = Boolean(!selectedNode && inspectedNode);
+
+  const explicitFocusNode = selectedNode || hoveredNode;
+  const focusedSun = Boolean(graph.orbitGuide && explicitFocusNode?.orbitalTier === 'sun')
+    ? explicitFocusNode
+    : null;
+  const focusedPlanet = Boolean(graph.orbitGuide && !focusedSun && explicitFocusNode?.orbitalTier === 'planet')
+    ? explicitFocusNode
+    : null;
+  const hasOrbitalSpotlight = Boolean(focusedSun || focusedPlanet);
+  const focusedSunParticipantSet = useMemo(
+    () => (focusedSun ? new Set(focusedSun.participantSessionIds || []) : null),
+    [focusedSun],
+  );
+
+  const isOrbitalSessionSpotlight = (sid) => {
+    if (!hasOrbitalSpotlight || !sid) return false;
+    if (focusedSun) return !focusedSunParticipantSet || focusedSunParticipantSet.size === 0 || focusedSunParticipantSet.has(sid);
+    if (focusedPlanet) return focusedPlanet.sessionId === sid;
+    return false;
+  };
+  const isOrbitalNodeSpotlight = (node) => {
+    if (!hasOrbitalSpotlight) return false;
+    if (node.orbitalTier === 'sun') {
+      if (focusedSun) return focusedSun.id === node.id;
+      if (focusedPlanet) {
+        const pIds = Array.isArray(node.participantSessionIds) ? node.participantSessionIds : [];
+        return pIds.length === 0 || pIds.includes(focusedPlanet.sessionId);
+      }
+      return false;
+    }
+    const sid = node.sessionId || node.ownerSessionId || '';
+    return isOrbitalSessionSpotlight(sid);
+  };
+  const isOrbitalNodeDim = node => hasOrbitalSpotlight && !isOrbitalNodeSpotlight(node);
+  const isOrbitalEdgeSpotlight = (edge) => {
+    if (!hasOrbitalSpotlight) return false;
+    if (focusedSun) {
+      if (edge.targetSunId) return edge.targetSunId === focusedSun.id && isOrbitalSessionSpotlight(edge.ownerSessionId);
+      return isOrbitalSessionSpotlight(edge.ownerSessionId);
+    }
+    if (focusedPlanet) {
+      return edge.ownerSessionId === focusedPlanet.sessionId;
+    }
+    return false;
+  };
+  const isOrbitalEdgeDim = edge => hasOrbitalSpotlight && !isOrbitalEdgeSpotlight(edge);
 
   const openNodeTarget = node => openOrchestrationNode(node, {
     onOpenAuto,
@@ -1566,6 +1653,8 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
           {graph.edges.map((edge) => {
             const d = computeEdgePath(edge, resolvedRects, vertical);
             if (!d) return null;
+            const edgeSpot = isOrbitalEdgeSpotlight(edge);
+            const edgeDim = isOrbitalEdgeDim(edge);
             return (
               <path
                 key={edge.id}
@@ -1575,28 +1664,38 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
                 data-role={edge.role || 'main'}
                 data-state={edge.visualState || 'muted'}
                 data-tone={edge.tone || 'idle'}
-                data-dashed={String(Boolean(edge.dashed))}
-                data-animated={String(Boolean(edge.animated))}
+                data-dashed={String(Boolean(!edgeSpot && edge.dashed))}
+                data-animated={String(Boolean(edgeSpot || edge.animated))}
+                data-spotlight={edgeSpot ? 'true' : undefined}
+                data-dim={edgeDim ? 'true' : undefined}
               />
             );
           })}
         </svg>
 
-        {(resolvedRects.pods || []).map(pod => (
-          <div
-            key={pod.id}
-            className="dad-wf-cluster-pod"
-            data-current={String(Boolean(pod.isCurrent))}
-            style={{ left: pod.x, top: pod.y, width: pod.w, height: pod.h }}
-          >
-            <span className="dad-wf-cluster-label">{pod.label}</span>
-          </div>
-        ))}
+        {(resolvedRects.pods || []).map((pod) => {
+          const podSpot = hasOrbitalSpotlight && isOrbitalSessionSpotlight(pod.sessionId);
+          const podDim = hasOrbitalSpotlight && !podSpot;
+          return (
+            <div
+              key={pod.id}
+              className="dad-wf-cluster-pod"
+              data-current={String(Boolean(pod.isCurrent))}
+              data-spotlight={podSpot ? 'true' : undefined}
+              data-dim={podDim ? 'true' : undefined}
+              style={{ left: pod.x, top: pod.y, width: pod.w, height: pod.h }}
+            >
+              <span className="dad-wf-cluster-label">{pod.label}</span>
+            </div>
+          );
+        })}
 
         {graph.nodes.map((node) => {
           const rect = resolvedRects.map.get(node.id) || node;
           const actionable = isNodeActionable(node);
           const ports = node.ports || {};
+          const nodeSpot = isOrbitalNodeSpotlight(node);
+          const nodeDim = isOrbitalNodeDim(node);
           return (
             <div
               key={node.id}
@@ -1609,8 +1708,12 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
               data-placeholder={node.placeholder ? 'true' : undefined}
               data-current={String(Boolean(node.current))}
               data-selected={String(selectedNodeId === node.id)}
+              data-spotlight={nodeSpot ? 'true' : undefined}
+              data-dim={nodeDim ? 'true' : undefined}
               data-dragging={String(draggingNodeId === node.id)}
               style={{ left: rect.x, top: rect.y, width: node.w, height: node.h }}
+              onMouseEnter={() => { if (!draggingNodeId) setHoveredNodeId(node.id); }}
+              onMouseLeave={() => setHoveredNodeId(prev => (prev === node.id ? '' : prev))}
               onPointerDown={ev => startNodeInteraction(ev, node, rect)}
               onDoubleClick={() => openNodeTarget(node)}
             >
@@ -1653,44 +1756,50 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
         })}
       </div>
 
-      {selectedNode && (
+      {inspectedNode && (
         <div
           className="dad-wf-inspector"
-          data-role={selectedNode.role || 'main'}
-          data-state={selectedNode.visualState || 'muted'}
+          data-role={inspectedNode.role || 'main'}
+          data-state={inspectedNode.visualState || 'muted'}
+          data-hover-preview={isHoverPreviewOnly ? 'true' : undefined}
           onPointerDown={e => e.stopPropagation()}
         >
           <div className="dad-space-between">
             <div className="dad-row-nowrap" style={{ flex: '1 1 auto' }}>
-              <span className="dad-sdot" data-tone={selectedNode.dotTone} />
-              <span className="dad-label dad-truncate">{selectedNode.title}</span>
+              <span className="dad-sdot" data-tone={inspectedNode.dotTone} />
+              <span className="dad-label dad-truncate">{inspectedNode.title}</span>
             </div>
 
-            <OrchNodeActions
-              t={t}
-              busy={busy}
-              node={selectedNode}
-              superviseState={superviseState}
-              onPatchPatrol={onPatchPatrol}
-              onContinueDebate={onContinueDebate}
-              onToggleSupervise={onToggleSupervise}
-              onAuditNow={onAuditNow}
-              onCancelPendingHandoff={onCancelPendingHandoff}
-              onCopyActionText={onCopyActionText}
-              onOpenNode={openNodeTarget}
-              onClose={() => setSelectedNodeId('')}
-            />
-          </div>
-          <div className="dad-subtle">
-            {selectedNode.countdownAt ? (
-              <>
-                <CountdownBadge targetAt={selectedNode.countdownAt} />
-                {selectedNode.countdownSuffix}
-              </>
-            ) : (
-              selectedNode.detail
+            {!isHoverPreviewOnly && (
+              <OrchNodeActions
+                t={t}
+                busy={busy}
+                node={inspectedNode}
+                superviseState={superviseState}
+                onPatchPatrol={onPatchPatrol}
+                onContinueDebate={onContinueDebate}
+                onToggleSupervise={onToggleSupervise}
+                onAuditNow={onAuditNow}
+                onCancelPendingHandoff={onCancelPendingHandoff}
+                onCopyActionText={onCopyActionText}
+                onOpenNode={openNodeTarget}
+                onClose={() => setSelectedNodeId('')}
+              />
             )}
           </div>
+          <div className="dad-subtle">
+            {inspectedNode.countdownAt ? (
+              <>
+                <CountdownBadge targetAt={inspectedNode.countdownAt} />
+                {inspectedNode.countdownSuffix}
+              </>
+            ) : (
+              inspectedNode.detail
+            )}
+          </div>
+          {Array.isArray(inspectedNode.participantSessions) && inspectedNode.participantSessions.length > 0 && (
+            <LinkedSessionChips t={t} sessions={inspectedNode.participantSessions} />
+          )}
         </div>
       )}
     </div>
@@ -1756,9 +1865,13 @@ export const OrchestrationView = memo(function OrchestrationView({
 
   const mainInfo = sessionOrch?.main || null;
   const effectiveSessionId = sessionId || mainInfo?.id || '';
+  const allTriggerItems = useMemo(
+    () => recentDebates.filter(d => d.isPatrol),
+    [recentDebates],
+  );
   const triggerItems = useMemo(
-    () => recentDebates.filter(d => d.isPatrol && (!d.sessionId || !effectiveSessionId || d.sessionId === effectiveSessionId)),
-    [recentDebates, effectiveSessionId],
+    () => allTriggerItems.filter(d => (!d.sessionId || !effectiveSessionId || d.sessionId === effectiveSessionId)),
+    [allTriggerItems, effectiveSessionId],
   );
   const clusterSessionIds = useMemo(() => {
     const ids = new Set();
@@ -1866,6 +1979,7 @@ export const OrchestrationView = memo(function OrchestrationView({
       activeCollabId,
       activeAutoId,
       triggerItems,
+      allTriggerItems,
       groupItems,
       mainInfo,
       mainVerdict,
@@ -1892,6 +2006,7 @@ export const OrchestrationView = memo(function OrchestrationView({
     activeCollabId,
     activeAutoId,
     triggerItems,
+    allTriggerItems,
     groupItems,
     mainInfo,
     mainVerdict,
@@ -2098,6 +2213,7 @@ export const OrchestrationView = memo(function OrchestrationView({
           activeCollabId={activeCollabId}
           activeAutoId={activeAutoId}
           triggerItems={triggerItems}
+          allTriggerItems={allTriggerItems}
           groupItems={groupItems}
           mainInfo={mainInfo}
           mainVerdict={mainVerdict}

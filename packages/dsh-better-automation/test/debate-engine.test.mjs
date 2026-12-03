@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -1277,6 +1277,128 @@ test('Multi-main-session orchestration discovers hot/cold cross-workspace sessio
     );
     assert.equal(updatedInBe.handoffReceipts?.['sess-be']?.status, 'delivered');
     assert.equal(updatedInBe.handoffReceipts?.['sess-be']?.flushedFromQueue, true);
+  } finally {
+    runtime.debateEngine.disposeAll();
+    runtime.supervisorEngine.disposeAll();
+    runtime.sseHub.closeAll();
+    await rm(globalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(baseTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('Same-workspace multi-main-session orchestration preserves 2nd+ session upstream triggers & sidechats beyond 15 workspace records', async () => {
+  const baseTmp = await mkdtemp(path.join(os.tmpdir(), 'dad-samews-multi-'));
+  const globalDir = path.join(baseTmp, 'global-data');
+  const wsShared = path.join(baseTmp, 'shared-repo');
+  await mkdir(path.join(wsShared, '.agents', 'debate', 'debates'), { recursive: true });
+  await mkdir(globalDir, { recursive: true });
+
+  const persistedHeaders = new Map([
+    ['sess-main-1', { id: 'sess-main-1', cwd: wsShared, origin: 'main', title: '主会话一 · 接口重构' }],
+    ['sess-main-2', { id: 'sess-main-2', cwd: wsShared, origin: 'main', title: '主会话二 · 数据迁移' }],
+    ['side-main-1', { id: 'side-main-1', cwd: wsShared, origin: 'subagent', parentSession: 'sess-main-1', title: 'Side: 主一旁路核对' }],
+    ['side-main-2', { id: 'side-main-2', cwd: wsShared, origin: 'subagent', parentSessionId: 'sess-main-2', title: 'Side: 主二迁移核查' }],
+  ]);
+
+  const liveSessions = new Map([
+    ['sess-main-1', { header: persistedHeaders.get('sess-main-1'), snapshotEvents: () => [] }],
+    ['sess-main-2', { header: persistedHeaders.get('sess-main-2'), snapshotEvents: () => [] }],
+    ['side-main-1', { header: persistedHeaders.get('side-main-1'), snapshotEvents: () => [] }],
+  ]);
+
+  const ctx = {
+    get(name) {
+      if (name === 'sessions') return liveSessions;
+      if (name === 'workspaceRegistry') {
+        return {
+          list: () => [{ id: 'shared', path: wsShared, title: 'SharedRepo', sessions: [...persistedHeaders.keys()] }],
+        };
+      }
+      if (name === 'sessionPersistence') {
+        return {
+          async stat(id) {
+            const h = persistedHeaders.get(id);
+            return h ? { header: h } : null;
+          },
+          async open(id) {
+            const h = persistedHeaders.get(id);
+            return { header: h || null, async read() { return { events: [] }; }, async close() {} };
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+
+  const runtime = createHostRuntime(ctx, { globalDir });
+  try {
+    const { saveDebateRecord } = await import('../src/storage.js');
+    // Write patrol records for BOTH main sessions first (older mtime), then 18 newer normal debates so >15 records exist!
+    await saveDebateRecord(wsShared, {
+      id: 'patrol_m1',
+      sessionId: 'sess-main-1',
+      topic: '主一自动推进单测',
+      phase: 'waiting_patrol',
+      patrol: { enabled: true, trigger: 'turn_end', runCount: 1, maxRuns: 10 },
+      updatedAt: '2026-12-01T08:00:00Z',
+    });
+    await saveDebateRecord(wsShared, {
+      id: 'patrol_m2',
+      sessionId: 'sess-main-2',
+      topic: '主二定时巡检迁移进度',
+      phase: 'waiting_patrol',
+      patrol: { enabled: true, trigger: 'timer', intervalMinutes: 30, runCount: 2, maxRuns: 12 },
+      updatedAt: '2026-12-01T08:05:00Z',
+    });
+
+    for (let i = 0; i < 16; i += 1) {
+      await saveDebateRecord(wsShared, {
+        id: `filler_grp_${i}`,
+        sessionId: 'sess-main-1',
+        topic: `日常讨论 ${i}`,
+        phase: 'completed',
+        updatedAt: `2026-12-01T09:${String(i).padStart(2, '0')}:00Z`,
+      });
+    }
+
+    const convergedRec = {
+      id: 'grp_shared_conv',
+      sessionId: 'sess-main-1',
+      topic: '接口与迁移联合对齐',
+      phase: 'completed',
+      linkedSessionIds: ['sess-main-1', 'sess-main-2'],
+      participants: [
+        { id: 'agent1', linkedSessionId: 'sess-main-1', sessionTitle: '主会话一 · 接口重构', workspaceLabel: 'SharedRepo' },
+        { id: 'agent2', linkedSessionId: 'sess-main-2', sessionTitle: '主会话二 · 数据迁移', workspaceLabel: 'SharedRepo' },
+      ],
+      updatedAt: '2026-12-01T10:00:00Z',
+    };
+    await saveDebateRecord(wsShared, convergedRec);
+
+    // Simulate overview passing a truncated 15-item recentDebates slice that omitted patrol_m2!
+    const orch = await runtime.buildSessionOrchestration('sess-main-1', {
+      cwd: wsShared,
+      recentDebates: [convergedRec],
+    });
+    assert.deepEqual(orch.canonicalMainSessions.map(u => u.id), ['sess-main-1', 'sess-main-2']);
+    const unit1 = orch.canonicalMainSessions[0];
+    const unit2 = orch.canonicalMainSessions[1];
+    assert.ok(unit1.companions.triggers.some(tr => tr.id === 'patrol_m1'), '1st main session keeps its upstream trigger');
+    assert.ok(unit2.companions.triggers.some(tr => tr.id === 'patrol_m2'), '2nd main session must also load its upstream trigger');
+    assert.ok(unit1.companions.sidechats.some(sc => sc.id === 'side-main-1'), '1st main session keeps its sidechat');
+    assert.ok(unit2.companions.sidechats.some(sc => sc.id === 'side-main-2'), '2nd main session must also discover its cold sidechat');
+
+    // Live SSE sync refresh must preserve & refresh 2nd main session triggers too!
+    runtime.debateEngine.patrolRecords.set('patrol_m2_live', {
+      id: 'patrol_m2_live',
+      sessionId: 'sess-main-2',
+      topic: '主二实时追加Bot',
+      phase: 'waiting_patrol',
+      patrol: { enabled: true, trigger: 'turn_end', runCount: 0, maxRuns: 8 },
+    });
+    const syncOrch = runtime.getSyncSessionOrchestration('sess-main-1');
+    const syncUnit2 = syncOrch.canonicalMainSessions.find(u => u.id === 'sess-main-2');
+    assert.ok(syncUnit2?.companions?.triggers?.some(tr => tr.id === 'patrol_m2_live'));
   } finally {
     runtime.debateEngine.disposeAll();
     runtime.supervisorEngine.disposeAll();

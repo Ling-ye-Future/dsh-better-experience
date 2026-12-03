@@ -494,6 +494,22 @@ function mapDiagnosticsToCodeMirror(
   return out;
 }
 
+export function renderLatexMathToHtml(latex: string, displayMode = true): string | null {
+  const clean = String(latex ?? '').trim();
+  if (!clean) return null;
+  try {
+    ensureStyles('dsh-better-latex-katex', katexCss);
+    return katex.renderToString(clean, {
+      displayMode,
+      throwOnError: false,
+      strict: 'ignore',
+      trust: false,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export function LatexCodeEditor(props: {
   store: SessionLatexStore;
   scope: { sessionId?: string; cwd?: string };
@@ -506,6 +522,8 @@ export function LatexCodeEditor(props: {
   externalModified?: boolean;
   line?: number;
   lineEnd?: number;
+  flashStartLine?: number;
+  flashEndLine?: number;
   onLineConsumed?: () => void;
   toolbar?: 'self' | 'host';
   visible?: boolean;
@@ -529,6 +547,8 @@ export function LatexCodeEditor(props: {
     externalModified = false,
     line,
     lineEnd,
+    flashStartLine,
+    flashEndLine,
     onLineConsumed,
     toolbar,
     visible,
@@ -868,15 +888,22 @@ export function LatexCodeEditor(props: {
   useEffect(() => {
     const view = viewRef.current;
     if (!view || typeof line !== 'number' || line < 1) return undefined;
-    const targetLine = Math.min(view.state.doc.lines, Math.max(1, line));
-    const endLine = lineEnd ? Math.min(view.state.doc.lines, Math.max(targetLine, lineEnd)) : targetLine;
+    const totalLines = view.state.doc.lines;
+    const targetLine = Math.min(totalLines, Math.max(1, line));
+    const fromFlash = typeof flashStartLine === 'number' && flashStartLine >= 1
+      ? Math.min(targetLine, Math.max(1, flashStartLine))
+      : targetLine;
+    const rawEnd = typeof flashEndLine === 'number' && flashEndLine >= 1
+      ? flashEndLine
+      : (lineEnd ?? targetLine);
+    const toFlash = Math.min(totalLines, Math.max(targetLine, rawEnd));
     const lineObj = view.state.doc.line(targetLine);
 
     view.dispatch({
       selection: { anchor: lineObj.from },
       effects: [
         EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
-        setFlashRangeEffect.of({ fromLine: targetLine, toLine: endLine }),
+        setFlashRangeEffect.of({ fromLine: fromFlash, toLine: toFlash }),
       ],
     });
     onLineConsumed?.();
@@ -887,7 +914,7 @@ export function LatexCodeEditor(props: {
       }
     }, 2200);
     return () => window.clearTimeout(timer);
-  }, [line, lineEnd, filePath, onLineConsumed]);
+  }, [line, lineEnd, flashStartLine, flashEndLine, filePath, onLineConsumed]);
 
   useEffect(() => {
     const view = viewRef.current;
