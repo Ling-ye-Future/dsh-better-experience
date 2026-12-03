@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createRafCoalescer } from '@local/dsh-better-shared/client';
 import {
   CountdownBadge,
@@ -1040,10 +1040,10 @@ function buildGroupUnitNode(g, {
     id: `${idPrefix}:${g.id}`,
     kind: 'group',
     role: 'collab',
-    visualState: gPaused ? 'warn' : (gLive || isContractSrc || isConvergedHub ? 'live' : 'muted'),
+    visualState: gPaused ? 'warn' : (gLive || isContractSrc ? 'live' : 'muted'),
     badgeLabel,
-    tone: gLive ? 'live' : gPaused ? 'warn' : (isContractSrc || isConvergedHub) ? 'accent' : 'idle',
-    dotTone: gLive ? 'pass' : gPaused ? 'warn' : (isContractSrc || isConvergedHub) ? 'accent' : 'idle',
+    tone: gLive ? 'live' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
+    dotTone: gLive ? 'pass' : gPaused ? 'warn' : isContractSrc ? 'accent' : 'idle',
     isLive: gLive,
     isCompleted: isDone,
     current: !isPeer && g.id === activeCollabId,
@@ -1991,6 +1991,54 @@ function PanZoomSvgFrame({
   );
 }
 
+function renderNeonTrackPath({
+  key,
+  d,
+  className = 'dad-metro-track',
+  filamentClassName = 'dad-metro-filament',
+  role,
+  state,
+  trunk = false,
+  dashed = false,
+  animated = false,
+  energized = false,
+  spotlight = false,
+  dim = false,
+  extraProps = null,
+}) {
+  const showFilament = Boolean(energized && !dim);
+  const pathEl = (
+    <path
+      key={showFilament ? undefined : key}
+      d={d}
+      className={className}
+      data-role={role}
+      data-state={state}
+      data-trunk={trunk ? 'true' : undefined}
+      data-dashed={String(Boolean(dashed))}
+      data-animated={String(Boolean(animated))}
+      data-energized={energized ? 'true' : undefined}
+      data-spotlight={spotlight ? 'true' : undefined}
+      data-dim={dim ? 'true' : undefined}
+      {...extraProps}
+    />
+  );
+  if (!showFilament) return pathEl;
+  return (
+    <Fragment key={key}>
+      {pathEl}
+      <path
+        d={d}
+        className={filamentClassName}
+        data-role={role}
+        data-state={state}
+        data-trunk={trunk ? 'true' : undefined}
+        data-animated={animated ? 'true' : undefined}
+      />
+    </Fragment>
+  );
+}
+
 const MetroLineageStage = memo(function MetroLineageStage({
   t,
   model,
@@ -2425,40 +2473,43 @@ const MetroLineageStage = memo(function MetroLineageStage({
           const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
           const corDim = isCorridorDim(cor);
           const corSpot = hasSpotlight && isCorridorLinked(cor);
+          const isMainRunning = Boolean(cMain.peer ? cMain.peer.isTurnActive : cMain.isLive);
+          const isMainEnergized = Boolean(cor.isCurrent || isMainRunning || corSpot);
+          const isMainDashed = Boolean(!cMain.isLive && cMain.visualState === 'muted');
+          const trunkExtraProps = cor.isCurrent ? { 'data-current-session': 'true' } : null;
 
           return (
             <g
               key={`cor_tracks_${cor.id}`}
               className="dad-metro-corridor-tracks"
               data-corridor-id={cor.id}
+              data-current-session={cor.isCurrent ? 'true' : undefined}
               data-dim={corDim ? 'true' : undefined}
               data-spotlight={corSpot ? 'true' : undefined}
             >
               {/* Left Feeder Tracks starting from feederDotX (text sits cleanly on the left with zero line overlap) */}
-              {feederGeos.map(({ node, d }) => (
-                <path
-                  key={`ftrk_${node.id}`}
-                  d={d}
-                  className="dad-metro-track"
-                  data-role={node.role}
-                  data-state={node.visualState}
-                  data-dashed={String(Boolean(node.placeholder || (!node.isLive && (node.kind === 'patrol' || node.kind === 'peer-patrol'))))}
-                  data-animated={String(Boolean(node.isLive))}
-                />
-              ))}
+              {feederGeos.map(({ node, d }) => renderNeonTrackPath({
+                key: `ftrk_${node.id}`,
+                d,
+                role: node.role,
+                state: node.visualState,
+                dashed: Boolean(node.placeholder || (!node.isLive && (node.kind === 'patrol' || node.kind === 'peer-patrol'))),
+                animated: Boolean(node.isLive),
+                energized: Boolean(node.isLive),
+                dim: corDim,
+              }))}
 
               {/* Upper 45° Fork Tracks (Sidechats ONLY — terminates AT station dot so zero line crosses text!) */}
-              {upperBranchGeos.map(({ ub, d }) => (
-                <path
-                  key={`ubtrk_${ub.id}`}
-                  d={d}
-                  className="dad-metro-track"
-                  data-role={ub.role}
-                  data-state={ub.visualState}
-                  data-dashed={String(ub.kind === 'sidechat' && !ub.isLive)}
-                  data-animated={String(Boolean(ub.isLive))}
-                />
-              ))}
+              {upperBranchGeos.map(({ ub, d }) => renderNeonTrackPath({
+                key: `ubtrk_${ub.id}`,
+                d,
+                role: ub.role,
+                state: ub.visualState,
+                dashed: ub.kind === 'sidechat' && !ub.isLive,
+                animated: Boolean(ub.isLive),
+                energized: Boolean(ub.isLive),
+                dim: corDim,
+              }))}
 
               {/* Subagent Option B: Independent Parallel Nested Trapezoid Loops with Station Dot at Exact Center */}
               {subagentGeos.map(({ sub, leftCornerX, rightCornerX, outD, retD }) => {
@@ -2471,14 +2522,16 @@ const MetroLineageStage = memo(function MetroLineageStage({
                     data-mid-x={subMidX}
                     data-right-x={rightCornerX}
                   >
-                    <path
-                      d={outD}
-                      className="dad-metro-track"
-                      data-role={sub.role}
-                      data-state={sub.visualState}
-                      data-dashed={String(isArch)}
-                      data-animated={String(Boolean(sub.isLive))}
-                    />
+                    {renderNeonTrackPath({
+                      key: `subout_${sub.id}`,
+                      d: outD,
+                      role: sub.role,
+                      state: sub.visualState,
+                      dashed: isArch,
+                      animated: Boolean(sub.isLive),
+                      energized: Boolean(sub.isLive),
+                      dim: corDim,
+                    })}
                     <path
                       d={retD}
                       className="dad-metro-track"
@@ -2493,89 +2546,112 @@ const MetroLineageStage = memo(function MetroLineageStage({
               {/* Corridor Horizontal Main Trunk & Optional Inline Multi-Track Council Island */}
               {localCount > 0 ? (
                 <>
-                  <path
-                    d={`M ${trunkStartX} ${trunkY} L ${yardIn} ${trunkY}`}
-                    className="dad-metro-track"
-                    data-trunk="true"
-                    data-role={cMain.role}
-                    data-state={cMain.visualState}
-                    data-dashed={String(!cMain.isLive && cMain.visualState === 'muted')}
-                    data-animated={String(Boolean(cMain.peer?.isTurnActive || (cMain.isCurrentSession && cMain.isLive)))}
-                  />
-                  {localGroupGeos.map(({ grp, inD, outD }) => (
-                    <g key={`lgtrk_${grp.id}`}>
-                      <path
-                        d={inD}
-                        className="dad-metro-track"
-                        data-role="collab"
-                        data-state={grp.visualState}
-                        data-dashed={String(Boolean(grp.isCompleted || grp.kind === 'archive'))}
-                        data-animated={String(Boolean(grp.isLive))}
-                      />
-                      <path
-                        d={outD}
-                        className="dad-metro-track"
-                        data-role="collab"
-                        data-state={grp.visualState}
-                        data-dashed={String(Boolean(grp.isCompleted || grp.kind === 'archive'))}
-                        data-animated={String(Boolean(grp.isLive))}
-                      />
-                    </g>
-                  ))}
-                  <path
-                    d={`M ${yardOut} ${trunkY} L ${supX - 13} ${trunkY}`}
-                    className="dad-metro-track"
-                    data-trunk="true"
-                    data-role={cMain.role}
-                    data-state={cMain.visualState}
-                    data-dashed={String(!cMain.isLive && cMain.visualState === 'muted')}
-                    data-animated={String(Boolean(cMain.peer?.isTurnActive || (cMain.isCurrentSession && cMain.isLive)))}
-                  />
+                  {renderNeonTrackPath({
+                    key: `trunk_in_${cor.id}`,
+                    d: `M ${trunkStartX} ${trunkY} L ${yardIn} ${trunkY}`,
+                    role: cMain.role,
+                    state: cMain.visualState,
+                    trunk: true,
+                    dashed: isMainDashed,
+                    animated: isMainRunning,
+                    energized: isMainEnergized,
+                    spotlight: corSpot,
+                    dim: corDim,
+                    extraProps: trunkExtraProps,
+                  })}
+                  {localGroupGeos.map(({ grp, inD, outD }) => {
+                    const lgEnergized = Boolean(grp.isLive || grp.isContractSrc);
+                    const lgDashed = Boolean(grp.isCompleted || grp.kind === 'archive');
+                    return (
+                      <g key={`lgtrk_${grp.id}`}>
+                        {renderNeonTrackPath({
+                          key: `lgin_${grp.id}`,
+                          d: inD,
+                          role: 'collab',
+                          state: grp.visualState,
+                          dashed: lgDashed,
+                          animated: Boolean(grp.isLive),
+                          energized: lgEnergized,
+                          dim: corDim,
+                        })}
+                        {renderNeonTrackPath({
+                          key: `lgout_${grp.id}`,
+                          d: outD,
+                          role: 'collab',
+                          state: grp.visualState,
+                          dashed: lgDashed,
+                          animated: Boolean(grp.isLive),
+                          energized: lgEnergized,
+                          dim: corDim,
+                        })}
+                      </g>
+                    );
+                  })}
+                  {renderNeonTrackPath({
+                    key: `trunk_out_${cor.id}`,
+                    d: `M ${yardOut} ${trunkY} L ${supX - 13} ${trunkY}`,
+                    role: cMain.role,
+                    state: cMain.visualState,
+                    trunk: true,
+                    dashed: isMainDashed,
+                    animated: isMainRunning,
+                    energized: isMainEnergized,
+                    spotlight: corSpot,
+                    dim: corDim,
+                    extraProps: trunkExtraProps,
+                  })}
                 </>
               ) : (
-                <path
-                  d={`M ${trunkStartX} ${trunkY} L ${supX - 13} ${trunkY}`}
-                  className="dad-metro-track"
-                  data-trunk="true"
-                  data-role={cMain.role}
-                  data-state={cMain.visualState}
-                  data-dashed={String(!cMain.isLive && cMain.visualState === 'muted')}
-                  data-animated={String(Boolean(cMain.peer?.isTurnActive || (cMain.isCurrentSession && cMain.isLive)))}
-                />
+                renderNeonTrackPath({
+                  key: `trunk_full_${cor.id}`,
+                  d: `M ${trunkStartX} ${trunkY} L ${supX - 13} ${trunkY}`,
+                  role: cMain.role,
+                  state: cMain.visualState,
+                  trunk: true,
+                  dashed: isMainDashed,
+                  animated: isMainRunning,
+                  energized: isMainEnergized,
+                  spotlight: corSpot,
+                  dim: corDim,
+                  extraProps: trunkExtraProps,
+                })
               )}
 
               {/* Direct 45° Diagonal Tracks into Real Participating Convergence Hubs (Zero vertical bus & zero text overlap!) */}
               {connectedHubGeos.length === 0 ? (
-                <path
-                  d={`M ${supX + 13} ${trunkY} L ${supX + 64} ${trunkY}`}
-                  className="dad-metro-track"
-                  data-role={cSup.role}
-                  data-state={cSup.visualState}
-                  data-dashed={String(!cSup.isLive)}
-                  data-animated={String(Boolean(cSup.isLive && cMain.isLive))}
-                />
+                renderNeonTrackPath({
+                  key: `suptail_${cor.id}`,
+                  d: `M ${supX + 13} ${trunkY} L ${supX + 64} ${trunkY}`,
+                  role: cSup.role,
+                  state: cSup.visualState,
+                  dashed: !cSup.isLive,
+                  animated: Boolean(cSup.isLive && isMainRunning),
+                  energized: Boolean(cSup.isLive),
+                  dim: corDim,
+                })
               ) : (
                 connectedHubGeos.map(({ grp, bendX, d }) => {
                   const edgeSpot = isConvEdgeSpotlight(cor, grp);
                   const edgeDim = hasSpotlight && !edgeSpot;
-                  return (
-                    <path
-                      key={`conv_${cor.id}_${grp.id}`}
-                      d={d}
-                      className="dad-metro-track"
-                      data-route="direct-45"
-                      data-source-corridor={cor.id}
-                      data-target-hub={grp.id}
-                      data-bend-x={bendX}
-                      data-trunk={grp.isConvergedHub ? 'true' : undefined}
-                      data-role={grp.isConvergedHub || grp.isArchivedHub ? 'collab' : cSup.role}
-                      data-state={grp.isArchivedHub ? 'muted' : (grp.isConvergedHub ? grp.visualState : cMain.visualState)}
-                      data-dashed={String(Boolean(!edgeSpot && (grp.isArchivedHub || (!cMain.isLive && !grp.isLive))))}
-                      data-animated={String(Boolean(edgeSpot || (!grp.isArchivedHub && (grp.isLive || cMain.peer?.isTurnActive))))}
-                      data-spotlight={edgeSpot ? 'true' : undefined}
-                      data-dim={edgeDim ? 'true' : undefined}
-                    />
-                  );
+                  const isHubEnergized = Boolean(edgeSpot || (!grp.isArchivedHub && (grp.isLive || grp.isContractSrc)));
+                  return renderNeonTrackPath({
+                    key: `conv_${cor.id}_${grp.id}`,
+                    d,
+                    role: grp.isConvergedHub || grp.isArchivedHub ? 'collab' : cSup.role,
+                    state: grp.isArchivedHub ? 'muted' : (grp.isConvergedHub ? grp.visualState : cMain.visualState),
+                    trunk: Boolean(grp.isConvergedHub),
+                    dashed: !isHubEnergized,
+                    animated: Boolean(edgeSpot || (!grp.isArchivedHub && grp.isLive)),
+                    energized: isHubEnergized,
+                    spotlight: edgeSpot,
+                    dim: edgeDim,
+                    extraProps: {
+                      'data-route': 'direct-45',
+                      'data-source-corridor': cor.id,
+                      'data-target-hub': grp.id,
+                      'data-bend-x': bendX,
+                    },
+                  });
                 })
               )}
 
@@ -2607,12 +2683,15 @@ const MetroLineageStage = memo(function MetroLineageStage({
           const { trunkY, mainNode: cMain, superviseNode: cSup } = cor;
           const corDim = isCorridorDim(cor);
           const corSpot = hasSpotlight && isCorridorLinked(cor);
+          const isMainRunning = Boolean(cMain.peer ? cMain.peer.isTurnActive : cMain.isLive);
+          const isMainEnergized = Boolean(cor.isCurrent || isMainRunning || corSpot);
 
           return (
             <g
               key={`cor_stops_${cor.id}`}
               className="dad-metro-corridor-stops"
               data-corridor-id={cor.id}
+              data-current-session={cor.isCurrent ? 'true' : undefined}
               data-dim={corDim ? 'true' : undefined}
               data-spotlight={corSpot ? 'true' : undefined}
             >
@@ -2625,6 +2704,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
                   className="dad-metro-stop"
                   data-role={node.role}
                   data-state={node.visualState}
+                  data-energized={node.isLive ? 'true' : undefined}
                   data-active={String(activeId === node.id)}
                   {...bindItemEvents(node, onOpenNode)}
                 >
@@ -2656,6 +2736,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
                   data-kind="sidechat-fork"
                   data-role={ub.role}
                   data-state={ub.visualState}
+                  data-energized={ub.isLive ? 'true' : undefined}
                   data-active={String(activeId === ub.id)}
                   {...bindItemEvents(ub, onOpenNode)}
                 >
@@ -2690,6 +2771,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
                     data-kind="subagent-loop-stop"
                     data-role={sub.role}
                     data-state={sub.visualState}
+                    data-energized={sub.isLive ? 'true' : undefined}
                     data-active={String(activeId === sub.id)}
                     {...bindItemEvents(sub, onOpenNode)}
                   >
@@ -2723,6 +2805,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
                 data-role={cMain.role}
                 data-state={cMain.visualState}
                 data-current-session={String(Boolean(cor.isCurrent))}
+                data-energized={isMainEnergized ? 'true' : undefined}
                 data-active={String(activeId === cMain.id)}
                 data-spotlight={corSpot ? 'true' : undefined}
                 data-dim={corDim ? 'true' : undefined}
@@ -2739,7 +2822,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
                   rx="10"
                   className="dad-metro-hub-pill"
                 />
-                {(cMain.isLive && (cMain.peer?.isTurnActive || cMain.visualState === 'live')) && (
+                {(isMainRunning || cMain.visualState === 'live') && (
                   <circle cx={mainX} cy={trunkY} r="15.5" className="dad-metro-halo" />
                 )}
                 <circle cx={mainX} cy={trunkY} r={cor.isCurrent ? '10.2' : '9'} className="dad-metro-ring" />
@@ -2756,6 +2839,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
               {localGroupGeos.map(({ grp, gy }) => {
                 const isDashed = Boolean(grp.isCompleted || grp.kind === 'archive');
                 const tagLabel = grp.kind === 'archive' ? t('orchDoneTag') : t('orchUnitGroup');
+                const lgEnergized = Boolean(grp.isLive || grp.isContractSrc);
                 return (
                   <g
                     key={grp.id}
@@ -2765,6 +2849,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
                     data-kind="local-group"
                     data-role="collab"
                     data-state={grp.visualState}
+                    data-energized={lgEnergized ? 'true' : undefined}
                     data-active={String(activeId === grp.id)}
                     {...bindItemEvents(grp, onOpenNode)}
                   >
@@ -2831,6 +2916,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
                 data-kind="supervise-gate"
                 data-role={cSup.role}
                 data-state={cSup.visualState}
+                data-energized={cSup.isLive ? 'true' : undefined}
                 data-active={String(activeId === cSup.id)}
                 {...bindItemEvents(cSup, onOpenNode)}
               >
@@ -2868,6 +2954,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
           const pillX = hubX + 20;
           const hubSpot = hasSpotlight && isHubLinked(grp);
           const hubDim = isHubDim(grp);
+          const hubEnergized = Boolean(!isArchivedHub && (grp.isLive || grp.isContractSrc || hubSpot));
           return (
             <g
               key={grp.id}
@@ -2879,6 +2966,7 @@ const MetroLineageStage = memo(function MetroLineageStage({
               data-role={grp.role}
               data-state={grp.visualState}
               data-converged={String(Boolean(grp.isConvergedHub))}
+              data-energized={hubEnergized ? 'true' : undefined}
               data-active={String(activeId === grp.id)}
               data-spotlight={hubSpot ? 'true' : undefined}
               data-dim={hubDim ? 'true' : undefined}
@@ -2910,8 +2998,8 @@ const MetroLineageStage = memo(function MetroLineageStage({
                 textAnchor="start"
                 className="dad-metro-title"
                 data-pill-text="true"
-                data-accent-text={String(Boolean(!isArchivedHub && (grp.isLive || grp.isConvergedHub || grp.visualState === 'warn')))}
-                data-muted={String(Boolean(isArchivedHub || (grp.isCompleted && !grp.isConvergedHub)))}
+                data-accent-text={String(Boolean(!isArchivedHub && (grp.isLive || grp.isContractSrc || grp.visualState === 'warn')))}
+                data-muted={String(Boolean(isArchivedHub || (grp.isCompleted && !grp.isContractSrc)))}
               >
                 {grpTitle}
               </text>
@@ -3233,7 +3321,7 @@ function computeMultiStarOrbitalLayout(starGroups = [], orderedSubsystems = []) 
         toState: targetSun.node.visualState,
         role: pl.node.role,
         visualState: pl.node.visualState,
-        isLive: Boolean(pl.node.isLive || targetSun.node.isLive),
+        isLive: Boolean(targetSun.node.isLive || targetSun.node.isContractSrc || pl.node.peer?.isTurnActive),
         ownerId: pl.node.id,
         sunId: targetSun.id,
         curveSign,
@@ -3548,23 +3636,27 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
             {arcGeos.map(({ arc, d }, idx) => {
               const arcDim = isArcDim(arc);
               const arcSpot = Boolean((focusedSun || focusedPlanet) && !arcDim && arc.tier === 'planet');
-              return (
-                <path
-                  key={arc.id}
-                  d={d}
-                  className="dad-syn-arc"
-                  data-tier={arc.tier}
-                  data-owner-planet={arc.ownerId}
-                  data-target-sun={arc.sunId || undefined}
-                  data-role={arc.role}
-                  data-state={arc.visualState}
-                  data-dashed={String(!arc.isLive && !arcSpot)}
-                  data-animated={String(Boolean(arc.isLive || arcSpot))}
-                  data-dim={String(arcDim)}
-                  data-spotlight={arcSpot ? 'true' : undefined}
-                  style={{ stroke: `url(#${gradPrefix}-sem-${idx})` }}
-                />
-              );
+              const arcEnergized = Boolean(arc.isLive || arcSpot);
+              return renderNeonTrackPath({
+                key: arc.id,
+                d,
+                className: 'dad-syn-arc',
+                filamentClassName: 'dad-syn-filament',
+                role: arc.role,
+                state: arc.visualState,
+                trunk: arc.tier === 'planet',
+                dashed: !arc.isLive && !arcSpot,
+                animated: Boolean(arc.isLive || arcSpot),
+                energized: arcEnergized,
+                spotlight: arcSpot,
+                dim: arcDim,
+                extraProps: {
+                  'data-tier': arc.tier,
+                  'data-owner-planet': arc.ownerId,
+                  'data-target-sun': arc.sunId || undefined,
+                  style: { stroke: `url(#${gradPrefix}-sem-${idx})` },
+                },
+              });
             })}
           </svg>
 
@@ -3572,6 +3664,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
           {suns.map((sun) => {
             const dim = isSunDim(sun);
             const spot = Boolean((focusedSun || focusedPlanet) && !dim);
+            const sunEnergized = Boolean(sun.node.isLive || sun.node.isContractSrc || spot);
             return (
               <button
                 key={sun.id}
@@ -3581,6 +3674,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
                 data-state={sun.node.visualState}
                 data-tier="sun"
                 data-sun-id={sun.id}
+                data-energized={sunEnergized ? 'true' : undefined}
                 data-active={String(activeId === sun.id)}
                 data-dim={String(dim)}
                 data-spotlight={spot ? 'true' : undefined}
@@ -3602,6 +3696,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
           {planets.map((pl) => {
             const dim = isPlanetDim(pl);
             const spot = Boolean((focusedSun || focusedPlanet) && !dim);
+            const planetEnergized = Boolean(pl.isCurrent || pl.node.peer?.isTurnActive || spot);
             const planetEvents = bindItemEvents(pl.node, () => {
               onChangeFocusedDomainId?.(pl.sessionId);
               setLockedId('');
@@ -3617,6 +3712,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
                 data-session-id={pl.sessionId}
                 data-shared-stars={pl.linkedSunIds.length > 1 ? String(pl.linkedSunIds.length) : undefined}
                 data-current-session={String(Boolean(pl.isCurrent))}
+                data-energized={planetEnergized ? 'true' : undefined}
                 data-active={String(activeId === pl.node.id)}
                 data-dim={String(dim)}
                 data-spotlight={spot ? 'true' : undefined}
@@ -3655,6 +3751,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
                 data-state={mn.node.visualState}
                 data-tier="moon"
                 data-group-moon={isGroupMoon ? 'true' : undefined}
+                data-energized={mn.node.isLive ? 'true' : undefined}
                 data-active={String(activeId === mn.node.id)}
                 data-dim={String(dim)}
                 aria-label={mn.node.title}
@@ -3771,19 +3868,22 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
 
           {satellites.map(({ node, arcD }, idx) => {
             const dim = focusedSatellite && activeId !== node.id;
-            return (
-              <path
-                key={`arc_${node.id}`}
-                d={arcD}
-                className="dad-syn-arc"
-                data-role={node.role}
-                data-state={node.visualState}
-                data-dashed={String(!node.isLive)}
-                data-animated={String(Boolean(node.isLive))}
-                data-dim={String(dim)}
-                style={{ stroke: `url(#${gradPrefix}-${idx})` }}
-              />
-            );
+            const satEnergized = Boolean(node.isLive || node.isContractSrc || activeId === node.id);
+            return renderNeonTrackPath({
+              key: `arc_${node.id}`,
+              d: arcD,
+              className: 'dad-syn-arc',
+              filamentClassName: 'dad-syn-filament',
+              role: node.role,
+              state: node.visualState,
+              dashed: !node.isLive,
+              animated: Boolean(node.isLive),
+              energized: satEnergized,
+              dim,
+              extraProps: {
+                style: { stroke: `url(#${gradPrefix}-${idx})` },
+              },
+            });
           })}
 
           {/* Optional contract link between source group and supervisor */}
@@ -3794,6 +3894,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
               className="dad-syn-arc"
               data-role="collab"
               data-state="live"
+              data-energized="true"
               data-dashed="true"
             />
           ))}
@@ -3805,6 +3906,8 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
           className="dad-syn-node"
           data-role={hubNode.role}
           data-state={hubNode.visualState}
+          data-energized="true"
+          data-current-session={String(Boolean(focusedSubsystem ? focusedSubsystem.isCurrent : true))}
           data-active={String(activeId === hubNode.id)}
           style={{ left: `${cx}px`, top: `${cy}px` }}
           {...bindItemEvents(hubNode, onOpenNode)}
@@ -3827,6 +3930,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
         {satellites.map(({ node, x, y }) => {
           const dim = focusedSatellite && activeId !== node.id;
           const isGroupSat = node.role === 'collab';
+          const satEnergized = Boolean(node.isLive || node.isContractSrc || activeId === node.id);
           const satLabel = isGroupSat && !node.isConvergedHub
             ? `${t('orchUnitGroup')} · ${node.shortTitle}`
             : node.role === 'sidechat'
@@ -3839,6 +3943,7 @@ const SynapseConstellationStage = memo(function SynapseConstellationStage({
               className="dad-syn-node"
               data-role={node.role}
               data-state={node.visualState}
+              data-energized={satEnergized ? 'true' : undefined}
               data-active={String(activeId === node.id)}
               data-dim={String(dim)}
               style={{ left: `${x}px`, top: `${y}px` }}

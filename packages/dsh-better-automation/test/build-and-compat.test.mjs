@@ -336,9 +336,20 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(defaultPanelHtml, /独立执行督导/);
     assert.match(defaultPanelHtml, />事件流</);
 
-    // Verify dual-theme HSL role palette, monochrome override, and crisp zoom (no `will-change: transform`)
+    // Verify dual-theme HSL role palette, B4 Cold-Light Cyber Neon Tube stage tokens, monochrome override, and crisp zoom (no `will-change: transform`)
     assert.match(clientCode, /--dad-role-main:\s*hsl\(224 76% 48%\)/);
     assert.match(clientCode, /body\[data-ds-dark-theme\].*--dad-role-main:\s*hsl\(217 92% 68%\)/s);
+    assert.match(clientCode, /--dad-role-main:\s*rgb\(61 149 255\)/);
+    assert.match(clientCode, /--dad-role-driver:\s*rgb\(0 240 255\)/);
+    assert.match(clientCode, /--dad-role-sidechat:\s*rgb\(126 166 255\)/);
+    assert.match(clientCode, /--dad-role-subagent:\s*rgb\(0 255 157\)/);
+    assert.match(clientCode, /--dad-role-collab:\s*rgb\(192 102 255\)/);
+    assert.match(clientCode, /--dad-role-supervise:\s*rgb\(255 208 40\)/);
+    assert.match(clientCode, /--dad-neon-sup-pass:\s*rgb\(207 230 255\)/);
+    assert.match(clientCode, /--dad-neon-sup-pass-glow:\s*rgb\(120 184 255\)/);
+    assert.match(clientCode, /\.dad-metro-filament/);
+    assert.match(clientCode, /\.dad-syn-filament/);
+    assert.match(clientCode, /22px 22px/);
     assert.match(clientCode, /\.dad-orch-shell\[data-colorful="false"\]/);
     assert.doesNotMatch(clientCode, /will-change:\s*transform/);
     assert.doesNotMatch(clientCode, /\.dad-seq-wrap|\.dad-hub-group-card/);
@@ -1543,6 +1554,86 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(convGraphHtml, /群聊 · 网关熔断阈值会诊/);
     assert.match(convGraphHtml, /群聊 · 清算对账锁粒度评审/);
     assert.match(convGraphHtml, /群聊 · 死信队列重试策略/);
+
+    // Verify B4 Neon Tube energized vs dimmed ("通电 vs 熄灯") state hierarchy across Metro & Synapse
+    const doneConvergedDebate = {
+      ...convergedDebateRecord,
+      id: 'grp_conv_done',
+      topic: '已小结跨会话复盘',
+      phase: 'completed',
+      running: false,
+      turnCount: 6,
+      maxTurns: 6,
+    };
+    const liveConvergedDebate = {
+      ...convergedDebateRecord,
+      id: 'grp_conv_live',
+      topic: '进行中跨会话联调',
+      phase: 'free_debate',
+      running: true,
+      turnCount: 3,
+      maxTurns: 6,
+    };
+    const idleCurrentOrch = {
+      ...multiSessionOrch,
+      main: { ...multiSessionOrch.main, isTurnActive: false },
+      peerMains: multiSessionOrch.peerMains.map(pm => ({
+        ...pm,
+        isTurnActive: false,
+        linkedDebateIds: ['grp_conv_done', 'grp_conv_live'],
+      })),
+    };
+    const neonMetroHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'metro',
+        initialActiveDebate: liveConvergedDebate,
+        initialRecentDebates: [liveConvergedDebate, doneConvergedDebate, feLocalGroupSummary],
+        initialSessionOrch: idleCurrentOrch,
+      }),
+    );
+    // Current online-idle session trunk must stay solid energized (no broken dashed animation), with white filament
+    assert.match(
+      neonMetroHtml,
+      /class="dad-metro-track"[^>]*data-role="main"[^>]*data-trunk="true"[^>]*data-animated="false"[^>]*data-energized="true"[^>]*data-current-session="true"/,
+      'Current idle main trunk must stay solid energized rather than animated dashed',
+    );
+    assert.match(neonMetroHtml, /class="dad-metro-filament"[^>]*data-role="main"[^>]*data-trunk="true"/);
+    // Completed converged hub drops to muted low-power state; running converged hub stays live + energized + filament
+    assert.match(
+      neonMetroHtml,
+      /data-kind="converged-hub"[^>]*data-role="collab"[^>]*data-state="muted"[^>]*>[\s\S]*?已小结跨会话复盘/,
+      'Completed converged group hub must drop to muted low-power state',
+    );
+    assert.match(
+      neonMetroHtml,
+      /data-kind="converged-hub"[^>]*data-role="collab"[^>]*data-state="live"[^>]*data-energized="true"[^>]*>[\s\S]*?进行中跨会话联调/,
+      'Live converged group hub must render energized neon state',
+    );
+    assert.match(
+      neonMetroHtml,
+      /class="dad-metro-track"[^>]*data-role="collab"[^>]*data-state="muted"[^>]*data-dashed="true"[^>]*data-target-hub="group:grp_conv_done"/,
+      'Completed converged edge must render dashed low-power glass tube',
+    );
+    assert.match(
+      neonMetroHtml,
+      /class="dad-metro-track"[^>]*data-role="collab"[^>]*data-state="live"[^>]*data-dashed="false"[^>]*data-animated="true"[^>]*data-energized="true"[^>]*data-target-hub="group:grp_conv_live"/,
+      'Running converged edge must render solid animated energized neon tube',
+    );
+
+    const neonSynHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-e2e',
+        defaultOrchMode: 'synapse',
+        initialActiveDebate: liveConvergedDebate,
+        initialRecentDebates: [liveConvergedDebate, doneConvergedDebate, feLocalGroupSummary],
+        initialSessionOrch: idleCurrentOrch,
+      }),
+    );
+    assert.match(neonSynHtml, /class="dad-syn-filament"/);
+    assert.match(neonSynHtml, /data-tier="planet"[^>]*data-current-session="true"[^>]*data-energized="true"/);
+    assert.match(neonSynHtml, /data-state="muted"[^>]*data-tier="sun"[^>]*data-sun-id="group:grp_conv_done"/);
+    assert.match(neonSynHtml, /data-state="live"[^>]*data-tier="sun"[^>]*data-sun-id="group:grp_conv_live"[^>]*data-energized="true"/);
   } finally {
     await rm(tmpCwd, { recursive: true, force: true });
   }
