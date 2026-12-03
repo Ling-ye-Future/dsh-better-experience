@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-latex",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "private": true,
   "description": "LaTeX Workshop for DSH with Better Sidebar: multi-recipe TeX build queue, structure outline, ChkTeX & log diagnostics, CodeMirror 6 IDE .tex/.bib editor with IntelliSense & KaTeX hover, SyncTeX PDF.js hot-reload viewer, and DSH Agent tools.",
   "type": "module",

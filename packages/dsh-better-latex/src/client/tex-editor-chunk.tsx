@@ -163,10 +163,11 @@ const flashRangeField = StateField.define<DecorationSet>({
 });
 
 function applySnippetAtSelection(view: EditorView, template: string): boolean {
+  if (!view || !view.dom?.isConnected) return false;
   const sel = view.state.selection.main;
   const selectedText = view.state.sliceDoc(sel.from, sel.to);
   const withSelection = template.includes('$SELECTION')
-    ? template.replace('$SELECTION', selectedText)
+    ? template.replace('$SELECTION', () => selectedText)
     : template;
   const cursorMarkerIdx = withSelection.indexOf('$1');
   const cleanInsert = cursorMarkerIdx !== -1
@@ -178,7 +179,9 @@ function applySnippetAtSelection(view: EditorView, template: string): boolean {
     selection: { anchor: nextCursor },
     scrollIntoView: true,
   });
-  view.focus();
+  try {
+    view.focus();
+  } catch { /* ignore focus errors in non-interactive hosts */ }
   return true;
 }
 
@@ -534,6 +537,7 @@ export function LatexCodeEditor(props: {
   onOpenPdf?: (pdfRel?: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onContentSaved?: (content: string, mtimeMs: number) => void;
+  onEditorReady?: (handle: { insertTemplate: (template: string) => boolean } | null) => void;
   t: (k: string) => string;
 }) {
   const {
@@ -559,6 +563,7 @@ export function LatexCodeEditor(props: {
     onOpenPdf,
     onDirtyChange,
     onContentSaved,
+    onEditorReady,
     t,
   } = props;
 
@@ -678,6 +683,9 @@ export function LatexCodeEditor(props: {
   onOpenPdfRef.current = onOpenPdf;
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
+  const onEditorReadyRef = useRef(onEditorReady);
+  onEditorReadyRef.current = onEditorReady;
+  const editorHandleRef = useRef<import('./sync-bus.js').ActiveEditorHandle | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const tRef = useRef(t);
@@ -795,14 +803,19 @@ export function LatexCodeEditor(props: {
             return false;
           },
           focus() {
-            unregisterActive();
-            unregisterActive = store.registerActiveEditor(editorHandle, { focus: true });
+            store.focusEditor(editorHandle);
             if (!isBib) {
               void store.setActiveTexFile(relPathRef.current);
             }
           },
+          mousedown() {
+            store.focusEditor(editorHandle);
+          },
         }),
         EditorView.updateListener.of((update) => {
+          if ((update.focusChanged && update.view.hasFocus) || (update.selectionSet && visibleRef.current !== false)) {
+            store.focusEditor(editorHandle);
+          }
           if (update.docChanged) {
             const baseline = baselineTextRef.current;
             const isNowDirty = update.state.doc.length !== baseline.length
@@ -855,12 +868,23 @@ export function LatexCodeEditor(props: {
         return { line: ln.number, column: head - ln.from + 1 };
       },
       insertTemplate: (tpl: string) => applySnippetAtSelection(view, tpl),
+      isConnected: () => Boolean(view.dom?.isConnected),
+      isVisible: () => {
+        if (visibleRef.current === false || !view.dom?.isConnected) return false;
+        return typeof view.dom.getClientRects === 'function' ? view.dom.getClientRects().length > 0 : true;
+      },
     };
-    let unregisterActive = store.registerActiveEditor(editorHandle, {
+    editorHandleRef.current = editorHandle;
+    const unregisterActive = store.registerActiveEditor(editorHandle, {
       focus: visibleRef.current !== false,
     });
+    onEditorReadyRef.current?.(editorHandle);
 
     return () => {
+      onEditorReadyRef.current?.(null);
+      if (editorHandleRef.current === editorHandle) {
+        editorHandleRef.current = null;
+      }
       unregisterActive();
       view.destroy();
       viewRef.current = null;
@@ -869,6 +893,10 @@ export function LatexCodeEditor(props: {
   }, [filePath, largeFile, store]);
 
   useEffect(() => {
+    const handle = editorHandleRef.current;
+    if (handle) {
+      store.setEditorVisibility(handle, visible !== false);
+    }
     if (visible === false || isBib || !relPath) return;
     void store.setActiveTexFile(relPath);
   }, [visible, isBib, relPath, store]);
@@ -906,6 +934,9 @@ export function LatexCodeEditor(props: {
         setFlashRangeEffect.of({ fromLine: fromFlash, toLine: toFlash }),
       ],
     });
+    if (visibleRef.current !== false && editorHandleRef.current) {
+      store.focusEditor(editorHandleRef.current);
+    }
     onLineConsumed?.();
 
     const timer = window.setTimeout(() => {

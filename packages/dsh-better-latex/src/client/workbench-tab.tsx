@@ -133,9 +133,10 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
   contexts: any[];
   onOpenFileInStudio?: (fileRel: string, line?: number) => void;
   onOpenPdfInStudio?: (pdfRel?: string) => void;
+  onInsertTemplate?: (latexTemplate: string) => boolean;
   t: (key: string) => string;
 }) {
-  const { betterSidebar, scope, contexts, onOpenFileInStudio, onOpenPdfInStudio, t } = props;
+  const { betterSidebar, scope, contexts, onOpenFileInStudio, onOpenPdfInStudio, onInsertTemplate, t } = props;
   const store = useMemo(() => getSessionLatexStore(betterSidebar, scope), [betterSidebar, scope?.sessionId, scope?.cwd]);
   // Select everything except build.logTail so streaming log chunks only re-render BuildLogConsole
   const state = useLatexSelector(store, s => ({
@@ -332,17 +333,21 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
   }, [isPinned, store, state.index.rootFile, effectiveSelectedTex]);
 
   const handleInsertOrCopy = useCallback((latexTemplate: string) => {
+    if (onInsertTemplate && onInsertTemplate(latexTemplate)) {
+      setToast(t('insertedAtCursor'));
+      return;
+    }
     const activeEd = store.getActiveEditor();
     if (activeEd && activeEd.insertTemplate(latexTemplate)) {
       setToast(t('insertedAtCursor'));
       return;
     }
-    const clean = latexTemplate.replace(/\$1/g, '');
+    const clean = latexTemplate.replace(/\$SELECTION/g, '').replace(/\$1/g, '');
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(clean).catch(() => {});
     }
     setToast(t('copiedSymbol').replace('{code}', clean.split('\n')[0]));
-  }, [store, t]);
+  }, [onInsertTemplate, store, t]);
 
   const handleFixDiagnostics = useCallback((diags: LatexDiagnostic[]) => {
     if (diags.length === 0) return;
@@ -435,8 +440,9 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
         </div>
       </nav>
 
+      {toast && <div className="dbl-toast dbl-toast-pinned" role="status">{toast}</div>}
+
       <div className="dbl-body">
-        {toast && <div className="dbl-toast" role="status">{toast}</div>}
 
         {nav === 'build' && (
           <>
@@ -764,6 +770,7 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
                         type="button"
                         className="dbl-sym-cell"
                         title={item.latex}
+                        onMouseDown={e => e.preventDefault()}
                         onClick={() => handleInsertOrCopy(item.latex)}
                       >
                         {item.glyph}
@@ -780,6 +787,7 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
                       key={snip.id}
                       type="button"
                       className="dbl-btn dbl-btn-sm"
+                      onMouseDown={e => e.preventDefault()}
                       onClick={() => handleInsertOrCopy(snip.template)}
                     >
                       + {snip.label}
@@ -895,6 +903,7 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
                     <button
                       type="button"
                       className="dbl-btn dbl-btn-sm is-primary"
+                      onMouseDown={e => e.preventDefault()}
                       onClick={() => handleInsertOrCopy(`\\cite{${entry.key}}`)}
                     >
                       + {t('insertCite')}

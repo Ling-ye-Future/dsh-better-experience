@@ -1,4 +1,4 @@
-# @local/dsh-better-experience aggregate bundle patch (v0.3.5)
+# @local/dsh-better-experience aggregate bundle patch (v0.3.6)
 # Mounts all 13 included experience modules plus the suite status overview & composer hub,
 # with automatic double-mount guards when any module (current or legacy ID) is already active standalone.
 

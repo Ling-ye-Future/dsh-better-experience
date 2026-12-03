@@ -2,7 +2,15 @@ import * as pdfjsLib from 'pdfjs-dist';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SyncTexForwardBox, SyncTexInverseTarget } from '../shared/types.js';
 import { copyTextFallback, deliverTextToComposer, resolveLatexHostUrl } from './composer-bridge.js';
-import { DownloadIcon, FileIcon, MoonIcon, PopOutIcon, SparkleIcon } from './icons.js';
+import { ChevronRightIcon, CloseIcon, DownloadIcon, FileIcon, MoonIcon, PinIcon, PopOutIcon, SparkleIcon, TocIcon } from './icons.js';
+import {
+  computeOutlineScrollTop,
+  countPdfOutlineNodes,
+  extractPdfOutline,
+  findActiveOutlineId,
+  flattenVisiblePdfOutline,
+  type PdfOutlineNode,
+} from './pdf-outline.js';
 import {
   normalizePdfSelectedText,
   registerPdfTextLayerSelection,
@@ -35,6 +43,7 @@ interface PageGeometry {
 }
 
 const EMPTY_PAGES: PageGeometry[] = [];
+const EMPTY_OUTLINE: PdfOutlineNode[] = [];
 const SCALE_COMMIT_DEBOUNCE_MS = 140;
 
 type WheelAnchor = {
@@ -338,9 +347,15 @@ export function LatexPdfViewer(props: {
   const loadingTaskRef = useRef<pdfjsLib.PDFDocumentLoadingTask | null>(null);
   const pendingDestroyDocsRef = useRef<Map<pdfjsLib.PDFDocumentProxy, number>>(new Map());
   const [loadedPdf, setLoadedPdf] = useState<{
-    href: string; doc: pdfjsLib.PDFDocumentProxy; pages: PageGeometry[];
+    href: string; doc: pdfjsLib.PDFDocumentProxy; pages: PageGeometry[]; outline: PdfOutlineNode[];
   } | null>(null);
   const loadedHrefRef = useRef<string | null>(null);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [tocPinned, setTocPinned] = useState(false);
+  const [tocQuery, setTocQuery] = useState('');
+  const [tocCollapsed, setTocCollapsed] = useState<Set<string>>(() => new Set());
+  const tocBtnRef = useRef<HTMLButtonElement>(null);
+  const tocPopoverRef = useRef<HTMLDivElement>(null);
   const forwardScrollRevision = useRef(0);
   const wheelAnchorRef = useRef<WheelAnchor | null>(null);
   const [scale, setScale] = useState<number>(1.15);
@@ -436,8 +451,15 @@ export function LatexPdfViewer(props: {
   const currentPdf = loadedPdf?.href === downloadHref ? loadedPdf : null;
   const pdfDoc = currentPdf?.doc ?? null;
   const pages = currentPdf?.pages ?? EMPTY_PAGES;
+  const outline = currentPdf?.outline ?? EMPTY_OUTLINE;
+  const outlineCount = useMemo(() => countPdfOutlineNodes(outline), [outline]);
   const loadError = loadFailure?.href === downloadHref ? loadFailure.message : null;
   const forwardBox = latexSlice.forwardBox;
+
+  useEffect(() => {
+    setTocQuery('');
+    setTocCollapsed(new Set());
+  }, [downloadHref]);
 
   useEffect(() => {
     let cancelled = false;
@@ -476,12 +498,14 @@ export function LatexPdfViewer(props: {
           return;
         }
 
+        const outlinePromise = extractPdfOutline(doc);
         const geoms: PageGeometry[] = [];
         for (let p = 1; p <= doc.numPages; p += 1) {
           const pg = await doc.getPage(p);
           const v1 = pg.getViewport({ scale: 1 });
           geoms.push({ pageNumber: p, widthPt: v1.width, heightPt: v1.height });
         }
+        const extractedOutline = await outlinePromise;
         if (cancelled) {
           void doc.destroy().catch(() => {});
           return;
@@ -493,7 +517,7 @@ export function LatexPdfViewer(props: {
         pdfDocRef.current = doc;
         loadedHrefRef.current = downloadHref;
         setLoadFailure(null);
-        setLoadedPdf({ href: downloadHref, doc, pages: geoms });
+        setLoadedPdf({ href: downloadHref, doc, pages: geoms, outline: extractedOutline });
         if (prevDoc && prevDoc !== doc) {
           const prevTimer = pendingDestroyDocsRef.current.get(prevDoc);
           if (prevTimer !== undefined) window.clearTimeout(prevTimer);
@@ -798,6 +822,72 @@ export function LatexPdfViewer(props: {
     }
   }, [pages.length, pageLayouts]);
 
+  const tocRows = useMemo(
+    () => flattenVisiblePdfOutline(outline, tocCollapsed, tocQuery),
+    [outline, tocCollapsed, tocQuery],
+  );
+  const activeOutlineId = useMemo(
+    () => findActiveOutlineId(outline, currentPage),
+    [outline, currentPage],
+  );
+
+  const toggleTocNode = useCallback((id: string) => {
+    setTocCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const jumpToOutlineItem = useCallback((node: PdfOutlineNode) => {
+    if (node.pageNumber === null || pages.length === 0) return;
+    const clamped = Math.max(1, Math.min(pages.length, node.pageNumber));
+    const vp = viewportRef.current;
+    if (!vp) return;
+    forwardScrollRevision.current += 1;
+    const layout = pageLayouts[clamped - 1];
+    const pageGeom = pages[clamped - 1];
+    if (layout && pageGeom) {
+      const targetTop = computeOutlineScrollTop(layout, pageGeom.heightPt, scale, node.destTopPt);
+      vp.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      jumpToPage(clamped);
+    }
+    if (!tocPinned) {
+      setTocOpen(false);
+    }
+  }, [pages, pageLayouts, scale, jumpToPage, tocPinned]);
+
+  useEffect(() => {
+    if (!tocOpen) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setTocOpen(false);
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (tocPinned) return;
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (tocPopoverRef.current?.contains(target) || tocBtnRef.current?.contains(target)) return;
+      setTocOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [tocOpen, tocPinned]);
+
+  useEffect(() => {
+    if (!tocOpen || !activeOutlineId) return;
+    const activeEl = tocPopoverRef.current?.querySelector<HTMLElement>('[data-toc-active="true"]');
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
+  }, [tocOpen, activeOutlineId]);
+
   const previewRatio = previewScale !== null && scale > 0 ? previewScale / scale : 1;
   const highlightMatchesPdf = Boolean(
     activeHighlight && sameLatexPath(activeHighlight.pdfPath, relPath, effectiveCwd),
@@ -806,7 +896,20 @@ export function LatexPdfViewer(props: {
   return (
     <div ref={shellRef} className="dbl-root dbl-pdf-shell">
       <div className="dbl-pdf-toolbar">
-        <div className="dbl-pdf-toolbar-group" style={{ flex: '1 1 110px' }}>
+        <div className="dbl-pdf-toolbar-group" style={{ flex: '1 1 130px' }}>
+          <button
+            ref={tocBtnRef}
+            type="button"
+            className={`dbl-btn dbl-btn-sm ${tocOpen ? 'is-primary' : ''}`}
+            aria-expanded={tocOpen}
+            aria-haspopup="true"
+            title={t('pdfTocTitle')}
+            onClick={() => setTocOpen(v => !v)}
+          >
+            <TocIcon size={12} />
+            <span>{t('pdfToc')}</span>
+            {outlineCount > 0 && <span className="dbl-pill-count">{outlineCount}</span>}
+          </button>
           <span className="dbl-toolbar-path" title={relPath}>
             <FileIcon size={12} />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{relPath}</span>
@@ -898,44 +1001,145 @@ export function LatexPdfViewer(props: {
         </div>
       )}
 
-      <div
-        ref={viewportRef}
-        className={`dbl-pdf-viewport ${darkPaper ? 'is-dark-paper' : ''}`}
-        onScroll={handleScroll}
-      >
-        {loadError && (
-          <div className="dbl-diag-card is-error" style={{ maxWidth: 420 }}>
-            <div className="dbl-diag-msg">{loadError}</div>
-          </div>
-        )}
-        {!pdfDoc && !loadError && (
-          <div style={{ padding: 24, color: 'var(--dbl-muted)' }}>{t('pdfLoading')}</div>
-        )}
-        {pdfDoc && (
-          <div
-            className="dbl-pdf-pages"
-            style={previewRatio !== 1
-              ? { transform: `scale(${previewRatio})`, transformOrigin: 'top center', willChange: 'transform' }
-              : undefined}
+      <div className="dbl-pdf-stage">
+        {tocOpen && (
+          <aside
+            ref={tocPopoverRef}
+            className="dbl-pdf-toc-popover"
+            role="dialog"
+            aria-label={t('pdfTocTitle')}
           >
-            {pages.map(geom => (
-              <PdfPageCanvas
-                key={geom.pageNumber}
-                pdfDoc={pdfDoc}
-                geom={geom}
-                scale={scale}
-                visible={visibleSet.has(geom.pageNumber)}
-                keepAlive={geom.pageNumber >= visibleRange.keepMinPage && geom.pageNumber <= visibleRange.keepMaxPage}
-                highlightBox={highlightMatchesPdf && (
-                  activeHighlight!.page === geom.pageNumber
-                  || Boolean(activeHighlight!.rects?.some(r => r.page === geom.pageNumber))
-                ) ? activeHighlight : null}
-                enableInverseSync={hasLatexProject}
-                onInverseSyncClick={handleInverseSyncClick}
+            <div className="dbl-pdf-toc-header">
+              <input
+                type="search"
+                className="dbl-input"
+                placeholder={t('pdfTocSearchPlaceholder')}
+                value={tocQuery}
+                onChange={e => setTocQuery(e.target.value)}
               />
-            ))}
-          </div>
+              <button
+                type="button"
+                className={`dbl-btn dbl-btn-sm dbl-icon-btn ${tocPinned ? 'is-primary' : ''}`}
+                title={tocPinned ? t('pdfTocUnpin') : t('pdfTocPin')}
+                aria-pressed={tocPinned}
+                onClick={() => setTocPinned(v => !v)}
+              >
+                <PinIcon size={11} />
+              </button>
+              <button
+                type="button"
+                className="dbl-btn dbl-btn-sm dbl-icon-btn"
+                title={t('searchClose')}
+                aria-label={t('searchClose')}
+                onClick={() => setTocOpen(false)}
+              >
+                <CloseIcon size={11} />
+              </button>
+            </div>
+            <div className="dbl-pdf-toc-body">
+              {outline.length === 0 ? (
+                <div className="dbl-pdf-toc-empty">
+                  <div>{t('pdfTocEmpty')}</div>
+                  {hasLatexProject && (
+                    <div className="dbl-pdf-toc-empty-hint">{t('pdfTocEmptyHint')}</div>
+                  )}
+                </div>
+              ) : tocRows.length === 0 ? (
+                <div className="dbl-pdf-toc-empty">{t('pdfTocNoMatch')}</div>
+              ) : (
+                <ul className="dbl-pdf-toc-list">
+                  {tocRows.map(({ node, hasChildren, isCollapsed }) => {
+                    const isActive = node.id === activeOutlineId;
+                    const disabled = node.pageNumber === null;
+                    return (
+                      <li key={node.id}>
+                        <button
+                          type="button"
+                          className={`dbl-pdf-toc-item ${isActive ? 'is-active' : ''}`}
+                          data-toc-active={isActive ? 'true' : undefined}
+                          style={{ paddingInlineStart: `${7 + Math.min(node.level, 5) * 12}px` }}
+                          disabled={disabled}
+                          title={node.pageNumber !== null ? `${node.title} (P${node.pageNumber})` : node.title}
+                          onClick={() => jumpToOutlineItem(node)}
+                        >
+                          <span className="dbl-pdf-toc-item-main">
+                            {hasChildren ? (
+                              <span
+                                className={`dbl-pdf-toc-toggle ${isCollapsed ? '' : 'is-expanded'}`}
+                                role="button"
+                                tabIndex={-1}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleTocNode(node.id);
+                                }}
+                              >
+                                <ChevronRightIcon size={10} />
+                              </span>
+                            ) : (
+                              <span className="dbl-pdf-toc-spacer" aria-hidden="true" />
+                            )}
+                            <span
+                              className="dbl-pdf-toc-title"
+                              style={{
+                                fontWeight: node.bold ? 600 : undefined,
+                                fontStyle: node.italic ? 'italic' : undefined,
+                              }}
+                            >
+                              {node.title}
+                            </span>
+                          </span>
+                          {node.pageNumber !== null && (
+                            <span className="dbl-pdf-toc-page">P{node.pageNumber}</span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </aside>
         )}
+
+        <div
+          ref={viewportRef}
+          className={`dbl-pdf-viewport ${darkPaper ? 'is-dark-paper' : ''}`}
+          onScroll={handleScroll}
+        >
+          {loadError && (
+            <div className="dbl-diag-card is-error" style={{ maxWidth: 420 }}>
+              <div className="dbl-diag-msg">{loadError}</div>
+            </div>
+          )}
+          {!pdfDoc && !loadError && (
+            <div style={{ padding: 24, color: 'var(--dbl-muted)' }}>{t('pdfLoading')}</div>
+          )}
+          {pdfDoc && (
+            <div
+              className="dbl-pdf-pages"
+              style={previewRatio !== 1
+                ? { transform: `scale(${previewRatio})`, transformOrigin: 'top center', willChange: 'transform' }
+                : undefined}
+            >
+              {pages.map(geom => (
+                <PdfPageCanvas
+                  key={geom.pageNumber}
+                  pdfDoc={pdfDoc}
+                  geom={geom}
+                  scale={scale}
+                  visible={visibleSet.has(geom.pageNumber)}
+                  keepAlive={geom.pageNumber >= visibleRange.keepMinPage && geom.pageNumber <= visibleRange.keepMaxPage}
+                  highlightBox={highlightMatchesPdf && (
+                    activeHighlight!.page === geom.pageNumber
+                    || Boolean(activeHighlight!.rects?.some(r => r.page === geom.pageNumber))
+                  ) ? activeHighlight : null}
+                  enableInverseSync={hasLatexProject}
+                  onInverseSyncClick={handleInverseSyncClick}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {selectedPdfText && (

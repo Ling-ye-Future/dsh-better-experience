@@ -11,23 +11,45 @@ const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PORT = Number(process.env.PORT || 4399);
 
 function buildAcademicPdf(titleText, subtitleText, sec1Title, sec1Body) {
+  const esc = s => String(s).replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)');
   const page1Stream = [
     'BT',
-    `/F1 15 Tf 64 740 Td (${titleText}) Tj`,
-    `/F2 10 Tf 0 -20 Td (${subtitleText}) Tj`,
-    `/F1 12 Tf 0 -32 Td (${sec1Title}) Tj`,
-    `/F2 10.5 Tf 0 -18 Td (${sec1Body}) Tj`,
+    `/F1 15 Tf 64 740 Td (${esc(titleText)}) Tj`,
+    `/F2 10 Tf 0 -20 Td (${esc(subtitleText)}) Tj`,
+    `/F1 12 Tf 0 -32 Td (${esc(sec1Title)}) Tj`,
+    `/F2 10.5 Tf 0 -18 Td (${esc(sec1Body)}) Tj`,
     '0 -16 Td (SyncTeX Ready: Hold Ctrl + Click to jump straight back to .tex source!) Tj',
+    '/F1 11 Tf 0 -38 Td (1.1 Conditional Velocity Field) Tj',
+    '/F2 10.5 Tf 0 -18 Td (Velocity vectors transport prior samples smoothly along manifold geodesics.) Tj',
+    'ET',
+  ].join('\n');
+
+  const page2Stream = [
+    'BT',
+    '/F1 12 Tf 64 740 Td (2. Experiments and Ablation Studies) Tj',
+    '/F2 10.5 Tf 0 -20 Td (Benchmark results across continuous transport tasks and convergence diagnostics.) Tj',
+    '/F1 11 Tf 0 -38 Td (2.1 Convergence and Stability) Tj',
+    '/F2 10.5 Tf 0 -18 Td (Adaptive step solvers preserve geometric fidelity under tight compute budgets.) Tj',
+    '/F1 12 Tf 0 -46 Td (3. Conclusion) Tj',
+    '/F2 10.5 Tf 0 -18 Td (PDF bookmark navigation jumps accurately across sections and pages.) Tj',
     'ET',
   ].join('\n');
 
   const objects = [
-    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>\nendobj\n',
     '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
     '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
     '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
     `6 0 obj\n<< /Length ${Buffer.byteLength(page1Stream)} >>\nstream\n${page1Stream}\nendstream\nendobj\n`,
+    '7 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 8 0 R >>\nendobj\n',
+    `8 0 obj\n<< /Length ${Buffer.byteLength(page2Stream)} >>\nstream\n${page2Stream}\nendstream\nendobj\n`,
+    '9 0 obj\n<< /Type /Outlines /First 10 0 R /Last 14 0 R /Count 5 >>\nendobj\n',
+    `10 0 obj\n<< /Title (${esc(sec1Title)}) /Parent 9 0 R /Next 12 0 R /First 11 0 R /Last 11 0 R /Count 1 /Dest [3 0 R /XYZ 64 700 null] >>\nendobj\n`,
+    '11 0 obj\n<< /Title (1.1 Conditional Velocity Field) /Parent 10 0 R /Dest [3 0 R /XYZ 64 620 null] >>\nendobj\n',
+    '12 0 obj\n<< /Title (2. Experiments and Ablation Studies) /Parent 9 0 R /Prev 10 0 R /Next 14 0 R /First 13 0 R /Last 13 0 R /Count 1 /Dest [7 0 R /XYZ 64 750 null] >>\nendobj\n',
+    '13 0 obj\n<< /Title (2.1 Convergence and Stability) /Parent 12 0 R /Dest [7 0 R /XYZ 64 685 null] >>\nendobj\n',
+    '14 0 obj\n<< /Title (3. Conclusion) /Parent 9 0 R /Prev 12 0 R /Dest [7 0 R /XYZ 64 620 null] >>\nendobj\n',
   ];
 
   let pdf = '%PDF-1.4\n';

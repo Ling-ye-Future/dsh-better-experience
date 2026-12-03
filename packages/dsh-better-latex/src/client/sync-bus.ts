@@ -164,6 +164,8 @@ export interface ActiveEditorHandle {
   relPath: string;
   getCursor: () => { line: number; column: number };
   insertTemplate: (template: string) => boolean;
+  isVisible?: () => boolean;
+  isConnected?: () => boolean;
 }
 
 const DEFAULT_CONFIG: WorkspaceLatexConfig = {
@@ -392,11 +394,43 @@ export class SessionLatexStore {
     this.emit();
   }
 
+  private isHandleConnected(handle: ActiveEditorHandle | null | undefined): handle is ActiveEditorHandle {
+    if (!handle) return false;
+    try {
+      return handle.isConnected ? handle.isConnected() : true;
+    } catch {
+      return false;
+    }
+  }
+
+  private isHandleVisible(handle: ActiveEditorHandle | null | undefined): handle is ActiveEditorHandle {
+    if (!this.isHandleConnected(handle)) return false;
+    try {
+      return handle.isVisible ? handle.isVisible() : true;
+    } catch {
+      return false;
+    }
+  }
+
+  private findFallbackEditor(preferVisible: boolean): ActiveEditorHandle | null {
+    const all = [...this.studioEditors, ...this.sourceEditors].filter(h => this.isHandleConnected(h));
+    if (all.length === 0) return null;
+    if (preferVisible) {
+      for (let i = all.length - 1; i >= 0; i -= 1) {
+        if (this.isHandleVisible(all[i])) return all[i];
+      }
+    }
+    return all[all.length - 1] ?? null;
+  }
+
   registerActiveEditor(handle: ActiveEditorHandle, opts?: { focus?: boolean }): () => void {
     const bucket = handle.inStudio ? this.studioEditors : this.sourceEditors;
     bucket.delete(handle);
     bucket.add(handle);
-    if (opts?.focus !== false || !this.activeEditor) {
+    const shouldPromote = opts?.focus !== false
+      || !this.isHandleConnected(this.activeEditor)
+      || (this.isHandleVisible(handle) && !this.isHandleVisible(this.activeEditor));
+    if (shouldPromote) {
       this.activeEditor = handle;
       this.patch({ activeEditorFile: handle.relPath });
     }
@@ -404,25 +438,87 @@ export class SessionLatexStore {
       this.sourceEditors.delete(handle);
       this.studioEditors.delete(handle);
       if (this.activeEditor === handle) {
-        const remaining = [...this.studioEditors, ...this.sourceEditors];
-        const fallback = remaining[remaining.length - 1] ?? null;
+        const fallback = this.findFallbackEditor(true);
         this.activeEditor = fallback;
         this.patch({ activeEditorFile: fallback?.relPath ?? null });
       }
     };
   }
 
-  getActiveEditor(): ActiveEditorHandle | null {
-    if (this.activeEditor) return this.activeEditor;
-    const all = [...this.studioEditors, ...this.sourceEditors];
-    if (all.length === 0) return null;
-    const preferredPath = this.state.index.activeFile || this.state.index.rootFile;
+  focusEditor(handle: ActiveEditorHandle): void {
+    const bucket = handle.inStudio ? this.studioEditors : this.sourceEditors;
+    if (!bucket.has(handle)) return;
+    bucket.delete(handle);
+    bucket.add(handle);
+    if (this.activeEditor !== handle || this.state.activeEditorFile !== handle.relPath) {
+      this.activeEditor = handle;
+      this.patch({ activeEditorFile: handle.relPath });
+    }
+  }
+
+  setEditorVisibility(handle: ActiveEditorHandle, visible: boolean): void {
+    const bucket = handle.inStudio ? this.studioEditors : this.sourceEditors;
+    if (!bucket.has(handle)) return;
+    if (visible) {
+      bucket.delete(handle);
+      bucket.add(handle);
+      if (this.activeEditor !== handle || this.state.activeEditorFile !== handle.relPath) {
+        this.activeEditor = handle;
+        this.patch({ activeEditorFile: handle.relPath });
+      }
+      return;
+    }
+    if (this.activeEditor === handle) {
+      const replacement = [...this.studioEditors, ...this.sourceEditors]
+        .reverse()
+        .find(ed => ed !== handle && this.isHandleVisible(ed));
+      if (replacement) {
+        this.activeEditor = replacement;
+        this.patch({ activeEditorFile: replacement.relPath });
+      }
+    }
+  }
+
+  getActiveEditor(opts?: { preferStudio?: boolean; preferredRelPath?: string }): ActiveEditorHandle | null {
+    const cwd = this.getEffectiveCwd();
+    const connectedStudio = [...this.studioEditors].filter(ed => this.isHandleConnected(ed));
+    const connectedSource = [...this.sourceEditors].filter(ed => this.isHandleConnected(ed));
+    const visibleStudio = connectedStudio.filter(ed => this.isHandleVisible(ed));
+    const visibleSource = connectedSource.filter(ed => this.isHandleVisible(ed));
+
+    if (opts?.preferStudio && visibleStudio.length > 0) {
+      if (opts.preferredRelPath) {
+        const matched = [...visibleStudio].reverse().find(ed => sameLatexPath(ed.filePath, opts.preferredRelPath!, cwd));
+        if (matched) return matched;
+      }
+      if (this.activeEditor && visibleStudio.includes(this.activeEditor)) return this.activeEditor;
+      return visibleStudio[visibleStudio.length - 1] ?? null;
+    }
+
+    if (this.activeEditor && this.isHandleVisible(this.activeEditor)) {
+      return this.activeEditor;
+    }
+
+    const allVisible = [...visibleStudio, ...visibleSource];
+    if (allVisible.length > 0) {
+      if (opts?.preferredRelPath) {
+        const matched = [...allVisible].reverse().find(ed => sameLatexPath(ed.filePath, opts.preferredRelPath!, cwd));
+        if (matched) return matched;
+      }
+      return allVisible[allVisible.length - 1] ?? null;
+    }
+
+    if (this.activeEditor && this.isHandleConnected(this.activeEditor)) {
+      return this.activeEditor;
+    }
+    const allConnected = [...connectedStudio, ...connectedSource];
+    if (allConnected.length === 0) return null;
+    const preferredPath = opts?.preferredRelPath || this.state.index.activeFile || this.state.index.rootFile;
     if (preferredPath) {
-      const cwd = this.getEffectiveCwd();
-      const matched = [...all].reverse().find(ed => sameLatexPath(ed.filePath, preferredPath, cwd));
+      const matched = [...allConnected].reverse().find(ed => sameLatexPath(ed.filePath, preferredPath, cwd));
       if (matched) return matched;
     }
-    return all[all.length - 1] ?? null;
+    return allConnected[allConnected.length - 1] ?? null;
   }
 
   consumeForwardBox(nonce: number, inStudio: boolean, pdfPath: string): boolean {
@@ -789,11 +885,28 @@ export function useLatexSelector<T>(
 
 const sessionStores = new Map<string, SessionLatexStore>();
 
+function normalizeStoreCwdKey(cwd?: string): string {
+  const clean = String(cwd ?? '').trim().replaceAll('\\', '/').replace(/\/+$/, '');
+  if (!clean) return '';
+  return /^[a-z]:/i.test(clean) ? clean.toLowerCase() : clean;
+}
+
 export function getSessionLatexStore(
   betterSidebar: any,
   scope?: { sessionId?: string; cwd?: string },
 ): SessionLatexStore {
-  const key = scope?.sessionId || scope?.cwd || 'default';
+  const sessionId = scope?.sessionId ? String(scope.sessionId).trim() : '';
+  const normCwd = normalizeStoreCwdKey(scope?.cwd);
+  if (!sessionId && normCwd) {
+    for (const existing of sessionStores.values()) {
+      const existingCwd = normalizeStoreCwdKey(existing.getEffectiveCwd());
+      if (existingCwd && existingCwd === normCwd) {
+        existing.updateScope(betterSidebar, scope ?? {});
+        return existing;
+      }
+    }
+  }
+  const key = sessionId || normCwd || 'default';
   let store = sessionStores.get(key);
   if (!store) {
     store = new SessionLatexStore(key, betterSidebar, scope ?? {});

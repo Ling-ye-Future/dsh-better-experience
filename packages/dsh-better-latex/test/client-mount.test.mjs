@@ -199,29 +199,57 @@ test('Compiled lib/client.js registers Workbench Tab, .tex/.bib & .pdf Viewers, 
   assert.equal(tabOpens.length, beforeError + 1);
   assert.equal(clientStore.getSnapshot().studioForwardBox.pdfPath, 'chapterB/main.pdf');
 
-  // Verify symbol insertion fallback: hidden studio editor does not clobber focused standalone editor,
-  // and unregistering active editor falls back to remaining mounted editor.
+  // Verify symbol insertion routing: visibility-aware fallback, preferStudio priority,
+  // visibility handoff, and disconnected handle exclusion.
   const insertedCalls = [];
-  const disposeStandalone = clientStore.registerActiveEditor({
+  let standaloneVisible = true;
+  let studioVisible = false;
+  let studioConnected = true;
+  const standaloneHandle = {
     inStudio: false,
     filePath: 'C:/project/chapterA/main.tex',
     relPath: 'chapterA/main.tex',
     getCursor: () => ({ line: 10, column: 2 }),
     insertTemplate: tpl => { insertedCalls.push(['standalone', tpl]); return true; },
-  }, { focus: true });
-  const disposeHiddenStudio = clientStore.registerActiveEditor({
+    isVisible: () => standaloneVisible,
+    isConnected: () => true,
+  };
+  const studioHandle = {
     inStudio: true,
     filePath: 'C:/project/chapterB/main.tex',
     relPath: 'chapterB/main.tex',
     getCursor: () => ({ line: 5, column: 1 }),
     insertTemplate: tpl => { insertedCalls.push(['studio', tpl]); return true; },
-  }, { focus: false });
+    isVisible: () => studioVisible,
+    isConnected: () => studioConnected,
+  };
+  const disposeStandalone = clientStore.registerActiveEditor(standaloneHandle, { focus: true });
+  const disposeHiddenStudio = clientStore.registerActiveEditor(studioHandle, { focus: false });
   assert.equal(clientStore.getActiveEditor()?.relPath, 'chapterA/main.tex');
+  assert.equal(clientStore.getActiveEditor({ preferStudio: true })?.relPath, 'chapterA/main.tex', 'hidden studio editor does not override visible standalone editor');
   assert.equal(clientStore.getActiveEditor()?.insertTemplate('\\alpha'), true);
+
+  // When Studio editor becomes visible, preferStudio and setEditorVisibility route directly to Studio
+  studioVisible = true;
+  assert.equal(clientStore.getActiveEditor({ preferStudio: true })?.relPath, 'chapterB/main.tex');
+  clientStore.setEditorVisibility(studioHandle, true);
+  assert.equal(clientStore.getActiveEditor()?.relPath, 'chapterB/main.tex');
+  assert.equal(clientStore.getActiveEditor()?.insertTemplate('\\gamma'), true);
+
+  // Hiding Studio yields activeEditor back to visible standalone editor
+  studioVisible = false;
+  clientStore.setEditorVisibility(studioHandle, false);
+  assert.equal(clientStore.getActiveEditor()?.relPath, 'chapterA/main.tex');
+
+  // Unregistering standalone falls back to remaining connected studio editor
   disposeStandalone();
   assert.equal(clientStore.getActiveEditor()?.relPath, 'chapterB/main.tex');
   assert.equal(clientStore.getActiveEditor()?.insertTemplate('\\beta'), true);
-  assert.deepEqual(insertedCalls, [['standalone', '\\alpha'], ['studio', '\\beta']]);
+  assert.deepEqual(insertedCalls, [['standalone', '\\alpha'], ['studio', '\\gamma'], ['studio', '\\beta']]);
+
+  // Disconnected editor handle is ignored
+  studioConnected = false;
+  assert.equal(clientStore.getActiveEditor(), null);
   disposeHiddenStudio();
   assert.equal(clientStore.getActiveEditor(), null);
 
@@ -274,6 +302,20 @@ test('LaTeX workbench layout, search panel, and capture-phase zoom regressions',
   assert.match(workbenchSrc, /case 'equation': return 'EQ'/);
   assert.match(workbenchSrc, /filterEquations/);
   assert.match(workbenchSrc, /dbl-outline-math-popover/);
+
+  // Symbol insertion hardening: Studio direct insertion + focus-preserving mousedown + pinned toast
+  assert.match(studioSrc, /onInsertTemplate=\{handleInsertTemplateFromWorkbench\}/);
+  assert.match(studioSrc, /onEditorReady=\{handleStudioEditorReady\}/);
+  assert.match(workbenchSrc, /onMouseDown=\{e => e\.preventDefault\(\)\}[\s\S]*handleInsertOrCopy\(item\.latex\)/);
+  assert.match(workbenchSrc, /dbl-toast-pinned/);
+  assert.match(editorSrc, /replace\('\$SELECTION',\s*\(\)\s*=>\s*selectedText\)/);
+  assert.match(editorSrc, /store\.setEditorVisibility\(/);
+
+  // PDF floating TOC popover navigation + embedded bookmarks only
+  assert.match(pdfSrc, /extractPdfOutline\(doc\)/);
+  assert.match(pdfSrc, /className="dbl-pdf-stage"/);
+  assert.match(pdfSrc, /className="dbl-pdf-toc-popover"/);
+  assert.match(pdfSrc, /computeOutlineScrollTop\(/);
 });
 
 test('PDF zoom accepts Ctrl/Cmd wheel with delta fallback and shares toolbar limits', async () => {
@@ -320,9 +362,15 @@ test('PDF text selection uses official pdfjs TextLayer, endOfContent stabilizer,
   assert.match(cssSrc, /\.hiddenCanvasElement\b/);
   assert.match(cssSrc, /\.dbl-pdf-text-layer\s+br::selection/);
 
-  // Verify locale keys for Copy button exist in both zh & en
-  assert.equal(JSON.parse(localeZh).ui.copySelection, '复制');
-  assert.equal(JSON.parse(localeEn).ui.copySelection, 'Copy');
+  // Verify locale keys for Copy button and PDF TOC exist in both zh & en
+  const zhUi = JSON.parse(localeZh).ui;
+  const enUi = JSON.parse(localeEn).ui;
+  assert.equal(zhUi.copySelection, '复制');
+  assert.equal(enUi.copySelection, 'Copy');
+  assert.equal(zhUi.pdfToc, '目录');
+  assert.equal(enUi.pdfToc, 'Outline');
+  assert.ok(zhUi.pdfTocEmpty && enUi.pdfTocEmpty);
+  assert.ok(zhUi.pdfTocEmptyHint && enUi.pdfTocEmptyHint);
 
   // Verify runtime helper behaviors via esbuild transform
   const { code } = await transform(selSrc, { loader: 'ts', format: 'esm' });

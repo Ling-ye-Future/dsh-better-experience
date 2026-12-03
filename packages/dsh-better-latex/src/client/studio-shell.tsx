@@ -115,6 +115,9 @@ export function LatexStudioWorkbench(props: {
     editor: true,
     pdf: true,
   });
+  const paneVisRef = useRef(paneVis);
+  paneVisRef.current = paneVis;
+  const studioEditorRef = useRef<{ insertTemplate: (tpl: string) => boolean } | null>(null);
   const manualOverrideRef = useRef(false);
   const editorWasShownRef = useRef(false);
   useEffect(() => {
@@ -498,6 +501,34 @@ export function LatexStudioWorkbench(props: {
       return prev.map(tItem => (tItem.relPath === targetPath ? { ...tItem, dirty: isDirty } : tItem));
     });
   }, []);
+  const handleStudioEditorReady = useCallback((handle: { insertTemplate: (tpl: string) => boolean } | null) => {
+    studioEditorRef.current = handle;
+  }, []);
+  const handleInsertTemplateFromWorkbench = useCallback((latexTemplate: string): boolean => {
+    const isEditorVisible = paneVisRef.current.editor;
+    if (isEditorVisible && studioEditorRef.current?.insertTemplate(latexTemplate)) {
+      return true;
+    }
+    const targetEd = store.getActiveEditor({
+      preferStudio: isEditorVisible,
+      preferredRelPath: activeTabPathRef.current || undefined,
+    });
+    if (targetEd && targetEd.insertTemplate(latexTemplate)) {
+      if (targetEd.inStudio && !isEditorVisible) {
+        setPaneVis(prev => (isNarrow && !manualOverrideRef.current
+          ? { workbench: false, editor: true, pdf: false }
+          : { ...prev, editor: true }));
+      }
+      return true;
+    }
+    if (!isEditorVisible && studioEditorRef.current) {
+      setPaneVis(prev => (isNarrow && !manualOverrideRef.current
+        ? { workbench: false, editor: true, pdf: false }
+        : { ...prev, editor: true }));
+      return studioEditorRef.current.insertTemplate(latexTemplate);
+    }
+    return false;
+  }, [store, isNarrow]);
   const handleContentSaved = useCallback((savedContent: string, savedMtime: number) => {
     const targetPath = activeTabPathRef.current;
     if (!targetPath) return;
@@ -584,6 +615,7 @@ export function LatexStudioWorkbench(props: {
               contexts={contexts}
               onOpenFileInStudio={openInStudioEditor}
               onOpenPdfInStudio={openInStudioPdf}
+              onInsertTemplate={handleInsertTemplateFromWorkbench}
               t={t}
             />
           </div>
@@ -719,6 +751,7 @@ export function LatexStudioWorkbench(props: {
                       onOpenPdf={handleOpenPdfInStudio}
                       onDirtyChange={handleDirtyChange}
                       onContentSaved={handleContentSaved}
+                      onEditorReady={handleStudioEditorReady}
                       t={t}
                     />
                   </div>

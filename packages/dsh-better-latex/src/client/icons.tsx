@@ -216,3 +216,13 @@ export function CloseIcon(props: IconProps) {
     </BaseIcon>
   );
 }
+
+export function TocIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M2.6 4.2h1.2M6 4.2h7.4" />
+      <path d="M2.6 8h1.2M6 8h7.4" />
+      <path d="M2.6 11.8h1.2M6 11.8h5.4" />
+    </BaseIcon>
+  );
+}
