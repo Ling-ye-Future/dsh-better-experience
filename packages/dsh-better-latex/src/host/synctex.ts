@@ -23,7 +23,7 @@ export interface ParsedSynctexData {
   boxes: ParsedSynctexBox[];
 }
 
-const RECORD_RE = /^([[(\vhxkg$])(\d+),(\d+)(?:,\d+)?:(-?\d+),(-?\d+)(?::(-?\d+)(?:,(-?\d+),(-?\d+))?)?/;
+const RECORD_RE = /^([\[(vhxkg$])(\d+),(\d+)(?:,\d+)?:(-?\d+),(-?\d+)(?::(-?\d+)(?:,(-?\d+),(-?\d+))?)?/;
 
 /**
  * Pure Node parser for `.synctex.gz` / `.synctex` files.

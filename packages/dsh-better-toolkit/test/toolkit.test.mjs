@@ -25,8 +25,10 @@ import {
   effectiveBoostActive,
   listCheckpoints,
   readMemoryOverview,
+  readToolkitSettings,
   removeRememberedRule,
   restoreCheckpoint,
+  saveToolkitSettings,
 } from '../src/host.js';
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -452,5 +454,161 @@ test('runGitRaw enforces streaming maxStdoutBytes cap without OOM', async () => 
     assert.equal(capped.truncated, true);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Toolkit model settings persist independently and drive direct review-run, memory-run, and memory-apply flows', async () => {
+  const tmpWs = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-model-ws-'));
+  const tmpGlobal = await mkdtemp(path.join(os.tmpdir(), 'dsh-toolkit-model-global-'));
+  try {
+    // Prepare tiny git repo with an uncommitted change
+    await runGitRaw(['init'], { cwd: tmpWs });
+    await runGitRaw(['config', 'user.name', 'Model Test'], { cwd: tmpWs });
+    await runGitRaw(['config', 'user.email', 'model@example.com'], { cwd: tmpWs });
+    await writeFile(path.join(tmpWs, 'app.js'), 'export const x = 1;\n', 'utf8');
+    await runGitRaw(['add', 'app.js'], { cwd: tmpWs });
+    await runGitRaw(['commit', '-m', 'init'], { cwd: tmpWs });
+    await writeFile(path.join(tmpWs, 'app.js'), 'export const x = 2;\n', 'utf8');
+
+    // Direct settings persistence check
+    const initial = await readToolkitSettings({ globalDir: tmpGlobal });
+    assert.equal(initial.reviewModel, null);
+    assert.equal(initial.memoryModel, null);
+    const saved = await saveToolkitSettings(
+      { reviewModel: { provider: 'openai', model: 'gpt-5' }, memoryModel: { provider: 'deepseek', model: 'deepseek-chat' } },
+      { globalDir: tmpGlobal },
+    );
+    assert.deepEqual(saved.reviewModel, { provider: 'openai', model: 'gpt-5' });
+    assert.deepEqual(saved.memoryModel, { provider: 'deepseek', model: 'deepseek-chat' });
+
+    const streamCalls = [];
+    const routes = new Map();
+    const fakeSession = {
+      header: { id: 'sess-model', cwd: tmpWs },
+      snapshotEvents: () => [
+        { type: 'request/header', data: { header: { config: { provider: 'anthropic', model: 'claude-sonnet' } } } },
+        { type: 'message/user', data: { text: 'Fixed race condition in cache invalidation.' } },
+        { type: 'message/assistant', data: { text: 'Always invalidate mtime cache after atomic rename.' } },
+      ],
+    };
+    const services = {
+      connection: { admit: () => ({ peer: { id: 'local' } }) },
+      sessions: { get: sid => (sid === 'sess-model' ? fakeSession : undefined) },
+      webServer: {
+        register(spec) {
+          routes.set(spec.path, spec.handler);
+          return () => routes.delete(spec.path);
+        },
+      },
+      llm: {
+        listProviders: () => [{ provider: 'openai', name: 'OpenAI' }, { provider: 'deepseek', name: 'DeepSeek' }],
+        listModels: p => (p === 'openai' ? [{ id: 'gpt-5', name: 'GPT-5' }] : [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }]),
+        async *stream(req) {
+          streamCalls.push(req);
+          if (req.purpose === 'agent-toolkit:review') {
+            yield { text: '[P1] Check change in [app.js](app.js#L1).\n' };
+          } else if (req.purpose === 'agent-toolkit:memory:init') {
+            yield { text: '# Workspace Guide\n\n## Build & Test\n- `npm test`\n' };
+          } else {
+            yield { text: '---\nname: cache-invalidation\ndescription: Invalidate mtime cache after atomic write\ntrigger: always_on\n---\n# Cache Invalidation\nAlways clear stat cache after rename.\n' };
+          }
+        },
+      },
+    };
+    const mockCtx = {
+      get: name => services[name],
+      inject(deps, cb) {
+        if (!deps.every(d => services[d] !== undefined)) return;
+        const sub = { ...Object.fromEntries(deps.map(d => [d, services[d]])), get: n => services[n], effect: () => {} };
+        cb(sub);
+      },
+      effect: () => {},
+    };
+    applyHost(mockCtx, { globalDir: tmpGlobal });
+    const rpcHandler = routes.get('/agent-toolkit/api/rpc');
+    assert.ok(rpcHandler);
+    assert.ok(routes.get('/agent-toolkit/api/stream'));
+
+    const callRpc = async (payload) => {
+      const bodyStr = JSON.stringify(payload);
+      const req = {
+        method: 'POST',
+        async *[Symbol.asyncIterator]() { yield Buffer.from(bodyStr, 'utf8'); },
+      };
+      let status = 0;
+      let raw = '';
+      const res = {
+        writeHead(s) { status = s; },
+        end(chunk) { raw = String(chunk || ''); },
+      };
+      await rpcHandler(req, res);
+      return { status, body: JSON.parse(raw) };
+    };
+
+    const waitForDone = async (runId) => {
+      for (let i = 0; i < 40; i += 1) {
+        const { body } = await callRpc({ action: 'run-status', sessionId: 'sess-model', runId });
+        if (body.run && body.run.status !== 'running') return body.run;
+        await new Promise(r => setTimeout(r, 15));
+      }
+      throw new Error(`Run ${runId} did not finish`);
+    };
+
+    // 1. catalog-list + overview
+    const catRes = await callRpc({ action: 'catalog-list', sessionId: 'sess-model' });
+    assert.equal(catRes.status, 200);
+    assert.equal(catRes.body.catalog.providers.length, 2);
+    assert.equal(catRes.body.catalog.mainRoute.model, 'claude-sonnet');
+
+    const ovRes = await callRpc({ action: 'overview', sessionId: 'sess-model' });
+    assert.equal(ovRes.status, 200);
+    assert.deepEqual(ovRes.body.modelSettings.reviewModel, { provider: 'openai', model: 'gpt-5' });
+    assert.deepEqual(ovRes.body.modelSettings.memoryModel, { provider: 'deepseek', model: 'deepseek-chat' });
+
+    // 2. review-run uses reviewModel
+    const revStart = await callRpc({ action: 'review-run', sessionId: 'sess-model', scope: 'uncommitted' });
+    assert.equal(revStart.status, 200);
+    const revDone = await waitForDone(revStart.body.run.id);
+    assert.equal(revDone.status, 'done');
+    assert.match(revDone.text, /\[P1\]/);
+    assert.equal(streamCalls[0].provider, 'openai');
+    assert.equal(streamCalls[0].model, 'gpt-5');
+
+    // 3. memory-run init + memory-apply writes AGENTS.md
+    const initStart = await callRpc({ action: 'memory-run', sessionId: 'sess-model', mode: 'init' });
+    const initDone = await waitForDone(initStart.body.run.id);
+    assert.equal(initDone.status, 'done');
+    assert.equal(streamCalls[1].provider, 'deepseek');
+    assert.equal(streamCalls[1].model, 'deepseek-chat');
+    const applyInit = await callRpc({ action: 'memory-apply', sessionId: 'sess-model', mode: 'init', content: initDone.text });
+    assert.equal(applyInit.status, 200);
+    assert.equal(applyInit.body.agentsExists, true);
+    assert.match(await readFile(path.join(tmpWs, 'AGENTS.md'), 'utf8'), /# Workspace Guide/);
+
+    // 4. memory-run learn + memory-apply writes .agents/rules/cache-invalidation.md and indexes in AGENTS.md
+    const learnStart = await callRpc({ action: 'memory-run', sessionId: 'sess-model', mode: 'learn', topic: 'cache' });
+    const learnDone = await waitForDone(learnStart.body.run.id);
+    assert.equal(learnDone.status, 'done');
+    assert.equal(learnDone.suggestedMeta?.fileName, 'cache-invalidation.md');
+    const applyLearn = await callRpc({
+      action: 'memory-apply',
+      sessionId: 'sess-model',
+      mode: 'learn',
+      fileName: learnDone.suggestedMeta.fileName,
+      content: learnDone.text,
+      title: learnDone.suggestedMeta.title,
+      summary: learnDone.suggestedMeta.summary,
+    });
+    assert.equal(applyLearn.status, 200);
+    assert.equal(applyLearn.body.rules.some(r => r.fileName === 'cache-invalidation.md'), true);
+    assert.match(await readFile(path.join(tmpWs, 'AGENTS.md'), 'utf8'), /\.agents\/rules\/cache-invalidation\.md/);
+
+    // 5. model-settings-save clears reviewModel back to follow-main
+    const clearRes = await callRpc({ action: 'model-settings-save', sessionId: 'sess-model', reviewModel: null });
+    assert.equal(clearRes.body.modelSettings.reviewModel, null);
+    assert.deepEqual(clearRes.body.modelSettings.memoryModel, { provider: 'deepseek', model: 'deepseek-chat' });
+  } finally {
+    await rm(tmpWs, { recursive: true, force: true });
+    await rm(tmpGlobal, { recursive: true, force: true });
   }
 });

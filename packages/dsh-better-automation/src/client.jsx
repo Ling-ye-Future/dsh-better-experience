@@ -31,6 +31,7 @@ import {
   BetterAutomationMiniIcon,
   GearMiniIcon,
   RefreshMiniIcon,
+  buildModelOptionGroups,
   createInitialTaskRows,
   decodeRouteValue,
   encodeRouteValue,
@@ -374,6 +375,20 @@ function resolveInitialSubTab(defaultSubTab, defaultCollabView, defaultSetupMode
   return defaultSubTab || 'orchestrate';
 }
 
+const defaultTranslate = k => zh.ui[k] ?? en.ui[k] ?? k;
+const MAX_OVERVIEW_CACHE = 12;
+const overviewCacheBySession = new Map();
+
+function saveOverviewCache(sessionId, snapshot) {
+  if (!sessionId || !snapshot) return;
+  if (overviewCacheBySession.has(sessionId)) overviewCacheBySession.delete(sessionId);
+  overviewCacheBySession.set(sessionId, snapshot);
+  if (overviewCacheBySession.size > MAX_OVERVIEW_CACHE) {
+    const oldest = overviewCacheBySession.keys().next().value;
+    if (oldest !== undefined) overviewCacheBySession.delete(oldest);
+  }
+}
+
 export function DebateWorkbenchPanel({
   scope,
   rootCtx,
@@ -395,7 +410,10 @@ export function DebateWorkbenchPanel({
   initialFocusedDomainId = '',
 }) {
   const sessionId = propSessionId ?? scope?.sessionId ?? '';
-  const t = typeof rawT === 'function' ? rawT : (k => zh.ui[k] ?? en.ui[k] ?? k);
+  const t = typeof rawT === 'function' ? rawT : defaultTranslate;
+  const cachedInit = sessionId ? overviewCacheBySession.get(sessionId) : null;
+  const overviewSeqRef = useRef(0);
+  const catalogFetchRef = useRef({ sessionId: '', inFlight: false, loaded: false });
   const clientSessionsSvc = readClientService(rootCtx, 'sessions') ?? readClientService(scope, 'sessions');
   const clientSidebarRight = readClientService(rootCtx, 'sidebarRight') ?? readClientService(scope, 'sidebarRight');
   const clientSidebarRightTabs = readClientService(rootCtx, 'sidebarRightTabs') ?? readClientService(scope, 'sidebarRightTabs');
@@ -411,15 +429,17 @@ export function DebateWorkbenchPanel({
   const [checkpointResult, setCheckpointResult] = useState(null);
   const [customNodePos, setCustomNodePos] = useState(() => initialCustomNodePos || {});
 
-  // Overview state
-  const [roles, setRoles] = useState(() => BUILTIN_ROLES.map(r => ({ ...r, builtin: true })));
-  const [templates, setTemplates] = useState(() => DEBATE_TEMPLATES);
-  const [catalog, setCatalog] = useState({ providers: [], recentRoutes: [], mainRoute: null });
-  const [settings, setSettings] = useState({ roleBindings: {}, rolePromptOverrides: {}, supervisorDefaults: {} });
+  // Overview state (hydrated immediately from SWR cache on remount / fast session switch)
+  const [roles, setRoles] = useState(() => cachedInit?.roles || BUILTIN_ROLES.map(r => ({ ...r, builtin: true })));
+  const [templates, setTemplates] = useState(() => cachedInit?.templates || DEBATE_TEMPLATES);
+  const [catalog, setCatalog] = useState(() => cachedInit?.catalog || { providers: [], providersLoaded: false, recentRoutes: [], mainRoute: null });
+  const [settings, setSettings] = useState(() => cachedInit?.settings || { roleBindings: {}, rolePromptOverrides: {}, supervisorDefaults: {} });
 
   // Dual-channel records cache (Collab group chats vs Auto Bot/Patrol never clobber each other)
   const [recordsById, setRecordsById] = useState(
-    () => (initialActiveDebate?.id ? { [initialActiveDebate.id]: initialActiveDebate } : {}),
+    () => (initialActiveDebate?.id
+      ? { [initialActiveDebate.id]: initialActiveDebate }
+      : (cachedInit?.recordsById || {})),
   );
   const [activeCollabId, setActiveCollabId] = useState(
     () => (initialActiveDebate?.id && !initialActiveDebate.patrol ? initialActiveDebate.id : ''),
@@ -430,7 +450,9 @@ export function DebateWorkbenchPanel({
   const [recentDebates, setRecentDebates] = useState(
     () => (Array.isArray(initialRecentDebates)
       ? initialRecentDebates
-      : (initialActiveDebate?.id ? [summarizeClientRecord(initialActiveDebate)] : [])),
+      : (initialActiveDebate?.id
+        ? [summarizeClientRecord(initialActiveDebate)]
+        : (cachedInit?.recentDebates || []))),
   );
   const [streamingMap, setStreamingMap] = useState({});
   const [activityMap, setActivityMap] = useState({});
@@ -601,6 +623,7 @@ export function DebateWorkbenchPanel({
 
   const loadOverview = useCallback(async (explicitDebateId = '') => {
     if (!sessionId || typeof fetch !== 'function') return;
+    const reqSeq = ++overviewSeqRef.current;
     try {
       const clientHints = collectClientSessionHints();
       const clientCompanionHints = collectClientCompanionHints();
@@ -611,10 +634,21 @@ export function DebateWorkbenchPanel({
         ...(clientHints.length > 0 ? { clientHints } : {}),
         ...(clientCompanionHints.length > 0 ? { clientCompanionHints } : {}),
       }, betterSidebar);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeq !== overviewSeqRef.current) return;
       if (data.roles) setRoles(data.roles);
       if (data.templates) setTemplates(data.templates);
-      if (data.catalog) setCatalog(data.catalog);
+      if (data.catalog) {
+        setCatalog(prev => ({
+          ...prev,
+          ...data.catalog,
+          providers: data.catalog.providersLoaded
+            ? (data.catalog.providers || [])
+            : (data.catalog.providers?.length ? data.catalog.providers : prev.providers),
+        }));
+        if (data.catalog.providersLoaded) {
+          catalogFetchRef.current = { sessionId, inFlight: false, loaded: true };
+        }
+      }
       if (data.settings) {
         setSettings(data.settings);
         setDraftBindings(data.settings.roleBindings || {});
@@ -623,16 +657,22 @@ export function DebateWorkbenchPanel({
           setDraftSupDefaults(prev => ({ ...prev, ...data.settings.supervisorDefaults }));
         }
       }
+      let nextRecordsById = null;
       if (data.activeDebate?.id) {
         if (explicitDebateId) {
           ingestRecord(data.activeDebate);
         } else {
-          setRecordsById(prev => ({ ...prev, [data.activeDebate.id]: data.activeDebate }));
+          setRecordsById((prev) => {
+            nextRecordsById = { ...prev, [data.activeDebate.id]: data.activeDebate };
+            return nextRecordsById;
+          });
         }
       }
       if (data.recentDebates) setRecentDebates(data.recentDebates);
       if (data.sessionOrchestration) setSessionOrch(data.sessionOrchestration);
-      if (Array.isArray(data.candidateMainSessions)) setCandidateMainSessions(data.candidateMainSessions);
+      if (Array.isArray(data.candidateMainSessions) && data.candidateMainSessions.length > 0) {
+        setCandidateMainSessions(data.candidateMainSessions);
+      }
       if (Array.isArray(data.pendingHandoffs)) setPendingHandoffs(data.pendingHandoffs);
       if (data.supervise) setSuperviseState(data.supervise);
       if (data.activeContract !== undefined) {
@@ -641,12 +681,72 @@ export function DebateWorkbenchPanel({
       }
       if (data.recentAudits) setRecentAudits(data.recentAudits);
       if (data.ledgerEntries) setLedgerEntries(data.ledgerEntries);
+
+      const prevCached = overviewCacheBySession.get(sessionId);
+      saveOverviewCache(sessionId, {
+        roles: data.roles || prevCached?.roles,
+        templates: data.templates || prevCached?.templates,
+        catalog: data.catalog?.providersLoaded
+          ? data.catalog
+          : (prevCached?.catalog || data.catalog),
+        settings: data.settings || prevCached?.settings,
+        recentDebates: data.recentDebates || prevCached?.recentDebates,
+        sessionOrchestration: data.sessionOrchestration || prevCached?.sessionOrchestration,
+        recordsById: nextRecordsById || (data.activeDebate?.id
+          ? { ...(prevCached?.recordsById || {}), [data.activeDebate.id]: data.activeDebate }
+          : prevCached?.recordsById),
+      });
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && reqSeq === overviewSeqRef.current) {
         setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
       }
     }
   }, [sessionId, betterSidebar, collectClientSessionHints, collectClientCompanionHints, ingestRecord, syncContractForm, t]);
+
+  const loadSingleRecord = useCallback(async (targetId) => {
+    if (!sessionId || !targetId || typeof fetch !== 'function') return;
+    try {
+      const data = await callDebateRpc({
+        action: 'debate-get',
+        sessionId,
+        debateId: targetId,
+      }, betterSidebar);
+      if (!mountedRef.current) return;
+      if (data.activeDebate?.id) {
+        ingestRecord(data.activeDebate);
+      }
+    } catch {
+      // Fallback to overview if single-record fetch fails transiently.
+      void loadOverview(targetId);
+    }
+  }, [sessionId, betterSidebar, ingestRecord, loadOverview]);
+
+  const ensureCatalogLoaded = useCallback(async (forceRefresh = false) => {
+    if (!sessionId || typeof fetch !== 'function') return;
+    const state = catalogFetchRef.current;
+    if (!forceRefresh && state.sessionId === sessionId && (state.loaded || state.inFlight)) return;
+    catalogFetchRef.current = { sessionId, inFlight: true, loaded: false };
+    try {
+      const data = await callDebateRpc({
+        action: 'catalog-list',
+        sessionId,
+        ...(forceRefresh ? { forceRefresh: true } : {}),
+      }, betterSidebar);
+      if (!mountedRef.current) return;
+      if (data.catalog) {
+        setCatalog(data.catalog);
+        catalogFetchRef.current = { sessionId, inFlight: false, loaded: true };
+        const prevCached = overviewCacheBySession.get(sessionId);
+        if (prevCached) {
+          saveOverviewCache(sessionId, { ...prevCached, catalog: data.catalog });
+        }
+      } else {
+        catalogFetchRef.current = { sessionId, inFlight: false, loaded: false };
+      }
+    } catch {
+      catalogFetchRef.current = { sessionId, inFlight: false, loaded: false };
+    }
+  }, [sessionId, betterSidebar]);
 
   const handleRefreshCandidateSessions = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
@@ -666,15 +766,31 @@ export function DebateWorkbenchPanel({
   }, [sessionId, betterSidebar, collectClientSessionHints]);
 
   useEffect(() => {
+    const swr = sessionId ? overviewCacheBySession.get(sessionId) : null;
     setBanner(null);
     setCustomNodePos({});
-    setRecordsById({});
+    setRecordsById(swr?.recordsById || {});
+    if (swr?.recentDebates) setRecentDebates(swr.recentDebates);
+    if (swr?.sessionOrchestration) setSessionOrch(swr.sessionOrchestration);
+    if (swr?.catalog) setCatalog(swr.catalog);
     setActiveCollabId('');
     setActiveAutoId('');
     setStreamingMap({});
     setActivityMap({});
+    catalogFetchRef.current = {
+      sessionId,
+      inFlight: false,
+      loaded: Boolean(swr?.catalog?.providersLoaded),
+    };
     void loadOverview();
   }, [sessionId, loadOverview]);
+
+  // Lazily fetch provider/model catalog only when user opens a model-selecting view.
+  useEffect(() => {
+    if (subTab === 'bindings' || subTab === 'supervise' || collabSetupOpen || autoSetupOpen) {
+      void ensureCatalogLoaded();
+    }
+  }, [subTab, collabSetupOpen, autoSetupOpen, ensureCatalogLoaded]);
 
   const groupItems = useMemo(() => recentDebates.filter(d => !d.isPatrol), [recentDebates]);
   const autoItems = useMemo(() => recentDebates.filter(d => d.isPatrol), [recentDebates]);
@@ -857,31 +973,10 @@ export function DebateWorkbenchPanel({
     }
   }, [scope, betterSidebar]);
 
-  const allModelOptions = useMemo(() => {
-    const seen = new Set();
-    const groups = [];
-    for (const p of catalog.providers || []) {
-      const items = [];
-      for (const m of p.models || []) {
-        const key = encodeRouteValue({ provider: p.provider, model: m.id });
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        items.push({ value: key, label: `${p.label || p.provider} / ${m.name || m.id}` });
-      }
-      if (items.length > 0) groups.push({ label: p.label || p.provider, items });
-    }
-    const recentItems = [];
-    for (const r of catalog.recentRoutes || []) {
-      const key = encodeRouteValue(r);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      recentItems.push({ value: key, label: `${r.provider} / ${r.model}` });
-    }
-    if (recentItems.length > 0) {
-      groups.push({ label: t('recentSessionModels'), items: recentItems });
-    }
-    return groups;
-  }, [catalog, t]);
+  const allModelOptions = useMemo(
+    () => buildModelOptionGroups(catalog, t('recentSessionModels')),
+    [catalog, t],
+  );
 
   const handleTemplateChange = (nextTplId) => {
     setTemplateId(nextTplId);
@@ -1483,16 +1578,16 @@ export function DebateWorkbenchPanel({
     navigateTab('debate');
     setCollabSetupOpen(false);
     setActiveCollabId(targetId);
-    if (!recordsById[targetId]) void loadOverview(targetId);
-  }, [navigateTab, recordsById, loadOverview]);
+    if (!recordsById[targetId]) void loadSingleRecord(targetId);
+  }, [navigateTab, recordsById, loadSingleRecord]);
 
   const openAutoSession = useCallback((targetId) => {
     if (!targetId) return;
     navigateTab('automation');
     setAutoSetupOpen(false);
     setActiveAutoId(targetId);
-    if (!recordsById[targetId]) void loadOverview(targetId);
-  }, [navigateTab, recordsById, loadOverview]);
+    if (!recordsById[targetId]) void loadSingleRecord(targetId);
+  }, [navigateTab, recordsById, loadSingleRecord]);
 
   const openQuickSetup = useCallback((mode) => {
     if (mode === 'bot' || mode === 'patrol') {

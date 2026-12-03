@@ -258,3 +258,78 @@
   cursor: pointer;
   text-decoration: underline;
 }
+
+.dat-inline-link {
+  display: inline;
+  font-weight: 500;
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+.dat-model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dat-model-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary, currentColor);
+}
+
+.dat-select {
+  width: 100%;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--dsh-hairline, rgba(128, 128, 128, 0.28));
+  border-radius: 5px;
+  padding: 5px 8px;
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base, transparent));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+:where(body[data-ds-dark-theme]) .dat-select {
+  color-scheme: dark;
+}
+
+.dat-select option,
+.dat-select optgroup {
+  background: var(--dsw-alias-bg-layer-1, #ffffff);
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+:where(body[data-ds-dark-theme]) .dat-select option,
+:where(body[data-ds-dark-theme]) .dat-select optgroup {
+  background: var(--dsw-alias-bg-layer-1, #1e2024);
+  color: var(--dsw-alias-label-primary, #e6e8ec);
+}
+
+.dat-stream-panel {
+  gap: 8px;
+}
+
+.dat-stream-body {
+  max-block-size: 300px;
+  overflow: auto;
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: var(--dsh-soft-bg, rgba(128, 128, 128, 0.05));
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.dat-report-line {
+  min-block-size: 1.2em;
+}
+
+.dat-stream-draft {
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+}

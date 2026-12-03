@@ -125,6 +125,56 @@ body[data-ds-dark-theme] .dbl-root,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+}
+
+.dbl-root-header {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dbl-root-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--dbl-soft-surface);
+  border: 1px solid var(--dbl-border);
+  color: var(--dbl-muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.dbl-root-mode {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--dbl-muted);
+}
+
+.dbl-root-mode.is-pinned {
+  color: var(--dbl-text);
+}
+
+.dbl-root-sep {
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+
+.dbl-root-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--dbl-text);
 }
 
 .dbl-label {
@@ -172,6 +222,10 @@ body[data-ds-dark-theme] .dbl-root,
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+
+.dbl-actions-grid .is-span-full {
+  grid-column: 1 / -1;
 }
 
 .dbl-btn {
@@ -940,4 +994,240 @@ body[data-ds-dark-theme] .dbl-root,
   text-align: center;
   color: var(--dbl-muted);
   font-size: 12px;
+}
+
+/* Custom CodeMirror Minimalist Search & Replace Bar */
+.dbl-editor-shell .cm-panels {
+  background: var(--dbl-surface);
+  color: var(--dbl-text);
+  border-color: var(--dbl-border);
+  z-index: 6;
+}
+
+.dbl-editor-shell .cm-panels.cm-panels-top {
+  border-bottom: 1px solid var(--dbl-border);
+}
+
+.dbl-editor-shell .cm-searchMatch {
+  background: color-mix(in srgb, var(--dbl-warn) 28%, transparent);
+  border-radius: 2px;
+}
+
+.dbl-editor-shell .cm-searchMatch-selected {
+  background: color-mix(in srgb, var(--dbl-warn) 58%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--dbl-warn) 85%, transparent);
+  border-radius: 2px;
+}
+
+.dbl-cm-search {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--dbl-surface);
+  color: var(--dbl-text);
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.dbl-cm-search-expand {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--dbl-muted);
+  width: 22px;
+  height: 26px;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease, transform 0.14s ease;
+}
+
+.dbl-cm-search-expand:hover {
+  background: var(--dbl-hover);
+  color: var(--dbl-text);
+}
+
+.dbl-cm-search-expand.is-open svg {
+  transform: rotate(90deg);
+}
+
+.dbl-cm-search-rows {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dbl-cm-search-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.dbl-cm-search-row[hidden] {
+  display: none;
+}
+
+.dbl-cm-search-input-wrap {
+  flex: 1 1 170px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--dbl-bg);
+  border: 1px solid var(--dbl-border);
+  border-radius: 6px;
+  padding: 1px 4px 1px 8px;
+  height: 26px;
+  box-sizing: border-box;
+  transition: border-color 0.12s ease;
+}
+
+.dbl-cm-search-input-wrap:focus-within {
+  border-color: var(--dbl-text);
+}
+
+.dbl-cm-search-input-wrap.is-invalid {
+  border-color: var(--dbl-err);
+}
+
+.dbl-cm-search-input {
+  flex: 1 1 auto;
+  min-width: 64px;
+  border: none;
+  background: transparent;
+  color: var(--dbl-text);
+  font-size: 12px;
+  outline: none;
+  padding: 2px 0;
+  font-family: inherit;
+}
+
+.dbl-cm-search-input::placeholder {
+  color: var(--dbl-muted);
+  opacity: 0.8;
+}
+
+.dbl-cm-replace-input {
+  flex: 1 1 170px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 3px 8px;
+  background: var(--dbl-bg);
+  border: 1px solid var(--dbl-border);
+  border-radius: 6px;
+}
+
+.dbl-cm-replace-input:focus {
+  border-color: var(--dbl-text);
+}
+
+.dbl-cm-search-flags {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.dbl-cm-search-flag {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dbl-muted);
+  border-radius: 4px;
+  padding: 1px 4px;
+  min-width: 22px;
+  height: 20px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.dbl-cm-search-flag:hover {
+  background: var(--dbl-hover);
+  color: var(--dbl-text);
+}
+
+.dbl-cm-search-flag.is-active {
+  background: var(--dbl-text);
+  color: var(--dbl-bg);
+  border-color: var(--dbl-text);
+}
+
+.dbl-cm-search-count {
+  font-size: 11px;
+  color: var(--dbl-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  min-width: 44px;
+  text-align: center;
+  padding: 0 2px;
+}
+
+.dbl-cm-search-count.is-empty {
+  color: var(--dbl-err);
+}
+
+.dbl-cm-search-icon-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dbl-text);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, opacity 0.12s ease;
+}
+
+.dbl-cm-search-icon-btn:hover:not(:disabled) {
+  background: var(--dbl-hover);
+}
+
+.dbl-cm-search-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.dbl-cm-search-text-btn {
+  appearance: none;
+  border: 1px solid var(--dbl-border);
+  background: transparent;
+  color: var(--dbl-text);
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, opacity 0.12s ease;
+}
+
+.dbl-cm-search-text-btn:hover:not(:disabled) {
+  background: var(--dbl-hover);
+}
+
+.dbl-cm-search-text-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }

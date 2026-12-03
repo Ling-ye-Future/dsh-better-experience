@@ -199,6 +199,32 @@ test('Compiled lib/client.js registers Workbench Tab, .tex/.bib & .pdf Viewers, 
   assert.equal(tabOpens.length, beforeError + 1);
   assert.equal(clientStore.getSnapshot().studioForwardBox.pdfPath, 'chapterB/main.pdf');
 
+  // Verify symbol insertion fallback: hidden studio editor does not clobber focused standalone editor,
+  // and unregistering active editor falls back to remaining mounted editor.
+  const insertedCalls = [];
+  const disposeStandalone = clientStore.registerActiveEditor({
+    inStudio: false,
+    filePath: 'C:/project/chapterA/main.tex',
+    relPath: 'chapterA/main.tex',
+    getCursor: () => ({ line: 10, column: 2 }),
+    insertTemplate: tpl => { insertedCalls.push(['standalone', tpl]); return true; },
+  }, { focus: true });
+  const disposeHiddenStudio = clientStore.registerActiveEditor({
+    inStudio: true,
+    filePath: 'C:/project/chapterB/main.tex',
+    relPath: 'chapterB/main.tex',
+    getCursor: () => ({ line: 5, column: 1 }),
+    insertTemplate: tpl => { insertedCalls.push(['studio', tpl]); return true; },
+  }, { focus: false });
+  assert.equal(clientStore.getActiveEditor()?.relPath, 'chapterA/main.tex');
+  assert.equal(clientStore.getActiveEditor()?.insertTemplate('\\alpha'), true);
+  disposeStandalone();
+  assert.equal(clientStore.getActiveEditor()?.relPath, 'chapterB/main.tex');
+  assert.equal(clientStore.getActiveEditor()?.insertTemplate('\\beta'), true);
+  assert.deepEqual(insertedCalls, [['standalone', '\\alpha'], ['studio', '\\beta']]);
+  disposeHiddenStudio();
+  assert.equal(clientStore.getActiveEditor(), null);
+
   for (const d of disposers) d();
   assert.equal(registered.tabs.length, 0);
   assert.equal(registered.viewers.length, 0);
@@ -207,14 +233,53 @@ test('Compiled lib/client.js registers Workbench Tab, .tex/.bib & .pdf Viewers, 
   assert.equal(registered.fileIcons.length, 0);
 });
 
-test('PDF zoom accepts only vertical Ctrl-wheel and shares toolbar limits', async () => {
+test('LaTeX workbench layout, search panel, and capture-phase zoom regressions', async () => {
+  const [workbenchSrc, studioSrc, clientSrc, editorSrc, pdfSrc, searchSrc] = await Promise.all([
+    readFile(path.join(pkgRoot, 'src', 'client', 'workbench-tab.tsx'), 'utf8'),
+    readFile(path.join(pkgRoot, 'src', 'client', 'studio-shell.tsx'), 'utf8'),
+    readFile(path.join(pkgRoot, 'src', 'client', 'client.tsx'), 'utf8'),
+    readFile(path.join(pkgRoot, 'src', 'client', 'tex-editor-chunk.tsx'), 'utf8'),
+    readFile(path.join(pkgRoot, 'src', 'client', 'pdf-viewer-chunk.tsx'), 'utf8'),
+    readFile(path.join(pkgRoot, 'src', 'client', 'search-panel.ts'), 'utf8'),
+  ]);
+
+  // Build page removed "分栏预览 PDF" group, moved "打开文件" into actions grid with full-width Build CTA, and uses 2-row root header
+  assert.doesNotMatch(workbenchSrc, /pdfTargetLabel|handleOpenSplitPdf|btnViewPdf/);
+  assert.match(workbenchSrc, /className="dbl-root-header"/);
+  assert.match(workbenchSrc, /className="dbl-root-pill"/);
+  assert.match(workbenchSrc, /className="dbl-btn is-primary is-span-full"/);
+  assert.match(workbenchSrc, /dbl-actions-grid[\s\S]*btnOpenTex/);
+
+  // Residual split-PDF and pop-out triggers removed from workbench strip and studio panes
+  assert.doesNotMatch(clientSrc, /SplitPdfIcon|openPdfToSide/);
+  assert.doesNotMatch(studioSrc, /PopOutIcon|onPopOut=/);
+  assert.match(studioSrc, /showWorkArea \|\| editorWasShownRef\.current \|\| openTabs\.length > 0/);
+  assert.match(studioSrc, /<LatexWorkbenchPanel[\s\S]*scope=\{effectiveScope\}/);
+
+  // Custom CodeMirror search panel + toolbar Search button
+  assert.match(editorSrc, /createLatexSearchPanel/);
+  assert.match(editorSrc, /<SearchIcon\b/);
+  assert.doesNotMatch(editorSrc, /store\.openPdfToSide\(/);
+  assert.match(searchSrc, /main-field/);
+  assert.match(searchSrc, /dbl-cm-replace-row/);
+
+  // Capture-phase Ctrl/Cmd+wheel zoom without visible guard
+  assert.match(pdfSrc, /window\.addEventListener\('wheel',\s*onWheel,\s*\{\s*passive:\s*false,\s*capture:\s*true\s*\}\)/);
+  assert.match(pdfSrc, /event\.stopPropagation\(\)/);
+});
+
+test('PDF zoom accepts Ctrl/Cmd wheel with delta fallback and shares toolbar limits', async () => {
   const source = await readFile(path.join(pkgRoot, 'src', 'client', 'pdf-zoom.ts'), 'utf8');
   const { code } = await transform(source, { loader: 'ts', format: 'esm' });
-  const { pdfManualScale, pdfWheelZoomStep } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
-  assert.equal(pdfWheelZoomStep({ ctrlKey: false, deltaY: -120 }), 0);
-  assert.equal(pdfWheelZoomStep({ ctrlKey: true, deltaY: 0 }), 0);
-  assert.equal(pdfWheelZoomStep({ ctrlKey: true, deltaY: -1 }), 1);
-  assert.equal(pdfWheelZoomStep({ ctrlKey: true, deltaY: 120 }), -1);
+  const { isPdfZoomWheelEvent, pdfManualScale, pdfWheelZoomStep } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+  assert.equal(isPdfZoomWheelEvent({ ctrlKey: false, metaKey: false }), false);
+  assert.equal(isPdfZoomWheelEvent({ ctrlKey: true, metaKey: false }), true);
+  assert.equal(isPdfZoomWheelEvent({ ctrlKey: false, metaKey: true }), true);
+  assert.equal(pdfWheelZoomStep({ ctrlKey: false, metaKey: false, deltaY: -120, deltaX: 0 }), 0);
+  assert.equal(pdfWheelZoomStep({ ctrlKey: true, metaKey: false, deltaY: 0, deltaX: 0 }), 0);
+  assert.equal(pdfWheelZoomStep({ ctrlKey: true, metaKey: false, deltaY: 0, deltaX: -60 }), 1);
+  assert.equal(pdfWheelZoomStep({ ctrlKey: false, metaKey: true, deltaY: -1, deltaX: 0 }), 1);
+  assert.equal(pdfWheelZoomStep({ ctrlKey: true, metaKey: false, deltaY: 120, deltaX: 0 }), -1);
   assert.equal(pdfManualScale(1, 1), 1.15);
   assert.equal(pdfManualScale(1, -1), 0.85);
   assert.equal(pdfManualScale(0.48, -1), 0.4);

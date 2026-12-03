@@ -104,8 +104,23 @@
     "popOutTab": "在独立页签打开",
     "unsavedCloseConfirm": "文件「{file}」有未保存修改，确定关闭吗？",
     "studioEmptyEditor": "在左侧选择并点击「打开文件」，或点击大纲章节即可在此编辑 .tex / .bib 源码。",
-    "studioEmptyPdf": "暂无可预览的 PDF。点击左侧「编译工程」生成 PDF，或从 PDF 下拉框选择工作区已有 PDF。",
+    "studioEmptyPdf": "暂无可预览的 PDF。点击左侧「编译工程」生成 PDF。",
     "studioResetLayout": "重置三栏比例",
-    "studioReload": "重载"
+    "studioReload": "重载",
+    "searchBtn": "查找与替换 (Ctrl+F)",
+    "searchPanelLabel": "源码查找与替换",
+    "searchToggleReplace": "展开或收起替换",
+    "searchPlaceholder": "查找...",
+    "searchReplacePlaceholder": "替换为...",
+    "searchMatchCase": "区分大小写",
+    "searchWholeWord": "全词匹配",
+    "searchRegexp": "使用正则表达式",
+    "searchPrev": "上一个匹配 (Shift+Enter)",
+    "searchNext": "下一个匹配 (Enter)",
+    "searchClose": "关闭搜索 (Esc)",
+    "searchReplaceBtn": "替换",
+    "searchReplaceAllBtn": "全部替换",
+    "searchNoResults": "无结果",
+    "searchInvalidRegex": "正则无效"
   }
 }

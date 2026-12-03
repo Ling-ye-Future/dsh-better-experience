@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   buildRemoteCommandExecutor,
   effectiveProjectionActive as effectiveActive,
@@ -8,6 +8,13 @@ import {
   resolveHostApiUrl,
   subscribeComposerHubActive,
 } from '@local/dsh-better-shared/client';
+import { copyTextFallback, insertTextIntoComposer } from '@local/dsh-better-shared/composer-bridge';
+import {
+  buildModelOptionGroups,
+  decodeRouteValue,
+  encodeRouteValue,
+  ModelRouteSelect,
+} from '@local/dsh-better-shared/model-select';
 import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
@@ -17,6 +24,7 @@ const PLUGIN_ID = '@local/dsh-better-toolkit';
 const LOCALE_NS = 'agentToolkit';
 const SLOT_INPUT_RIGHT = 'conversation.input.right';
 const RPC_ROUTE = 'agent-toolkit/api/rpc';
+const STREAM_ROUTE = 'agent-toolkit/api/stream';
 export const TOOLKIT_TAB_ID = 'agent-toolkit:panel';
 
 export const inject = ['slots', 'locale'];
@@ -201,7 +209,69 @@ function formatShortTime(ts) {
   }
 }
 
-export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSidebar, executeCommand, rpcUrl, t: rawT }) {
+const FILE_LINK_TOKEN_RE = /\[([^\]]+)\]\(([^)\s]+)\)|`([a-zA-Z0-9._/\-\\]+\.[a-zA-Z0-9]{1,10}(?:#L\d+(?:-L?\d+)?)?)`/g;
+
+function parseFileAnchor(rawHref) {
+  const cleaned = String(rawHref ?? '').trim().replace(/^file:\/\/\/?/i, '');
+  if (!cleaned || /^https?:\/\//i.test(cleaned)) return null;
+  const hashIdx = cleaned.indexOf('#');
+  const relPath = (hashIdx >= 0 ? cleaned.slice(0, hashIdx) : cleaned).replace(/^\.\//, '');
+  if (!relPath || relPath.startsWith('..') || !/[./\\]/.test(relPath)) return null;
+  let line;
+  if (hashIdx >= 0) {
+    const m = /^L?(\d+)/i.exec(cleaned.slice(hashIdx + 1));
+    if (m) line = Number(m[1]);
+  }
+  return { relPath, line };
+}
+
+function renderReportWithFileLinks(text, onOpenFile) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  return lines.map((lineText, lineIdx) => {
+    const nodes = [];
+    let last = 0;
+    FILE_LINK_TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = FILE_LINK_TOKEN_RE.exec(lineText)) !== null) {
+      if (m.index > last) nodes.push(lineText.slice(last, m.index));
+      const label = m[1] || m[3];
+      const target = m[2] || m[3];
+      const parsed = parseFileAnchor(target);
+      if (parsed && typeof onOpenFile === 'function') {
+        nodes.push(
+          <button
+            key={`l-${lineIdx}-${m.index}`}
+            type="button"
+            className="dat-link-btn dat-inline-link"
+            onClick={() => onOpenFile(parsed.relPath, parsed.line)}
+          >
+            {label}
+          </button>,
+        );
+      } else {
+        nodes.push(m[0]);
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < lineText.length) nodes.push(lineText.slice(last));
+    return (
+      <div key={`row-${lineIdx}`} className="dat-report-line">
+        {nodes.length > 0 ? nodes : '\u00a0'}
+      </div>
+    );
+  });
+}
+
+export function ToolkitSidebarPanel({
+  scope,
+  sessionId: propSessionId,
+  betterSidebar,
+  executeCommand,
+  rpcUrl,
+  streamUrl,
+  contexts = [],
+  t: rawT,
+}) {
   const sessionId = propSessionId ?? scope?.sessionId;
   const t = typeof rawT === 'function' ? rawT : fallbackTranslate;
 
@@ -215,6 +285,19 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
   });
   const [ckptState, setCkptState] = useState({ available: true, checkpoints: [] });
   const [memoryState, setMemoryState] = useState({ agentsExists: false, preferences: [], rules: [] });
+  const [modelSettings, setModelSettings] = useState({ reviewModel: null, memoryModel: null });
+  const [catalog, setCatalog] = useState({
+    llmAvailable: true,
+    providers: [],
+    providersLoaded: false,
+    recentRoutes: [],
+    mainRoute: null,
+  });
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [reviewRun, setReviewRun] = useState(null);
+  const [memoryRun, setMemoryRun] = useState(null);
+  const [memoryDraftText, setMemoryDraftText] = useState('');
+  const [memoryDraftFile, setMemoryDraftFile] = useState('');
   const [noteInput, setNoteInput] = useState('');
   const [expandedDiff, setExpandedDiff] = useState(null);
   const [confirmingId, setConfirmingId] = useState('');
@@ -227,6 +310,7 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
   const [banner, setBanner] = useState(null);
   const mountedRef = useRef(true);
   const diffReqSeqRef = useRef(0);
+  const catalogFetchRef = useRef({ sessionId: '', loaded: false, inFlight: false });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -241,6 +325,19 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
       if (data.config) setConfig(prev => ({ ...prev, ...data.config }));
       if (data.checkpoints) setCkptState(data.checkpoints);
       if (data.memory) setMemoryState(data.memory);
+      if (data.modelSettings) setModelSettings(data.modelSettings);
+      if (data.catalog) {
+        setCatalog(prev => ({
+          ...prev,
+          ...data.catalog,
+          providers: data.catalog.providersLoaded
+            ? (data.catalog.providers || [])
+            : (data.catalog.providers?.length ? data.catalog.providers : prev.providers),
+        }));
+        if (data.catalog.providersLoaded) {
+          catalogFetchRef.current = { sessionId, loaded: true, inFlight: false };
+        }
+      }
     } catch (err) {
       if (mountedRef.current) {
         setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
@@ -248,14 +345,154 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
     }
   }, [sessionId, rpcUrl, t]);
 
+  const ensureCatalogLoaded = useCallback(async (forceRefresh = false) => {
+    if (!sessionId || typeof fetch !== 'function') return;
+    const st = catalogFetchRef.current;
+    if (!forceRefresh && st.sessionId === sessionId && (st.loaded || st.inFlight)) return;
+    catalogFetchRef.current = { sessionId, loaded: false, inFlight: true };
+    setCatalogLoading(true);
+    try {
+      const data = await callToolkitRpc({
+        action: 'catalog-list',
+        sessionId,
+        ...(forceRefresh ? { forceRefresh: true } : {}),
+      }, rpcUrl);
+      if (!mountedRef.current) return;
+      if (data.catalog) {
+        setCatalog(data.catalog);
+        catalogFetchRef.current = { sessionId, loaded: true, inFlight: false };
+      } else {
+        catalogFetchRef.current = { sessionId, loaded: false, inFlight: false };
+      }
+    } catch {
+      catalogFetchRef.current = { sessionId, loaded: false, inFlight: false };
+    } finally {
+      if (mountedRef.current) setCatalogLoading(false);
+    }
+  }, [sessionId, rpcUrl]);
+
   useEffect(() => {
     diffReqSeqRef.current += 1;
     setExpandedDiff(null);
     setConfirmingId('');
     setConfirmingRule('');
     setBanner(null);
+    setReviewRun(null);
+    setMemoryRun(null);
+    setMemoryDraftText('');
+    setMemoryDraftFile('');
+    catalogFetchRef.current = { sessionId: sessionId || '', loaded: false, inFlight: false };
     void loadOverview();
   }, [sessionId, loadOverview]);
+
+  useEffect(() => {
+    if (section === 'review' || section === 'memory') {
+      void ensureCatalogLoaded();
+    }
+  }, [section, ensureCatalogLoaded]);
+
+  // Real-time SSE stream for custom-model review / memory runs
+  const applyRunUpdate = useCallback((run) => {
+    if (!run || !mountedRef.current) return;
+    if (run.kind === 'review') {
+      setReviewRun(run);
+    } else if (run.kind === 'memory') {
+      setMemoryRun(run);
+      if (run.status === 'done') {
+        setMemoryDraftText(run.text || '');
+        if (run.mode === 'learn' && run.suggestedMeta?.fileName) {
+          setMemoryDraftFile(run.suggestedMeta.fileName);
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!sessionId || typeof EventSource === 'undefined') return undefined;
+    const base = streamUrl || resolveHostApiUrl({ betterSidebar }, STREAM_ROUTE);
+    const url = `${base}${base.includes('?') ? '&' : '?'}sessionId=${encodeURIComponent(sessionId)}`;
+    let es;
+    try {
+      es = new EventSource(url, { withCredentials: true });
+    } catch {
+      return undefined;
+    }
+    const onMessage = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data);
+        if (parsed?.type === 'toolkit/run' && parsed.run) {
+          applyRunUpdate(parsed.run);
+        }
+      } catch {
+        // Ignore malformed SSE payloads.
+      }
+    };
+    es.addEventListener('message', onMessage);
+    return () => {
+      es.removeEventListener('message', onMessage);
+      es.close();
+    };
+  }, [sessionId, streamUrl, betterSidebar, applyRunUpdate]);
+
+  // Lightweight fallback poll while a direct LLM run is active (guards against SSE drops)
+  const activeRunId = reviewRun?.status === 'running'
+    ? reviewRun.id
+    : (memoryRun?.status === 'running' ? memoryRun.id : '');
+  useEffect(() => {
+    if (!sessionId || !activeRunId || typeof window === 'undefined') return undefined;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await callToolkitRpc({ action: 'run-status', sessionId, runId: activeRunId }, rpcUrl);
+        if (res.run) applyRunUpdate(res.run);
+      } catch {
+        // Keep waiting for SSE or next tick.
+      }
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [sessionId, activeRunId, rpcUrl, applyRunUpdate]);
+
+  const allModelOptions = useMemo(
+    () => buildModelOptionGroups(catalog, t('recentSessionModels')),
+    [catalog, t],
+  );
+
+  const followMainLabel = useMemo(() => {
+    if (catalog?.mainRoute?.provider && catalog?.mainRoute?.model) {
+      return `${t('followMainModel')} (${catalog.mainRoute.provider}/${catalog.mainRoute.model})`;
+    }
+    return t('followMainModel');
+  }, [catalog?.mainRoute, t]);
+
+  const handleSaveModelSetting = async (field, encodedVal) => {
+    const nextRoute = decodeRouteValue(encodedVal);
+    const prevSettings = modelSettings;
+    setModelSettings(prev => ({ ...prev, [field]: nextRoute }));
+    try {
+      const res = await callToolkitRpc({
+        action: 'model-settings-save',
+        sessionId,
+        [field]: nextRoute,
+      }, rpcUrl);
+      if (mountedRef.current && res.modelSettings) {
+        setModelSettings(res.modelSettings);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setModelSettings(prevSettings);
+        setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
+      }
+    }
+  };
+
+  const handleCancelRun = async (runId) => {
+    if (!sessionId || !runId) return;
+    try {
+      const res = await callToolkitRpc({ action: 'run-cancel', sessionId, runId }, rpcUrl);
+      if (res.run) applyRunUpdate(res.run);
+    } catch {
+      // Ignore cancel errors.
+    }
+  };
 
   useEffect(() => {
     if (!sessionId) return undefined;
@@ -353,11 +590,123 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
     }
   };
 
-  const handleStartReview = () => {
+  const handleStartReview = async () => {
+    if (modelSettings.reviewModel) {
+      if (!sessionId || busy || reviewRun?.status === 'running') return;
+      setBusy(true);
+      setBanner(null);
+      try {
+        const res = await callToolkitRpc({
+          action: 'review-run',
+          sessionId,
+          scope: reviewScope,
+          target: reviewScope !== 'uncommitted' ? reviewTarget.trim() : '',
+          focus: reviewFocus.trim(),
+          route: modelSettings.reviewModel,
+        }, rpcUrl);
+        if (!mountedRef.current) return;
+        if (res.empty) {
+          setBanner({ error: false, text: t('reviewEmptyChanges') });
+        } else if (res.run) {
+          setReviewRun(res.run);
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
+        }
+      } finally {
+        if (mountedRef.current) setBusy(false);
+      }
+      return;
+    }
+
     const parts = ['/review', reviewScope];
     if (reviewScope !== 'uncommitted' && reviewTarget.trim()) parts.push(reviewTarget.trim());
     if (reviewFocus.trim()) parts.push(reviewFocus.trim());
     void dispatchSlash(parts.join(' '), t('reviewStartedMsg'));
+  };
+
+  const handleRunMemoryAction = async (mode) => {
+    if (modelSettings.memoryModel) {
+      if (!sessionId || busy || memoryRun?.status === 'running') return;
+      setBusy(true);
+      setBanner(null);
+      setMemoryDraftText('');
+      setMemoryDraftFile('');
+      try {
+        const res = await callToolkitRpc({
+          action: 'memory-run',
+          sessionId,
+          mode,
+          topic: mode === 'learn' ? memInput.trim() : '',
+          hint: mode === 'init' ? memInput.trim() : '',
+          route: modelSettings.memoryModel,
+        }, rpcUrl);
+        if (!mountedRef.current) return;
+        if (res.run) {
+          setMemoryRun(res.run);
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
+        }
+      } finally {
+        if (mountedRef.current) setBusy(false);
+      }
+      return;
+    }
+
+    void dispatchSlash(mode === 'init' ? '/init' : '/learn', t('memTriggeredMsg'));
+  };
+
+  const handleApplyMemoryDraft = async () => {
+    if (!sessionId || !memoryRun || !memoryDraftText.trim() || busy) return;
+    setBusy(true);
+    setBanner(null);
+    try {
+      const res = await callToolkitRpc({
+        action: 'memory-apply',
+        sessionId,
+        mode: memoryRun.mode || 'init',
+        fileName: memoryDraftFile.trim() || memoryRun.suggestedMeta?.fileName || '',
+        content: memoryDraftText,
+        title: memoryRun.suggestedMeta?.title || '',
+        summary: memoryRun.suggestedMeta?.summary || '',
+      }, rpcUrl);
+      if (!mountedRef.current) return;
+      setMemoryState(res);
+      setMemoryRun(null);
+      setMemoryDraftText('');
+      setMemoryDraftFile('');
+      setBanner({
+        error: false,
+        text: t('memDraftAppliedMsg').replace('{path}', res.relPath || 'AGENTS.md'),
+      });
+    } catch (err) {
+      if (mountedRef.current) {
+        setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleSendReviewToChat = async () => {
+    if (!reviewRun?.text) return;
+    const payload = `以下是针对 **${reviewRun.title || '当前改动'}** 的代码审查结论（模型：\`${reviewRun.route?.provider}/${reviewRun.route?.model}\`）：\n\n${reviewRun.text}`;
+    const inserted = insertTextIntoComposer(contexts, sessionId, payload);
+    if (inserted) {
+      setBanner({ error: false, text: t('sentToChatMsg') });
+      return;
+    }
+    const copied = await copyTextFallback(payload);
+    setBanner({ error: !copied, text: copied ? t('copiedFallbackMsg') : t('actionFailed') });
+  };
+
+  const handleCopyReview = async () => {
+    if (!reviewRun?.text) return;
+    const copied = await copyTextFallback(reviewRun.text);
+    setBanner({ error: !copied, text: copied ? t('copiedFallbackMsg') : t('actionFailed') });
   };
 
   const handleAddMemory = async () => {
@@ -394,9 +743,15 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
     }
   };
 
-  const openWorkspaceFile = (relPath) => {
+  const openWorkspaceFile = (relPath, line) => {
     if (scope && typeof betterSidebar?.openFile === 'function') {
-      try { betterSidebar.openFile(scope, relPath); } catch {}
+      try {
+        if (typeof line === 'number' && line >= 1) {
+          betterSidebar.openFile(scope, relPath, { line });
+        } else {
+          betterSidebar.openFile(scope, relPath);
+        }
+      } catch {}
     }
   };
 
@@ -548,6 +903,20 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
 
         {section === 'review' && (
           <>
+            <div className="dat-model-row">
+              <label className="dat-model-label" htmlFor="dat-review-model-select">{t('reviewModelLabel')}</label>
+              <ModelRouteSelect
+                id="dat-review-model-select"
+                value={encodeRouteValue(modelSettings.reviewModel)}
+                onChange={val => { void handleSaveModelSetting('reviewModel', val); }}
+                onFocus={() => { void ensureCatalogLoaded(); }}
+                allModelOptions={allModelOptions}
+                followLabel={catalogLoading ? t('loadingModels') : followMainLabel}
+                className="dat-select"
+                ariaLabel={t('reviewModelLabel')}
+                disabled={busy || reviewRun?.status === 'running'}
+              />
+            </div>
             <div className="dsh-seg" role="radiogroup">
               {['uncommitted', 'branch', 'commit'].map((sc) => {
                 const checked = reviewScope === sc;
@@ -581,15 +950,93 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
               value={reviewFocus}
               onChange={e => setReviewFocus(e.target.value)}
             />
-            <button type="button" className="dat-btn dat-btn-primary" disabled={busy} onClick={handleStartReview}>
-              {t('reviewStartBtn')}
-            </button>
-            <div className="dat-hint">{t('reviewHint')}</div>
+            <div className="dat-row">
+              <button
+                type="button"
+                className="dat-btn dat-btn-primary"
+                style={{ flex: '1 1 auto' }}
+                disabled={busy || reviewRun?.status === 'running'}
+                onClick={() => { void handleStartReview(); }}
+              >
+                {reviewRun?.status === 'running'
+                  ? t('reviewRunningBtn')
+                  : (modelSettings.reviewModel ? t('reviewStartDirectBtn') : t('reviewStartBtn'))}
+              </button>
+              {reviewRun?.status === 'running' && (
+                <button
+                  type="button"
+                  className="dat-btn dat-btn-danger"
+                  onClick={() => { void handleCancelRun(reviewRun.id); }}
+                >
+                  {t('stopRunBtn')}
+                </button>
+              )}
+            </div>
+            <div className="dat-hint">
+              {modelSettings.reviewModel ? t('reviewDirectHint') : t('reviewHint')}
+            </div>
+
+            {reviewRun && (
+              <div className="dat-card dat-stream-panel">
+                <div className="dat-card-head">
+                  <span className="dat-pill">
+                    <span
+                      className="dsh-sdot"
+                      data-tone={reviewRun.status === 'error' ? 'critical' : reviewRun.status === 'running' ? 'active' : 'pass'}
+                      data-pending={reviewRun.status === 'running' ? 'true' : undefined}
+                      aria-hidden="true"
+                    />
+                    <span>{reviewRun.route ? `${reviewRun.route.provider}/${reviewRun.route.model}` : ''}</span>
+                  </span>
+                  <div className="dat-row">
+                    {reviewRun.text && (
+                      <>
+                        <button type="button" className="dat-btn" onClick={() => { void handleCopyReview(); }}>
+                          {t('copyBtn')}
+                        </button>
+                        <button type="button" className="dat-btn" onClick={() => { void handleSendReviewToChat(); }}>
+                          {t('sendToChatBtn')}
+                        </button>
+                      </>
+                    )}
+                    {reviewRun.status !== 'running' && (
+                      <button type="button" className="dat-btn" onClick={() => setReviewRun(null)}>
+                        {t('dismissBtn')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {reviewRun.error ? (
+                  <div className="dat-status" data-error="true">{reviewRun.error}</div>
+                ) : (
+                  <div className="dat-stream-body">
+                    {reviewRun.text
+                      ? renderReportWithFileLinks(reviewRun.text, openWorkspaceFile)
+                      : <span className="dat-meta">{t('streamingWaiting')}</span>}
+                  </div>
+                )}
+              </div>
+            )}
           </>
         )}
 
         {section === 'memory' && (
           <>
+            <div className="dat-model-row">
+              <label className="dat-model-label" htmlFor="dat-memory-model-select">{t('memoryModelLabel')}</label>
+              <ModelRouteSelect
+                id="dat-memory-model-select"
+                value={encodeRouteValue(modelSettings.memoryModel)}
+                onChange={val => { void handleSaveModelSetting('memoryModel', val); }}
+                onFocus={() => { void ensureCatalogLoaded(); }}
+                allModelOptions={allModelOptions}
+                followLabel={catalogLoading ? t('loadingModels') : followMainLabel}
+                className="dat-select"
+                ariaLabel={t('memoryModelLabel')}
+                disabled={busy || memoryRun?.status === 'running'}
+              />
+            </div>
+
             <div className="dat-row">
               <input
                 type="text"
@@ -610,13 +1057,119 @@ export function ToolkitSidebarPanel({ scope, sessionId: propSessionId, betterSid
                   {t('memOpenAgents')}
                 </button>
               )}
-              <button type="button" className="dat-btn" disabled={busy} onClick={() => { void dispatchSlash('/init', t('memTriggeredMsg')); }}>
+              <button
+                type="button"
+                className="dat-btn"
+                disabled={busy || memoryRun?.status === 'running'}
+                onClick={() => { void handleRunMemoryAction('init'); }}
+              >
                 {t('memInitBtn')}
               </button>
-              <button type="button" className="dat-btn" disabled={busy} onClick={() => { void dispatchSlash('/learn', t('memTriggeredMsg')); }}>
+              <button
+                type="button"
+                className="dat-btn"
+                disabled={busy || memoryRun?.status === 'running'}
+                onClick={() => { void handleRunMemoryAction('learn'); }}
+              >
                 {t('memLearnBtn')}
               </button>
+              {memoryRun?.status === 'running' && (
+                <button
+                  type="button"
+                  className="dat-btn dat-btn-danger"
+                  onClick={() => { void handleCancelRun(memoryRun.id); }}
+                >
+                  {t('stopRunBtn')}
+                </button>
+              )}
             </div>
+
+            {modelSettings.memoryModel && (
+              <div className="dat-hint">{t('memoryDirectHint')}</div>
+            )}
+
+            {memoryRun && (
+              <div className="dat-card dat-stream-panel">
+                <div className="dat-card-head">
+                  <span className="dat-pill">
+                    <span
+                      className="dsh-sdot"
+                      data-tone={memoryRun.status === 'error' ? 'critical' : memoryRun.status === 'running' ? 'active' : 'pass'}
+                      data-pending={memoryRun.status === 'running' ? 'true' : undefined}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {memoryRun.mode === 'learn' ? t('memDraftLearnTitle') : t('memDraftInitTitle')}
+                      {memoryRun.route ? ` · ${memoryRun.route.provider}/${memoryRun.route.model}` : ''}
+                    </span>
+                  </span>
+                  {memoryRun.status !== 'running' && (
+                    <button
+                      type="button"
+                      className="dat-btn"
+                      onClick={() => {
+                        setMemoryRun(null);
+                        setMemoryDraftText('');
+                        setMemoryDraftFile('');
+                      }}
+                    >
+                      {t('memDiscardDraftBtn')}
+                    </button>
+                  )}
+                </div>
+
+                {memoryRun.error ? (
+                  <div className="dat-status" data-error="true">{memoryRun.error}</div>
+                ) : memoryRun.status === 'running' ? (
+                  <div className="dat-stream-body">
+                    {memoryRun.text || <span className="dat-meta">{t('streamingWaiting')}</span>}
+                  </div>
+                ) : (
+                  <>
+                    {memoryRun.mode === 'learn' && (
+                      <div className="dat-row">
+                        <span className="dat-meta" style={{ flexShrink: 0 }}>.agents/rules/</span>
+                        <input
+                          type="text"
+                          className="dat-input"
+                          value={memoryDraftFile}
+                          placeholder="topic-rule.md"
+                          onChange={e => setMemoryDraftFile(e.target.value)}
+                        />
+                      </div>
+                    )}
+                    <textarea
+                      rows={8}
+                      className="dat-textarea dat-stream-draft"
+                      value={memoryDraftText}
+                      onChange={e => setMemoryDraftText(e.target.value)}
+                    />
+                    <div className="dat-row">
+                      <button
+                        type="button"
+                        className="dat-btn dat-btn-primary"
+                        disabled={busy || !memoryDraftText.trim()}
+                        onClick={() => { void handleApplyMemoryDraft(); }}
+                      >
+                        {t('memApplyDraftBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        className="dat-btn"
+                        disabled={busy}
+                        onClick={() => {
+                          setMemoryRun(null);
+                          setMemoryDraftText('');
+                          setMemoryDraftFile('');
+                        }}
+                      >
+                        {t('memDiscardDraftBtn')}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
 
             <div className="dat-sec-title">{t('memPrefsTitle')}</div>
             {(!memoryState.preferences || memoryState.preferences.length === 0) ? (
@@ -712,6 +1265,7 @@ export function apply(ctx) {
   const registerSidebarTab = (betterSidebar) => {
     if (!betterSidebar || typeof betterSidebar.registerTab !== 'function') return undefined;
     const sidebarRpcUrl = resolveHostApiUrl({ betterSidebar }, RPC_ROUTE);
+    const sidebarStreamUrl = resolveHostApiUrl({ betterSidebar }, STREAM_ROUTE);
     return betterSidebar.registerTab({
       id: TOOLKIT_TAB_ID,
       kind: TOOLKIT_TAB_ID,
@@ -730,6 +1284,8 @@ export function apply(ctx) {
             betterSidebar={betterSidebar}
             executeCommand={executeCommand}
             rpcUrl={sidebarRpcUrl}
+            streamUrl={sidebarStreamUrl}
+            contexts={[tabProps?.ctx, ctx]}
             t={t}
           />
         );

@@ -306,27 +306,31 @@ export class SupervisorEngine {
    */
   async handleSessionEvent(session, event) {
     if (!session || !event || isSubagentSession(session)) return;
+    const evType = event.type;
+    if (evType !== 'turn/start' && evType !== 'tool/call' && evType !== 'tool/result' && evType !== 'turn/end') {
+      return;
+    }
     const sessionId = session?.header?.id;
     if (!sessionId || !this.isSessionSupervised(sessionId)) return;
 
     const st = this.#ensureState(sessionId);
-    const settings = await readGlobalSettings({
-      globalDir: this.globalDir,
-      defaultStepAuditInterval: this.readDefaultStepAuditInterval?.(),
-    });
-    const interval = settings.supervisorDefaults.stepAuditInterval;
 
-    if (event.type === 'turn/start') {
+    if (evType === 'turn/start') {
       st.turnBuffer = this.#freshTurnBuffer(event.data?.turn ?? null);
       return;
     }
 
-    if (event.type === 'tool/call') {
+    if (evType === 'tool/call') {
       const toolName = String(event.data?.name || event.data?.toolName || '');
       const args = event.data?.args ?? event.data?.input ?? event.data?.arguments ?? {};
       const isReadOnly = READ_ONLY_TOOL_RE.test(toolName) && !MUTATING_OR_EXEC_TOOL_RE.test(toolName);
 
       if (!isReadOnly && (MUTATING_OR_EXEC_TOOL_RE.test(toolName) || Object.keys(args).length > 0)) {
+        const settings = await readGlobalSettings({
+          globalDir: this.globalDir,
+          defaultStepAuditInterval: this.readDefaultStepAuditInterval?.(),
+        });
+        const interval = settings.supervisorDefaults.stepAuditInterval;
         st.turnBuffer.mutatingOrExecCount += 1;
         st.turnBuffer.stepsSinceCheckpoint += 1;
 

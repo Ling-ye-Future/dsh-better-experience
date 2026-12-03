@@ -11,6 +11,12 @@ import {
   sendJson,
 } from '@local/dsh-better-shared/host';
 import {
+  getCachedCatalogSnapshot,
+  listAvailableCatalog,
+  normalizeModelRoute,
+  streamRoleLlm,
+} from '@local/dsh-better-shared/model-router';
+import {
   applyBoostAssembly,
   boostProjectionDefinition,
   BOOST_PROJECTION_KEY,
@@ -26,12 +32,20 @@ import {
 } from './checkpoints.js';
 import {
   addRememberedRule,
+  applyAgentsDocument,
+  applyLearnedRule,
+  buildDirectInitMessages,
+  buildDirectLearnMessages,
   buildInitPrompt,
   buildLearnPrompt,
+  collectInitWorkspaceContext,
+  collectLearnSessionContext,
+  extractSuggestedRuleMeta,
   readMemoryOverview,
   removeRememberedRule,
 } from './memory.js';
-import { buildReviewPrompt, collectReviewContext } from './review.js';
+import { buildDirectReviewMessages, buildReviewPrompt, collectReviewContext } from './review.js';
+import { normalizeToolkitSettings, readToolkitSettings, saveToolkitSettings } from './settings.js';
 
 export {
   applyBoostAssembly,
@@ -44,12 +58,23 @@ export {
   listCheckpoints,
   restoreCheckpoint,
   addRememberedRule,
+  applyAgentsDocument,
+  applyLearnedRule,
+  buildDirectInitMessages,
+  buildDirectLearnMessages,
   buildInitPrompt,
   buildLearnPrompt,
+  collectInitWorkspaceContext,
+  collectLearnSessionContext,
+  extractSuggestedRuleMeta,
   readMemoryOverview,
   removeRememberedRule,
+  buildDirectReviewMessages,
   buildReviewPrompt,
   collectReviewContext,
+  normalizeToolkitSettings,
+  readToolkitSettings,
+  saveToolkitSettings,
 };
 
 const MAX_TRACKED_SESSIONS = 256;
@@ -301,6 +326,153 @@ export function apply(ctx, rawConfig) {
   });
 
   ctx.inject(['webServer', 'connection', 'sessions'], (webScope) => {
+    const rawGlobalDir = readVolatile(rawConfig?.globalDir, '');
+    const globalDir = typeof rawGlobalDir === 'string' && rawGlobalDir.trim()
+      ? rawGlobalDir.trim()
+      : undefined;
+    const settingsOpts = globalDir ? { globalDir } : {};
+
+    const runsById = new Map();
+    const sseClientsBySession = new Map();
+    let runSeq = 0;
+
+    const serializeRun = (run) => {
+      if (!run) return null;
+      return {
+        id: run.id,
+        sessionId: run.sessionId,
+        kind: run.kind,
+        mode: run.mode || '',
+        title: run.title || '',
+        status: run.status,
+        route: run.route,
+        text: run.text,
+        error: run.error || '',
+        suggestedMeta: run.suggestedMeta || null,
+        startedAt: run.startedAt,
+        updatedAt: run.updatedAt,
+      };
+    };
+
+    const publishRunEvent = (sessionId, run) => {
+      const clients = sseClientsBySession.get(sessionId);
+      if (!clients || clients.size === 0) return;
+      const frame = `data: ${JSON.stringify({ type: 'toolkit/run', run: serializeRun(run) })}\n\n`;
+      for (const res of [...clients]) {
+        try {
+          res.write(frame);
+        } catch {
+          clients.delete(res);
+        }
+      }
+    };
+
+    const startDirectLlmRun = ({
+      sessionId,
+      kind,
+      mode = '',
+      title = '',
+      route,
+      system,
+      userText,
+      fallbackTopic = '',
+      maxTokens = 4096,
+    }) => {
+      const id = `tkrun_${Date.now()}_${++runSeq}`;
+      const controller = new AbortController();
+      const now = new Date().toISOString();
+      const run = {
+        id,
+        sessionId,
+        kind,
+        mode,
+        title,
+        status: 'running',
+        route,
+        text: '',
+        error: '',
+        suggestedMeta: null,
+        startedAt: now,
+        updatedAt: now,
+        controller,
+      };
+      setBoundedMap(runsById, id, run, 40);
+      publishRunEvent(sessionId, run);
+
+      let lastPushAt = 0;
+      void streamRoleLlm(webScope, {
+        route,
+        system,
+        userText,
+        maxTokens,
+        signal: controller.signal,
+        sessionId,
+        purpose: `agent-toolkit:${kind}${mode ? `:${mode}` : ''}`,
+        onDelta: (assembled) => {
+          run.text = assembled;
+          run.updatedAt = new Date().toISOString();
+          const tNow = Date.now();
+          if (tNow - lastPushAt >= 70) {
+            lastPushAt = tNow;
+            publishRunEvent(sessionId, run);
+          }
+        },
+      }).then((result) => {
+        if (controller.signal.aborted) {
+          run.status = 'cancelled';
+        } else {
+          run.text = result.text || run.text;
+          run.status = 'done';
+          if (kind === 'memory' && mode === 'learn') {
+            run.suggestedMeta = extractSuggestedRuleMeta(run.text, fallbackTopic);
+          }
+        }
+        run.updatedAt = new Date().toISOString();
+        publishRunEvent(sessionId, run);
+      }).catch((err) => {
+        run.status = controller.signal.aborted ? 'cancelled' : 'error';
+        run.error = controller.signal.aborted ? '' : (err instanceof Error ? err.message : String(err));
+        run.updatedAt = new Date().toISOString();
+        publishRunEvent(sessionId, run);
+      });
+
+      return serializeRun(run);
+    };
+
+    const disposeStream = webScope.webServer.register({
+      kind: 'exact',
+      path: '/agent-toolkit/api/stream',
+      handler: (req, res) => {
+        const rejection = checkAdmission(readService(webScope, 'connection'), req);
+        if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
+        const urlObj = new URL(req.url || '/agent-toolkit/api/stream', 'http://localhost');
+        const sessionId = String(urlObj.searchParams.get('sessionId') || '').trim();
+        if (!sessionId) return sendJson(res, 400, { ok: false, error: 'missing-session-id' });
+
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+        });
+        res.write('event: connected\ndata: {"ok":true}\n\n');
+
+        let clients = sseClientsBySession.get(sessionId);
+        if (!clients) {
+          clients = new Set();
+          sseClientsBySession.set(sessionId, clients);
+        }
+        clients.add(res);
+
+        const cleanup = () => {
+          clients.delete(res);
+          if (clients.size === 0) sseClientsBySession.delete(sessionId);
+        };
+        req.on?.('close', cleanup);
+        res.on?.('close', cleanup);
+        return undefined;
+      },
+    });
+
     const dispose = webScope.webServer.register({
       kind: 'exact',
       path: '/agent-toolkit/api/rpc',
@@ -310,7 +482,7 @@ export function apply(ctx, rawConfig) {
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
 
         try {
-          const body = await readJsonBody(req, 32_768);
+          const body = await readJsonBody(req, 262_144);
           const { action, sessionId } = body;
           const cfg = getCfg();
           if (typeof sessionId !== 'string' || !sessionId) {
@@ -332,6 +504,44 @@ export function apply(ctx, rawConfig) {
             return sendJson(res, 200, { ok: true, boost: readBoostSnapshot(webScope, sessionId) });
           }
 
+          if (action === 'catalog-list') {
+            const catalog = await listAvailableCatalog(webScope, sessionId, {
+              forceRefresh: Boolean(body.forceRefresh),
+            });
+            return sendJson(res, 200, { ok: true, catalog });
+          }
+
+          if (action === 'model-settings-save') {
+            const patch = {};
+            if (Object.prototype.hasOwnProperty.call(body, 'reviewModel')) patch.reviewModel = body.reviewModel;
+            if (Object.prototype.hasOwnProperty.call(body, 'memoryModel')) patch.memoryModel = body.memoryModel;
+            const modelSettings = await saveToolkitSettings(patch, settingsOpts);
+            return sendJson(res, 200, { ok: true, modelSettings });
+          }
+
+          if (action === 'run-cancel') {
+            const runId = String(body.runId ?? '').trim();
+            const run = runsById.get(runId);
+            if (run && run.status === 'running') {
+              run.controller.abort();
+              run.status = 'cancelled';
+              run.updatedAt = new Date().toISOString();
+              publishRunEvent(run.sessionId, run);
+            }
+            return sendJson(res, 200, { ok: true, run: serializeRun(run) });
+          }
+
+          if (action === 'run-status') {
+            const runId = String(body.runId ?? '').trim();
+            if (runId) {
+              return sendJson(res, 200, { ok: true, run: serializeRun(runsById.get(runId) || null) });
+            }
+            const runs = [...runsById.values()]
+              .filter(r => r.sessionId === sessionId)
+              .map(serializeRun);
+            return sendJson(res, 200, { ok: true, runs });
+          }
+
           if (action === 'run-command') {
             const commandLine = String(body.commandLine ?? '').trim();
             if (!/^\/(?:review|learn|init|checkpoint|rewind|boost)\b/.test(commandLine)) {
@@ -346,17 +556,104 @@ export function apply(ctx, rawConfig) {
           if (!cwd) return sendJson(res, 200, { ok: false, error: 'missing-workspace-cwd', config: cfg });
 
           if (action === 'overview') {
-            const [ckpt, mem] = await Promise.all([
+            const [ckpt, mem, modelSettings] = await Promise.all([
               cfg.enableCheckpoints ? listCheckpoints(cwd, sessionId) : { available: false, reason: 'disabled', checkpoints: [] },
               cfg.enableMemory ? readMemoryOverview(cwd) : { ok: false, preferences: [], rules: [] },
+              readToolkitSettings(settingsOpts),
             ]);
+            const catalog = getCachedCatalogSnapshot(webScope, sessionId);
             return sendJson(res, 200, {
               ok: true,
               config: cfg,
               boost: readBoostSnapshot(webScope, sessionId),
               checkpoints: ckpt,
               memory: mem,
+              modelSettings,
+              catalog,
             });
+          }
+
+          if (action === 'review-run') {
+            if (!cfg.enableReview) return sendJson(res, 400, { ok: false, error: 'review-disabled' });
+            const savedSettings = await readToolkitSettings(settingsOpts);
+            const route = normalizeModelRoute(body.route) || savedSettings.reviewModel;
+            if (!route) return sendJson(res, 400, { ok: false, error: 'missing-custom-model' });
+            const parts = [String(body.scope || 'uncommitted').trim()];
+            if (parts[0] !== 'uncommitted' && body.target) parts.push(String(body.target).trim());
+            if (body.focus) parts.push(String(body.focus).trim());
+            const reviewCtx = await collectReviewContext(cwd, parts.join(' '));
+            if (!reviewCtx.ok) return sendJson(res, 400, { ok: false, error: reviewCtx.error });
+            if (reviewCtx.empty) {
+              return sendJson(res, 200, { ok: true, empty: true, title: reviewCtx.title });
+            }
+            const { system, userText } = buildDirectReviewMessages(reviewCtx);
+            const run = startDirectLlmRun({
+              sessionId,
+              kind: 'review',
+              title: reviewCtx.title,
+              route,
+              system,
+              userText,
+              maxTokens: 4096,
+            });
+            return sendJson(res, 200, { ok: true, run });
+          }
+
+          if (action === 'memory-run') {
+            if (!cfg.enableMemory) return sendJson(res, 400, { ok: false, error: 'memory-disabled' });
+            const mode = body.mode === 'learn' ? 'learn' : 'init';
+            const savedSettings = await readToolkitSettings(settingsOpts);
+            const route = normalizeModelRoute(body.route) || savedSettings.memoryModel;
+            if (!route) return sendJson(res, 400, { ok: false, error: 'missing-custom-model' });
+
+            if (mode === 'init') {
+              const wsCtx = await collectInitWorkspaceContext(cwd, body.hint || '');
+              if (!wsCtx.ok) return sendJson(res, 400, { ok: false, error: wsCtx.error });
+              const { system, userText } = buildDirectInitMessages(wsCtx);
+              const run = startDirectLlmRun({
+                sessionId,
+                kind: 'memory',
+                mode: 'init',
+                title: 'AGENTS.md',
+                route,
+                system,
+                userText,
+                maxTokens: 3072,
+              });
+              return sendJson(res, 200, { ok: true, run });
+            }
+
+            const liveSession = readService(webScope, 'sessions')?.get?.(sessionId);
+            const events = typeof liveSession?.snapshotEvents === 'function' ? liveSession.snapshotEvents() : [];
+            const topic = String(body.topic ?? '').trim();
+            const learnCtx = collectLearnSessionContext(events, topic);
+            const { system, userText } = buildDirectLearnMessages(learnCtx);
+            const run = startDirectLlmRun({
+              sessionId,
+              kind: 'memory',
+              mode: 'learn',
+              title: topic || '.agents/rules/',
+              route,
+              system,
+              userText,
+              fallbackTopic: topic,
+              maxTokens: 3072,
+            });
+            return sendJson(res, 200, { ok: true, run });
+          }
+
+          if (action === 'memory-apply') {
+            if (!cfg.enableMemory) return sendJson(res, 400, { ok: false, error: 'memory-disabled' });
+            const mode = body.mode === 'learn' ? 'learn' : 'init';
+            const out = mode === 'init'
+              ? await applyAgentsDocument(cwd, body.content)
+              : await applyLearnedRule(cwd, {
+                  fileName: body.fileName,
+                  content: body.content,
+                  title: body.title,
+                  summary: body.summary,
+                });
+            return sendJson(res, out.ok ? 200 : 400, out);
           }
 
           if (action === 'checkpoint-create') {
@@ -404,7 +701,20 @@ export function apply(ctx, rawConfig) {
     });
 
     if (typeof webScope.effect === 'function') {
-      webScope.effect(() => dispose, 'dsh-agent-toolkit: rpc route');
+      webScope.effect(() => () => {
+        for (const run of runsById.values()) {
+          if (run.status === 'running') run.controller.abort();
+        }
+        runsById.clear();
+        for (const clients of sseClientsBySession.values()) {
+          for (const res of clients) {
+            try { res.end(); } catch {}
+          }
+        }
+        sseClientsBySession.clear();
+        disposeStream?.();
+        dispose?.();
+      }, 'dsh-agent-toolkit: rpc & stream routes');
     }
   });
 }

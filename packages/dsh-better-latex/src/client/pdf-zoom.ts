@@ -1,6 +1,14 @@
-export function pdfWheelZoomStep(event: Pick<WheelEvent, 'ctrlKey' | 'deltaY'>): number {
-  if (!event.ctrlKey || !Number.isFinite(event.deltaY) || event.deltaY === 0) return 0;
-  return -Math.sign(event.deltaY);
+export function isPdfZoomWheelEvent(event: Pick<WheelEvent, 'ctrlKey' | 'metaKey'>): boolean {
+  return Boolean(event.ctrlKey || event.metaKey);
+}
+
+export function pdfWheelZoomStep(event: Pick<WheelEvent, 'ctrlKey' | 'metaKey' | 'deltaY' | 'deltaX'>): number {
+  if (!isPdfZoomWheelEvent(event)) return 0;
+  const primary = Number.isFinite(event.deltaY) && event.deltaY !== 0
+    ? event.deltaY
+    : (Number.isFinite(event.deltaX) && event.deltaX !== 0 ? event.deltaX : 0);
+  if (primary === 0) return 0;
+  return -Math.sign(primary);
 }
 
 export function pdfManualScale(scale: number, step: number): number {

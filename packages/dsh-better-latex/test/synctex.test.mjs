@@ -30,6 +30,7 @@ test('SyncTeX pure-zlib fallback performs accurate forward and inverse coordinat
       '}',
       '{2',
       `h2,42:${sp(72)},${sp(200)}:${sp(240)},${sp(12)},${sp(3)}`,
+      `v2,58:${sp(72)},${sp(320)}:${sp(220)},${sp(16)},${sp(2)}`,
       '}',
     ].join('\n');
 
@@ -51,6 +52,20 @@ test('SyncTeX pure-zlib fallback performs accurate forward and inverse coordinat
     assert.ok(Math.abs(forward.x - 72) < 1.5);
     assert.ok(Math.abs(forward.y - 188) < 2);
     assert.ok(forward.width >= 235);
+
+    // Regression: void vbox (`v`) records must be parsed (not dropped by `\v` escape bug)
+    const forwardVbox = await forwardSyncTex({
+      cwd: tempRoot,
+      pdfAbs,
+      pdfRel: 'main.pdf',
+      texAbs,
+      texRel: 'sections/intro.tex',
+      line: 58,
+      column: 1,
+    });
+    assert.ok(forwardVbox);
+    assert.equal(forwardVbox.page, 2);
+    assert.ok(Math.abs(forwardVbox.y - 304) < 2);
 
     const inverse = await inverseSyncTex({
       cwd: tempRoot,

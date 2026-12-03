@@ -23,6 +23,8 @@
     "./mermaid.css": "./src/mermaid.css",
     "./math.css": "./src/math.css",
     "./math-entry": "./src/math-entry.js",
-    "./annotations-core": "./src/annotations-core.js"
+    "./annotations-core": "./src/annotations-core.js",
+    "./model-router": "./src/model-router.js",
+    "./model-select": "./src/model-select.jsx"
   }
 }

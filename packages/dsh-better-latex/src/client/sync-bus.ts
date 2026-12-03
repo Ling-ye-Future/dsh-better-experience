@@ -290,6 +290,7 @@ export class SessionLatexStore {
   private eventSource: EventSource | null = null;
   private activeEditor: ActiveEditorHandle | null = null;
   private readonly sourceEditors = new Set<ActiveEditorHandle>();
+  private readonly studioEditors = new Set<ActiveEditorHandle>();
   private forwardNonce = 0;
   private forwardRequest = 0;
   private lastSentActiveTex = '';
@@ -376,24 +377,37 @@ export class SessionLatexStore {
     this.emit();
   }
 
-  registerActiveEditor(handle: ActiveEditorHandle): () => void {
-    if (!handle.inStudio) {
-      this.sourceEditors.delete(handle);
-      this.sourceEditors.add(handle);
+  registerActiveEditor(handle: ActiveEditorHandle, opts?: { focus?: boolean }): () => void {
+    const bucket = handle.inStudio ? this.studioEditors : this.sourceEditors;
+    bucket.delete(handle);
+    bucket.add(handle);
+    if (opts?.focus !== false || !this.activeEditor) {
+      this.activeEditor = handle;
+      this.patch({ activeEditorFile: handle.relPath });
     }
-    this.activeEditor = handle;
-    this.patch({ activeEditorFile: handle.relPath });
     return () => {
       this.sourceEditors.delete(handle);
+      this.studioEditors.delete(handle);
       if (this.activeEditor === handle) {
-        this.activeEditor = null;
-        this.patch({ activeEditorFile: null });
+        const remaining = [...this.studioEditors, ...this.sourceEditors];
+        const fallback = remaining[remaining.length - 1] ?? null;
+        this.activeEditor = fallback;
+        this.patch({ activeEditorFile: fallback?.relPath ?? null });
       }
     };
   }
 
   getActiveEditor(): ActiveEditorHandle | null {
-    return this.activeEditor;
+    if (this.activeEditor) return this.activeEditor;
+    const all = [...this.studioEditors, ...this.sourceEditors];
+    if (all.length === 0) return null;
+    const preferredPath = this.state.index.activeFile || this.state.index.rootFile;
+    if (preferredPath) {
+      const cwd = this.getEffectiveCwd();
+      const matched = [...all].reverse().find(ed => sameLatexPath(ed.filePath, preferredPath, cwd));
+      if (matched) return matched;
+    }
+    return all[all.length - 1] ?? null;
   }
 
   consumeForwardBox(nonce: number, inStudio: boolean, pdfPath: string): boolean {
@@ -602,12 +616,15 @@ export class SessionLatexStore {
       && this.betterSidebar.isTabEnabled?.(WORKBENCH_TAB_ID) !== false;
     if (opts?.revealWorkbench && !canOpenWorkbench()) throw new Error('workbench-unavailable');
 
-    const file = opts?.file || this.activeEditor?.relPath || this.state.index.activeFile || this.state.index.rootFile;
+    const activeEd = this.getActiveEditor();
+    const file = opts?.file || activeEd?.relPath || this.state.index.activeFile || this.state.index.rootFile;
     if (!file) throw new Error('no-root-file');
     const matchesFile = (ed: ActiveEditorHandle) => sameLatexPath(ed.filePath, file, scope.cwd);
     const ed = opts?.sourceHeader
       ? [...this.sourceEditors].reverse().find(matchesFile)
-      : this.activeEditor;
+      : (activeEd && matchesFile(activeEd)
+        ? activeEd
+        : [...this.studioEditors, ...this.sourceEditors].reverse().find(matchesFile));
     const cursor = ed && matchesFile(ed) ? ed.getCursor() : { line: 1, column: 1 };
     const line = opts?.line ?? cursor.line;
     const column = opts?.column ?? cursor.column;
@@ -642,6 +659,33 @@ export class SessionLatexStore {
       || this.state.build.pdfPath
       || (this.state.index.rootFile ? this.state.index.rootFile.replace(/\.(?:tex|ltx)$/i, '.pdf') : null)
     );
+  }
+
+  revealWorkbenchPdf(pdfPathOverride?: string): void {
+    const scope = this.getEffectiveScope();
+    if (typeof this.betterSidebar?.openTab !== 'function') return;
+    if (this.betterSidebar.isTabEnabled?.(WORKBENCH_TAB_ID) === false) return;
+    const snap = this.betterSidebar.getSnapshot?.();
+    const reuseBottom = snap?.sessionId === scope.sessionId && hasBottomWorkbench(snap?.state?.bottomSplits);
+    this.betterSidebar.openTab(
+      { type: WORKBENCH_TAB_ID, ...(reuseBottom ? { target: 'bottom' } : {}) },
+      scope.sessionId ? scope : undefined,
+    );
+    const pdfRelOrAbs = pdfPathOverride || this.resolveDefaultTargetPdf();
+    if (pdfRelOrAbs) {
+      const pdfRel = toRelativePath(pdfRelOrAbs, scope.cwd);
+      this.patch({
+        studioForwardBox: {
+          pdfPath: pdfRel,
+          page: 1,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+          nonce: ++this.forwardNonce,
+        },
+      });
+    }
   }
 
   openPdfToSide(pdfPathOverride?: string): void {

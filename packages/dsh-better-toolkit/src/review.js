@@ -181,3 +181,34 @@ ${reviewCtx.diffText || '(no textual diff)'}
 \`\`\`
 </code_review_request>`;
 }
+
+export function buildDirectReviewMessages(reviewCtx) {
+  const system = [
+    'You are a senior principal engineer performing a high-signal, strictly read-only code review.',
+    'Focus ONLY on concrete bugs, logic/state regressions, concurrency/race conditions, security/boundary flaws, and missing error or edge-case handling. Skip formatting nitpicks.',
+    'Order findings from highest to lowest severity using `[P0]`, `[P1]`, `[P2]`.',
+    'Always cite exact workspace-relative file links with line numbers in Markdown format `[file.js](path/to/file.js#L12-L24)` or inline `path/to/file.js#L12` so users can jump directly to the source.',
+    'If no material defects exist, explicitly state the changes look clean and briefly list any residual verification or test coverage gaps.',
+    'Reply in the same language as the user focus/diff comments (default to Chinese if unclear).',
+  ].join('\n');
+
+  const parts = [
+    `# Code Review Target: ${reviewCtx.title}`,
+  ];
+  if (reviewCtx.focus) {
+    parts.push('', '## Additional Review Focus', reviewCtx.focus);
+  }
+  if (reviewCtx.commitsText) {
+    parts.push('', '## Commits in Range', '```text', reviewCtx.commitsText, '```');
+  }
+  parts.push('', '## Change Summary', '```text', reviewCtx.statText || '(no diff stat)', '```');
+  if (reviewCtx.truncated) {
+    parts.push('', '> Note: The diff below was truncated at 48 KiB; flag uncertain areas carefully.');
+  }
+  parts.push('', '## Diff', '```diff', reviewCtx.diffText || '(no textual diff)', '```');
+
+  return {
+    system,
+    userText: parts.join('\n'),
+  };
+}

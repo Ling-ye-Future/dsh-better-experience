@@ -3,7 +3,7 @@ import en from '../../locale/en.json';
 import zh from '../../locale/zh.json';
 import baseCss from './better-latex.css';
 import { ensureStyles } from './composer-bridge.js';
-import { LatexIcon, PlayIcon, SplitPdfIcon } from './icons.js';
+import { LatexIcon, PlayIcon } from './icons.js';
 import { LazyPdfViewerMount, LazyTexEditorMount } from './lazy-mounts.js';
 import { LatexStudioWorkbench } from './studio-shell.js';
 import {
@@ -118,14 +118,6 @@ export function apply(ctx: any): void {
                   onClick={() => void s.triggerBuild()}
                 >
                   <PlayIcon size={12} />
-                </button>
-                <button
-                  type="button"
-                  className="dbl-strip-btn"
-                  title={t('btnViewPdf')}
-                  onClick={() => s.openPdfToSide()}
-                >
-                  <SplitPdfIcon size={12} />
                 </button>
               </div>
             );

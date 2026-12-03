@@ -20,6 +20,7 @@ import {
   useDismissiblePopover,
 } from './shared.jsx';
 
+const EMPTY_ORCH_LIST = Object.freeze([]);
 const ORCH_MODE_STORAGE_KEY = 'dsh-automation:v1:orch-view-mode';
 const ORCH_COLOR_STORAGE_KEY = 'dsh-automation:v1:orch-color-mode';
 const VALID_ORCH_MODES = new Set(['metro', 'synapse', 'graph']);
@@ -1703,10 +1704,10 @@ export function OrchestrationView({
   );
   const contractSourceId = activeContractMeta?.sourceDebateId || '';
 
-  const sidechats = sessionOrch?.sidechats || [];
-  const subagents = sessionOrch?.subagents || [];
-  const peerMains = sessionOrch?.peerMains || [];
-  const canonicalMainSessions = sessionOrch?.canonicalMainSessions || [];
+  const sidechats = sessionOrch?.sidechats || EMPTY_ORCH_LIST;
+  const subagents = sessionOrch?.subagents || EMPTY_ORCH_LIST;
+  const peerMains = sessionOrch?.peerMains || EMPTY_ORCH_LIST;
+  const canonicalMainSessions = sessionOrch?.canonicalMainSessions || EMPTY_ORCH_LIST;
   const mainVerdict = mainInfo?.isTurnActive
     ? 'PASS'
     : (mainInfo?.askedUser || mainInfo?.planActive || mainInfo?.exitedPlan)

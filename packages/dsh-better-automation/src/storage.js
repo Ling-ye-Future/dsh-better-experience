@@ -6,6 +6,25 @@ const GLOBAL_DIR_DEFAULT = path.join(os.homedir(), '.dsh', 'agents-debate');
 const WORKSPACE_REL_ROOT = path.join('.agents', 'debate');
 const STALE_TMP_AGE_MS = 60_000;
 const writeQueuesByPath = new Map();
+const MAX_STAT_CACHE_ENTRIES = 240;
+const jsonStatCache = new Map();
+const jsonlTailCache = new Map();
+const pendingHandoffsCacheByDir = new Map();
+
+function lruSet(cache, key, val) {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, val);
+  if (cache.size > MAX_STAT_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+function invalidateStatCaches(filePath) {
+  const key = normalizeQueuePathKey(filePath);
+  jsonStatCache.delete(key);
+  jsonlTailCache.delete(key);
+}
 
 export const DEFAULT_SUPERVISOR_SETTINGS = Object.freeze({
   stepAuditInterval: 4,
@@ -68,6 +87,7 @@ export async function writeAtomicText(filePath, content) {
 
 export async function writeAtomicJson(filePath, value) {
   await writeAtomicText(filePath, `${JSON.stringify(value, null, 2)}\n`);
+  invalidateStatCaches(filePath);
 }
 
 async function readJsonSafe(filePath, fallback = null) {
@@ -75,6 +95,24 @@ async function readJsonSafe(filePath, fallback = null) {
     const raw = await readFile(filePath, 'utf8');
     return JSON.parse(raw);
   } catch {
+    return fallback;
+  }
+}
+
+async function readJsonStatCached(filePath, fallback = null, preStat = null) {
+  const key = normalizeQueuePathKey(filePath);
+  try {
+    const info = preStat || await stat(filePath);
+    const cached = jsonStatCache.get(key);
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+      return cached.value;
+    }
+    const raw = await readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    lruSet(jsonStatCache, key, { mtimeMs: info.mtimeMs, size: info.size, value: parsed });
+    return parsed;
+  } catch {
+    jsonStatCache.delete(key);
     return fallback;
   }
 }
@@ -161,7 +199,7 @@ export function normalizeGlobalSettings(raw = {}, defaultStepAuditInterval) {
 }
 
 export async function readGlobalSettings({ globalDir = GLOBAL_DIR_DEFAULT, defaultStepAuditInterval } = {}) {
-  const parsed = await readJsonSafe(path.join(globalDir, 'settings.json'), {});
+  const parsed = await readJsonStatCached(path.join(globalDir, 'settings.json'), {});
   return normalizeGlobalSettings(parsed, defaultStepAuditInterval);
 }
 
@@ -483,10 +521,10 @@ export async function listDebateRecords(cwd, limit = 15) {
     const stats = await Promise.all(jsonNames.map(async (name) => {
       const full = path.join(debatesDir, name);
       const info = await stat(full).catch(() => null);
-      return info ? { name, full, mtimeMs: info.mtimeMs } : null;
+      return info ? { name, full, mtimeMs: info.mtimeMs, size: info.size } : null;
     }));
     const sorted = stats.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit);
-    const loaded = await Promise.all(sorted.map(item => readJsonSafe(item.full, null)));
+    const loaded = await Promise.all(sorted.map(item => readJsonStatCached(item.full, null, item)));
     return loaded.filter(Boolean);
   } catch {
     return [];
@@ -515,10 +553,10 @@ async function listConvergedDebateMirrors(sessionId = '', { limit = 20, globalDi
     const stats = await Promise.all(jsonNames.map(async (name) => {
       const full = path.join(dirPath, name);
       const info = await stat(full).catch(() => null);
-      return info ? { full, mtimeMs: info.mtimeMs } : null;
+      return info ? { full, mtimeMs: info.mtimeMs, size: info.size } : null;
     }));
     const sorted = stats.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit * 2);
-    const loaded = (await Promise.all(sorted.map(item => readJsonSafe(item.full, null)))).filter(Boolean);
+    const loaded = (await Promise.all(sorted.map(item => readJsonStatCached(item.full, null, item)))).filter(Boolean);
     return loaded.filter(rec => doesRecordInvolveSession(rec, sessionId)).slice(0, limit);
   } catch {
     return [];
@@ -662,8 +700,37 @@ export async function readActiveContract(cwd) {
   const root = workspaceDebateRoot(cwd);
   if (!root) return null;
   const jsonPath = path.join(root, 'contracts', 'active-contract.json');
-  const raw = await readJsonSafe(jsonPath, null);
+  const raw = await readJsonStatCached(jsonPath, null);
   return raw ? normalizeSupervisionContract(raw) : null;
+}
+
+async function readJsonlTailCached(filePath, limit) {
+  const key = normalizeQueuePathKey(filePath);
+  try {
+    const info = await stat(filePath);
+    const cached = jsonlTailCache.get(key);
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size && cached.maxLimit >= limit) {
+      return cached.items.slice(-limit);
+    }
+    const raw = await readFile(filePath, 'utf8');
+    const lines = raw.split(/\r?\n/).filter(Boolean);
+    const keepLimit = Math.max(limit, 100);
+    const tailLines = lines.slice(-keepLimit);
+    const parsed = [];
+    for (const line of tailLines) {
+      try {
+        const obj = JSON.parse(line);
+        if (obj) parsed.push(obj);
+      } catch {
+        // Ignore malformed tail lines.
+      }
+    }
+    lruSet(jsonlTailCache, key, { mtimeMs: info.mtimeMs, size: info.size, maxLimit: keepLimit, items: parsed });
+    return parsed.slice(-limit);
+  } catch {
+    jsonlTailCache.delete(key);
+    return [];
+  }
 }
 
 export async function appendAuditRecord(cwd, sessionId, audit) {
@@ -678,6 +745,7 @@ export async function appendAuditRecord(cwd, sessionId, audit) {
     ...audit,
   };
   await appendFile(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+  invalidateStatCaches(filePath);
   return entry;
 }
 
@@ -685,19 +753,8 @@ export async function readAuditRecords(cwd, sessionId, limit = 30) {
   const root = workspaceDebateRoot(cwd);
   if (!root || !sessionId) return [];
   const filePath = path.join(root, 'audits', `${sanitizeFileSegment(sessionId)}.jsonl`);
-  try {
-    const raw = await readFile(filePath, 'utf8');
-    const parsed = raw
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => {
-        try { return JSON.parse(line); } catch { return null; }
-      })
-      .filter(Boolean);
-    return parsed.slice(-limit).reverse();
-  } catch {
-    return [];
-  }
+  const tail = await readJsonlTailCached(filePath, limit);
+  return [...tail].reverse();
 }
 
 export function formatLedgerMarkdown(entries = []) {
@@ -718,19 +775,7 @@ export async function readLedgerEntries(cwd, limit = 50) {
   const root = workspaceDebateRoot(cwd);
   if (!root) return [];
   const jsonlPath = path.join(root, 'ledger', 'experiments.jsonl');
-  try {
-    const raw = await readFile(jsonlPath, 'utf8');
-    return raw
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => {
-        try { return JSON.parse(line); } catch { return null; }
-      })
-      .filter(Boolean)
-      .slice(-limit);
-  } catch {
-    return [];
-  }
+  return readJsonlTailCached(jsonlPath, limit);
 }
 
 export async function appendLedgerEntry(cwd, entry) {
@@ -752,6 +797,7 @@ export async function appendLedgerEntry(cwd, entry) {
   };
 
   await appendFile(jsonlPath, `${JSON.stringify(record)}\n`, 'utf8');
+  invalidateStatCaches(jsonlPath);
   const allEntries = await readLedgerEntries(cwd, 100);
   await writeAtomicText(mdPath, formatLedgerMarkdown(allEntries));
   return record;
@@ -759,10 +805,32 @@ export async function appendLedgerEntry(cwd, entry) {
 
 const PENDING_HANDOFFS_FILE = 'pending-handoffs.json';
 
+function pendingCacheKey(globalDir) {
+  return normalizeQueuePathKey(path.join(globalDir || GLOBAL_DIR_DEFAULT, PENDING_HANDOFFS_FILE));
+}
+
+/**
+ * Zero-I/O fast check for whether `pending-handoffs.json` has been observed to hold items
+ * for `targetSessionId`. Returns `false` when the in-memory cache is populated and has no
+ * matching items; returns `true` when items exist OR the cache has not been hydrated yet.
+ */
+export function mayHavePendingHandoffs(targetSessionId, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
+  const sid = String(targetSessionId ?? '').trim();
+  if (!sid) return false;
+  const cached = pendingHandoffsCacheByDir.get(pendingCacheKey(globalDir));
+  if (!cached) return true;
+  if (cached.items.length === 0) return false;
+  return cached.items.some(it => it.targetSessionId === sid);
+}
+
 export async function readPendingHandoffs({ globalDir = GLOBAL_DIR_DEFAULT } = {}) {
   const filePath = path.join(globalDir, PENDING_HANDOFFS_FILE);
-  const raw = await readJsonSafe(filePath, { items: [] });
-  return Array.isArray(raw?.items) ? raw.items.filter(it => it && typeof it.targetSessionId === 'string') : [];
+  const raw = await readJsonStatCached(filePath, { items: [] });
+  const items = Array.isArray(raw?.items)
+    ? raw.items.filter(it => it && typeof it.targetSessionId === 'string')
+    : [];
+  pendingHandoffsCacheByDir.set(pendingCacheKey(globalDir), { items });
+  return items;
 }
 
 export async function enqueuePendingHandoff(item, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
@@ -786,6 +854,7 @@ export async function enqueuePendingHandoff(item, { globalDir = GLOBAL_DIR_DEFAU
   );
   const next = [...filtered, entry].slice(-80);
   await writeAtomicJson(filePath, { version: 1, items: next });
+  pendingHandoffsCacheByDir.set(pendingCacheKey(globalDir), { items: next });
   return entry;
 }
 
@@ -800,6 +869,7 @@ export async function removePendingHandoff({ id = '', targetSessionId = '', deba
   });
   if (next.length !== current.length) {
     await writeAtomicJson(filePath, { version: 1, items: next });
+    pendingHandoffsCacheByDir.set(pendingCacheKey(globalDir), { items: next });
     return true;
   }
   return false;
@@ -814,5 +884,6 @@ export async function consumePendingHandoffsForSession(targetSessionId, { global
   if (matched.length === 0) return [];
   const remaining = current.filter(x => x.targetSessionId !== sid);
   await writeAtomicJson(filePath, { version: 1, items: remaining });
+  pendingHandoffsCacheByDir.set(pendingCacheKey(globalDir), { items: remaining });
   return matched;
 }

@@ -1,5 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AUTOMATION_ORBIT_MINI_SPEC } from '@local/dsh-better-shared/client';
+import {
+  buildModelOptionGroups,
+  decodeRouteValue,
+  encodeRouteValue,
+  ModelRouteSelect,
+} from '@local/dsh-better-shared/model-select';
 import {
   ACTIVE_DEBATE_PHASES,
   extractRecordMilestones,
@@ -46,17 +52,12 @@ export function getDebatePhaseLabel(phase, t) {
   return phase || '';
 }
 
-export function encodeRouteValue(route) {
-  if (!route || !route.provider || !route.model) return '';
-  return `${route.provider}:::${route.model}`;
-}
-
-export function decodeRouteValue(val) {
-  if (!val || typeof val !== 'string' || !val.includes(':::')) return null;
-  const [provider, ...rest] = val.split(':::');
-  const model = rest.join(':::');
-  return provider && model ? { provider: provider.trim(), model: model.trim() } : null;
-}
+export {
+  buildModelOptionGroups,
+  decodeRouteValue,
+  encodeRouteValue,
+  ModelRouteSelect,
+};
 
 export function formatShortTime(iso) {
   if (!iso || typeof iso !== 'string') return '';
@@ -161,46 +162,6 @@ export function useDismissiblePopover(open, setOpen, containerRef) {
       document.removeEventListener('keydown', onKey);
     };
   }, [open, setOpen, containerRef]);
-}
-
-/**
- * Shared model route `<select>` preserving stale custom routes across Collaboration, Automation, and Role Presets.
- */
-export function ModelRouteSelect({
-  value = '',
-  onChange,
-  allModelOptions = [],
-  followLabel,
-  compact = false,
-  ariaLabel,
-  disabled = false,
-}) {
-  const hasCurrentInCatalog = useMemo(
-    () => !value || allModelOptions.some(g => g.items.some(i => i.value === value)),
-    [value, allModelOptions],
-  );
-
-  return (
-    <select
-      className={compact ? 'dad-select dad-select-compact' : 'dad-select'}
-      value={value}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      onChange={e => onChange?.(e.target.value)}
-    >
-      <option value="">{followLabel}</option>
-      {!hasCurrentInCatalog && (
-        <option value={value}>{value.replace(':::', ' / ')}</option>
-      )}
-      {allModelOptions.map(group => (
-        <optgroup key={group.label} label={group.label}>
-          {group.items.map(item => (
-            <option key={item.value} value={item.value}>{item.label}</option>
-          ))}
-        </optgroup>
-      ))}
-    </select>
-  );
 }
 
 /**
@@ -734,6 +695,10 @@ function deriveAutoRoundStatus(roundMessages, t) {
  * Uses restrained neutral structured cards, alternating soft tint, explicit sequence/round pills,
  * and minimal semantic accents (red-team/warn, linked-session/self/latest-round).
  */
+const MemoStructuredMessageText = memo(function MemoStructuredMessageText({ text }) {
+  return renderStructuredMessageText(text);
+});
+
 export function MessageThreadFeed({
   t,
   sessionId = '',
@@ -892,7 +857,7 @@ export function MessageThreadFeed({
                 </div>
                 {msg.createdAt && <span className="dad-subtle dad-code">{formatShortTime(msg.createdAt)}</span>}
               </div>
-              <div className="dad-msg-text">{renderStructuredMessageText(msg.text)}</div>
+              <div className="dad-msg-text"><MemoStructuredMessageText text={msg.text} /></div>
             </div>
           );
         }
@@ -1015,7 +980,7 @@ export function MessageThreadFeed({
                 {folded ? (
                   <div className="dad-msg-folded">{msg.text}</div>
                 ) : (
-                  <div className="dad-msg-text">{renderStructuredMessageText(msg.text)}</div>
+                  <div className="dad-msg-text"><MemoStructuredMessageText text={msg.text} /></div>
                 )}
 
                 {!folded && ((msg.verifiedCitations?.length > 0) || (msg.unverifiedClaims?.length > 0)) && (

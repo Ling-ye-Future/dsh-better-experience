@@ -5,9 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  getCachedCatalogSnapshot,
   listAvailableCatalog,
   resolveRoleModelRoute,
 } from '../src/model-router.js';
+import { discoverColdSubtreeSessions } from '../src/session-bridge.js';
 import {
   extractRecordMilestones,
   isDebatePhaseRunning,
@@ -17,12 +19,14 @@ import {
   appendAuditRecord,
   appendLedgerEntry,
   listDebateRecords,
+  mayHavePendingHandoffs,
   normalizeSupervisionContract,
   readActiveContract,
   readAuditRecords,
   readDebateRecord,
   readGlobalSettings,
   readLedgerEntries,
+  readPendingHandoffs,
   saveActiveContract,
   saveDebateRecord,
   saveGlobalSettings,
@@ -287,5 +291,97 @@ test('Storage serializes concurrent atomic writes, cleans stale .tmp-* files, pr
     assert.equal(legacyMilestones[0]?.text, '[群小结] 旧版共识文本');
   } finally {
     await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test('Performance guards: catalog timeout/TTL cache, cold subtree negative cache without full-log fallthrough, and pending handoffs fast path', async () => {
+  // 1. Catalog per-provider timeout + TTL cache + zero-probe snapshot
+  let listProviderCalls = 0;
+  let fastModelCalls = 0;
+  const mockLlm = {
+    listProviders: () => {
+      listProviderCalls += 1;
+      return [
+        { provider: 'fast', name: 'Fast' },
+        { provider: 'hung', name: 'Hung' },
+      ];
+    },
+    listModels: (provider) => {
+      if (provider === 'fast') {
+        fastModelCalls += 1;
+        return [{ id: 'fast-1', name: 'Fast 1' }];
+      }
+      return new Promise(() => {}); // Intentionally hangs forever
+    },
+  };
+  const mockCtx = { llm: mockLlm, sessions: { get: () => null } };
+
+  // Snapshot before probe must NOT call listProviders
+  const coldSnap = getCachedCatalogSnapshot(mockCtx, '');
+  assert.equal(coldSnap.providersLoaded, false);
+  assert.equal(listProviderCalls, 0);
+
+  const started = Date.now();
+  const cat1 = await listAvailableCatalog(mockCtx, '', { providerTimeoutMs: 40, ttlMs: 60_000 });
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 500, `hung provider should time out quickly, took ${elapsed}ms`);
+  assert.equal(cat1.providers.length, 2);
+  assert.equal(cat1.providers.find(p => p.provider === 'fast')?.models.length, 1);
+  assert.equal(cat1.providers.find(p => p.provider === 'hung')?.models.length, 0);
+  assert.equal(listProviderCalls, 1);
+  assert.equal(fastModelCalls, 1);
+
+  // Second call within TTL hits cache without re-probing
+  const cat2 = await listAvailableCatalog(mockCtx, '', { providerTimeoutMs: 40, ttlMs: 60_000 });
+  assert.equal(listProviderCalls, 1);
+  assert.equal(fastModelCalls, 1);
+  assert.equal(cat2.providersLoaded, true);
+
+  // Snapshot after probe is warm
+  const warmSnap = getCachedCatalogSnapshot(mockCtx, '');
+  assert.equal(warmSnap.providersLoaded, true);
+  assert.equal(warmSnap.providers.length, 2);
+
+  // 2. Cold subtree discovery negative cache & no full-log open() when stat() returns null
+  let statCalls = 0;
+  let openCalls = 0;
+  const mockPersistence = {
+    stat: async (sid) => {
+      statCalls += 1;
+      if (sid === 'missing-cold') return null;
+      return { header: { id: sid, origin: 'main' } };
+    },
+    open: async () => {
+      openCalls += 1;
+      throw new Error('should never open full cold log on null/main stat');
+    },
+  };
+  const coldCtx = {
+    sessions: { get: () => null },
+    sessionPersistence: mockPersistence,
+    workspaceRegistry: {
+      list: () => [{ path: '/ws', sessions: ['root-1', 'missing-cold', 'other-main'] }],
+    },
+  };
+  const firstDiscover = await discoverColdSubtreeSessions(coldCtx, ['root-1']);
+  assert.deepEqual(firstDiscover, []);
+  assert.equal(statCalls, 2);
+  assert.equal(openCalls, 0);
+
+  // Second call skips cached non-subagent / missing sessions
+  const secondDiscover = await discoverColdSubtreeSessions(coldCtx, ['root-1']);
+  assert.deepEqual(secondDiscover, []);
+  assert.equal(statCalls, 2);
+  assert.equal(openCalls, 0);
+
+  // 3. Zero-I/O pending handoffs fast check
+  const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-ph-fast-'));
+  try {
+    assert.equal(mayHavePendingHandoffs('sess-x', { globalDir }), true);
+    const items = await readPendingHandoffs({ globalDir });
+    assert.deepEqual(items, []);
+    assert.equal(mayHavePendingHandoffs('sess-x', { globalDir }), false);
+  } finally {
+    await rm(globalDir, { recursive: true, force: true });
   }
 });

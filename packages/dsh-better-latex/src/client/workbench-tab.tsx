@@ -11,7 +11,6 @@ import {
   PinIcon,
   PlayIcon,
   SparkleIcon,
-  SplitPdfIcon,
   StopIcon,
   SyncIcon,
   WordCountIcon,
@@ -125,7 +124,6 @@ export function LatexWorkbenchPanel(props: {
   const [nav, setNav] = useState<TopNavKey>('build');
   const [texFilter, setTexFilter] = useState('');
   const [selectedTex, setSelectedTex] = useState('');
-  const [selectedPdf, setSelectedPdf] = useState('');
 
   const [outlineOpen, setOutlineOpen] = useState(() => drawerMem.outline);
   const [logOpen, setLogOpen] = useState(() => drawerMem.log);
@@ -152,12 +150,6 @@ export function LatexWorkbenchPanel(props: {
       setSelectedTex(state.index.activeFile);
     }
   }, [state.index.activeFile]);
-
-  useEffect(() => {
-    if (selectedPdf && !state.index.pdfFiles.includes(selectedPdf)) {
-      setSelectedPdf('');
-    }
-  }, [selectedPdf, state.index.pdfFiles]);
 
   const prevBuildStatusRef = useRef(state.build.status);
   useEffect(() => {
@@ -255,15 +247,6 @@ export function LatexWorkbenchPanel(props: {
       }
     }
   }, [isPinned, store, state.index.rootFile, effectiveSelectedTex]);
-
-  const autoPdfTarget = state.index.expectedPdfFile || state.index.pdfFiles[0] || '';
-  const effectivePdfToOpen = selectedPdf || autoPdfTarget;
-
-  const handleOpenSplitPdf = useCallback(() => {
-    if (!effectivePdfToOpen) return;
-    if (onOpenPdfInStudio) onOpenPdfInStudio(effectivePdfToOpen);
-    else store.openPdfToSide(effectivePdfToOpen);
-  }, [onOpenPdfInStudio, store, effectivePdfToOpen]);
 
   const handleInsertOrCopy = useCallback((latexTemplate: string) => {
     const activeEd = store.getActiveEditor();
@@ -375,13 +358,9 @@ export function LatexWorkbenchPanel(props: {
         {nav === 'build' && (
           <>
             <div className="dbl-card">
-              <div className="dbl-row">
-                <span className="dbl-label">{t('texExplorerLabel')}</span>
-                <div className="dbl-inline-control">
-                  <span className="dbl-badge" title={state.index.rootFile ?? ''}>
-                    {isPinned ? t('rootPinned') : t('rootAuto')}
-                    {state.index.rootFile ? ` · ${state.index.rootFile}` : ''}
-                  </span>
+              <div className="dbl-root-header">
+                <div className="dbl-row">
+                  <span className="dbl-label">{t('texExplorerLabel')}</span>
                   <button
                     type="button"
                     className={`dbl-btn dbl-btn-sm dbl-icon-btn ${isPinned ? 'is-primary' : ''}`}
@@ -391,6 +370,20 @@ export function LatexWorkbenchPanel(props: {
                   >
                     <PinIcon size={12} />
                   </button>
+                </div>
+                <div
+                  className="dbl-root-pill"
+                  title={state.index.rootFile ? `${isPinned ? t('rootPinned') : t('rootAuto')} · ${state.index.rootFile}` : t('rootNone')}
+                >
+                  <span className={`dbl-root-mode ${isPinned ? 'is-pinned' : ''}`}>
+                    {isPinned ? t('rootPinned') : t('rootAuto')}
+                  </span>
+                  {state.index.rootFile && (
+                    <>
+                      <span className="dbl-root-sep" aria-hidden="true">·</span>
+                      <span className="dbl-root-path">{state.index.rootFile}</span>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -404,30 +397,18 @@ export function LatexWorkbenchPanel(props: {
                 />
               )}
 
-              <div className="dbl-inline-control">
-                <select
-                  className="dbl-select"
-                  value={effectiveSelectedTex}
-                  onChange={e => handleSelectTexChange(e.target.value)}
-                >
-                  {filteredTexFiles.length === 0 && (
-                    <option value="">{t('rootNone')}</option>
-                  )}
-                  {filteredTexFiles.map(f => (
-                    <option key={f} value={f}>{f}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="dbl-btn"
-                  style={{ flexShrink: 0 }}
-                  disabled={!effectiveSelectedTex}
-                  onClick={handleOpenSelectedTex}
-                >
-                  <FolderOpenIcon size={13} />
-                  <span>{t('btnOpenTex')}</span>
-                </button>
-              </div>
+              <select
+                className="dbl-select"
+                value={effectiveSelectedTex}
+                onChange={e => handleSelectTexChange(e.target.value)}
+              >
+                {filteredTexFiles.length === 0 && (
+                  <option value="">{t('rootNone')}</option>
+                )}
+                {filteredTexFiles.map(f => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
 
               <div className="dbl-row" style={{ marginTop: 2 }}>
                 <span className="dbl-label">{t('recipeLabel')}</span>
@@ -462,7 +443,7 @@ export function LatexWorkbenchPanel(props: {
                 {!isRunning ? (
                   <button
                     type="button"
-                    className="dbl-btn is-primary"
+                    className="dbl-btn is-primary is-span-full"
                     disabled={!state.index.rootFile}
                     onClick={() => void store.triggerBuild()}
                   >
@@ -472,13 +453,22 @@ export function LatexWorkbenchPanel(props: {
                 ) : (
                   <button
                     type="button"
-                    className="dbl-btn is-danger"
+                    className="dbl-btn is-danger is-span-full"
                     onClick={() => void store.cancelBuild()}
                   >
                     <StopIcon size={13} />
                     <span>{t('btnStop')}</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="dbl-btn"
+                  disabled={!effectiveSelectedTex}
+                  onClick={handleOpenSelectedTex}
+                >
+                  <FolderOpenIcon size={13} />
+                  <span>{t('btnOpenTex')}</span>
+                </button>
                 <button
                   type="button"
                   className="dbl-btn"
@@ -509,36 +499,6 @@ export function LatexWorkbenchPanel(props: {
                 >
                   <WordCountIcon size={13} />
                   <span>{t('btnWordCount')}</span>
-                </button>
-              </div>
-
-              <div className="dbl-row" style={{ marginTop: 2 }}>
-                <span className="dbl-label">{t('pdfTargetLabel')}</span>
-              </div>
-              <div className="dbl-inline-control">
-                <select
-                  className="dbl-select"
-                  value={selectedPdf}
-                  onChange={e => setSelectedPdf(e.target.value)}
-                >
-                  <option value="">
-                    {autoPdfTarget
-                      ? t('pdfAutoFollow').replace('{pdf}', autoPdfTarget)
-                      : t('pdfNoneAvailable')}
-                  </option>
-                  {state.index.pdfFiles.map(pdf => (
-                    <option key={pdf} value={pdf}>{pdf}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="dbl-btn"
-                  style={{ flexShrink: 0 }}
-                  disabled={!effectivePdfToOpen}
-                  onClick={handleOpenSplitPdf}
-                >
-                  <SplitPdfIcon size={13} />
-                  <span>{t('btnViewPdf')}</span>
                 </button>
               </div>
             </div>

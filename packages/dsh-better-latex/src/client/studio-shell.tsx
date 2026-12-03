@@ -3,7 +3,6 @@ import {
   CloseIcon,
   EditorIcon,
   FolderOpenIcon,
-  PopOutIcon,
   RefreshIcon,
   ResetLayoutIcon,
   SplitPdfIcon,
@@ -507,7 +506,7 @@ export function LatexStudioWorkbench(props: {
           >
             <LatexWorkbenchPanel
               betterSidebar={betterSidebar}
-              scope={scope}
+              scope={effectiveScope}
               contexts={contexts}
               onOpenFileInStudio={openInStudioEditor}
               onOpenPdfInStudio={openInStudioPdf}
@@ -525,9 +524,13 @@ export function LatexStudioWorkbench(props: {
           />
         )}
 
-        {showWorkArea && (
-          <div className="dbl-studio-col-work" ref={workAreaRef}>
-            {(paneVis.editor || editorWasShownRef.current) && (
+        {(showWorkArea || editorWasShownRef.current || openTabs.length > 0) && (
+          <div
+            className="dbl-studio-col-work"
+            ref={workAreaRef}
+            style={showWorkArea ? undefined : { display: 'none' }}
+          >
+            {(paneVis.editor || editorWasShownRef.current || openTabs.length > 0) && (
               <div
                 className="dbl-studio-col-center"
                 style={{
@@ -588,14 +591,6 @@ export function LatexStudioWorkbench(props: {
                       >
                         <RefreshIcon size={12} />
                       </button>
-                      <button
-                        type="button"
-                        className="dbl-btn dbl-btn-sm dbl-icon-btn"
-                        title={t('popOutTab')}
-                        onClick={() => store.openFileInEditor(activeTab.relPath)}
-                      >
-                        <PopOutIcon size={12} />
-                      </button>
                     </div>
                   )}
                 </div>
@@ -628,7 +623,7 @@ export function LatexStudioWorkbench(props: {
                     </button>
                   </div>
                 ) : (
-                  <div style={{ flex: 1, minHeight: 0 }}>
+                  <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
                     <LazyTexEditorMount
                       betterSidebar={betterSidebar}
                       scope={effectiveScope}
@@ -688,7 +683,7 @@ export function LatexStudioWorkbench(props: {
                     <span>{t('studioEmptyPdf')}</span>
                   </div>
                 ) : (
-                  <div style={{ flex: 1, minHeight: 0 }}>
+                  <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
                     <LazyPdfViewerMount
                       betterSidebar={betterSidebar}
                       scope={effectiveScope}
@@ -699,7 +694,6 @@ export function LatexStudioWorkbench(props: {
                       visible={visible && hasMeasuredLayout}
                       inStudio
                       onInverseNavigate={(fileRel: string, line: number) => openInStudioEditor(fileRel, line)}
-                      onPopOut={() => store.openPdfToSide(activeStudioPdf)}
                       t={t}
                     />
                   </div>

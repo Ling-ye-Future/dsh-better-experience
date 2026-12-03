@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { SyncTexForwardBox, SyncTexInverseTarget } from '../shared/types.js';
 import { deliverTextToComposer, resolveLatexHostUrl } from './composer-bridge.js';
 import { DownloadIcon, FileIcon, MoonIcon, PopOutIcon, SparkleIcon } from './icons.js';
-import { pdfManualScale, pdfWheelZoomStep } from './pdf-zoom.js';
+import { isPdfZoomWheelEvent, pdfManualScale, pdfWheelZoomStep } from './pdf-zoom.js';
 import { resolvePdfWorkerUrl, sameLatexPath, toRelativePath, type SessionLatexStore } from './sync-bus.js';
 
 interface PageGeometry {
@@ -208,6 +208,7 @@ export function LatexPdfViewer(props: {
   const relPath = useMemo(() => toRelativePath(filePath, effectiveCwd), [filePath, effectiveCwd]);
   const hasLatexProject = Boolean(onInverseNavigate || latexState.hasLatexProject);
 
+  const shellRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const [loadedPdf, setLoadedPdf] = useState<{
@@ -372,17 +373,20 @@ export function LatexPdfViewer(props: {
   }, [scale, downloadHref]);
 
   useEffect(() => {
-    const vp = viewportRef.current;
-    if (!vp || !visible) return undefined;
+    const shell = shellRef.current;
+    if (!shell || typeof window === 'undefined') return undefined;
     let frame = 0;
     let steps = 0;
     let latest: WheelEvent | null = null;
 
     const onWheel = (event: WheelEvent) => {
-      const step = pdfWheelZoomStep(event);
-      if (!step) return;
+      if (!isPdfZoomWheelEvent(event)) return;
+      const target = event.target;
+      if (!(target instanceof Node) || !shell.contains(target)) return;
       if (event.cancelable) event.preventDefault();
-      if (pages.length === 0) return;
+      event.stopPropagation();
+      const step = pdfWheelZoomStep(event);
+      if (!step || pages.length === 0) return;
       steps += step;
       latest = event;
       if (frame) return;
@@ -393,7 +397,8 @@ export function LatexPdfViewer(props: {
         const wheel = latest;
         latest = null;
         if (!direction || !wheel) return;
-        if (pdfManualScale(scaleRef.current, direction) !== scaleRef.current) {
+        const vp = viewportRef.current;
+        if (vp && pdfManualScale(scaleRef.current, direction) !== scaleRef.current) {
           const slot = (wheel.target instanceof Element ? wheel.target.closest<HTMLElement>('[data-pdf-page]') : null)
             ?? vp.querySelector<HTMLElement>(`[data-pdf-page="${currentPageRef.current}"]`);
           const rect = slot?.getBoundingClientRect();
@@ -412,13 +417,13 @@ export function LatexPdfViewer(props: {
       });
     };
 
-    vp.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('wheel', onWheel, { passive: false, capture: true });
     return () => {
-      vp.removeEventListener('wheel', onWheel);
+      window.removeEventListener('wheel', onWheel, true);
       if (frame) cancelAnimationFrame(frame);
       wheelAnchorRef.current = null;
     };
-  }, [pages.length, visible, zoomBy]);
+  }, [pages.length, zoomBy]);
 
   const handleScroll = useCallback(() => {
     const vp = viewportRef.current;
@@ -477,6 +482,7 @@ export function LatexPdfViewer(props: {
     if (!slot || !store.consumeForwardBox(forwardBox.nonce, inStudio, relPath)) return;
 
     forwardScrollRevision.current += 1;
+    if (forwardBox.width <= 0 && forwardBox.height <= 0) return;
     setActiveHighlight({ ...forwardBox, key: forwardBox.nonce });
     const targetTop = slot.offsetTop + forwardBox.y * scale - vp.clientHeight * 0.32;
     const targetX = slot.getBoundingClientRect().left + (forwardBox.x + forwardBox.width / 2) * scale;
@@ -551,7 +557,7 @@ export function LatexPdfViewer(props: {
   }, [pages.length]);
 
   return (
-    <div className="dbl-root dbl-pdf-shell">
+    <div ref={shellRef} className="dbl-root dbl-pdf-shell">
       <div className="dbl-pdf-toolbar">
         <div className="dbl-pdf-toolbar-group" style={{ flex: '1 1 110px' }}>
           <span className="dbl-toolbar-path" title={relPath}>

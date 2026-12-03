@@ -17,6 +17,7 @@ import { CHECKPOINT_KIND, findCheckpointInsertion } from './checkpoint.js';
 import { makeAutomationStartTool, startAutomation } from './automation-start.js';
 import {
   buildSessionDeliveryMessage,
+  getCachedCatalogSnapshot,
   listAvailableCatalog,
 } from './model-router.js';
 import {
@@ -49,6 +50,7 @@ import {
   isMultiSessionConvergedRecord,
   listDebateRecords,
   listSessionDebateRecords,
+  mayHavePendingHandoffs,
   readActiveContract,
   readAuditRecords,
   readConvergedDebateMirror,
@@ -426,16 +428,20 @@ class SessionLineageTracker {
         candidates = sessionsService.values();
       }
       if (!candidates || typeof candidates[Symbol.iterator] !== 'function') return;
+      const hydrated = new Set();
       for (const item of candidates) {
         const sess = Array.isArray(item) ? item[1] : item;
         if (sess?.header?.origin !== 'subagent' || !sess?.header?.id) continue;
         const node = this.#ensureNode(sess);
         if (this.resolveRootSessionId(node.id, sessionsService) === rootSessionId) {
           this.#hydrateFromLiveSession(node, sess);
+          hydrated.add(node.id);
         }
       }
+      return hydrated;
     } catch {
       // Optional iterator surface varies across DSH versions.
+      return new Set();
     }
   }
 
@@ -487,15 +493,17 @@ class SessionLineageTracker {
     if (liveRoot) {
       this.#hydrateFromLiveSession(rootNode, liveRoot);
     }
-    this.#scanLiveSubagents(rootId, sessionsService);
+    const hydratedSubagents = this.#scanLiveSubagents(rootId, sessionsService) || new Set();
 
     const sidechats = [];
     const subagents = [];
     for (const node of this.nodes.values()) {
       if (node.origin !== 'subagent' || node.id === rootId) continue;
       if (this.resolveRootSessionId(node.id, sessionsService) !== rootId) continue;
-      const liveSub = sessionsService?.get?.(node.id);
-      if (liveSub) this.#hydrateFromLiveSession(node, liveSub);
+      if (!hydratedSubagents.has(node.id)) {
+        const liveSub = sessionsService?.get?.(node.id);
+        if (liveSub) this.#hydrateFromLiveSession(node, liveSub);
+      }
 
       const serialized = {
         id: node.id,
@@ -836,6 +844,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     recentDebates = null,
     clientCompanionHints = [],
     webScope = ctx,
+    skipColdDiscovery = false,
   } = {}) => {
     if (!sessionId) {
       return { main: null, sidechats: [], subagents: [], peerMains: [], canonicalMainSessions: [], events: [] };
@@ -897,13 +906,15 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     }
 
     const hasConvergence = orderedSessionIds.length >= 2;
-    const coldSubtree = await discoverColdSubtreeSessions(
-      scope,
-      hasConvergence ? orderedSessionIds : [sessionId],
-      { knownIds: lineageTracker.nodes },
-    ).catch(() => []);
-    if (coldSubtree.length > 0) {
-      lineageTracker.ingestSubtreeDescriptors(coldSubtree);
+    if (!skipColdDiscovery) {
+      const coldSubtree = await discoverColdSubtreeSessions(
+        scope,
+        hasConvergence ? orderedSessionIds : [sessionId],
+        { knownIds: lineageTracker.nodes },
+      ).catch(() => []);
+      if (coldSubtree.length > 0) {
+        lineageTracker.ingestSubtreeDescriptors(coldSubtree);
+      }
     }
 
     const pendingItems = hasConvergence ? await readPendingHandoffs(storageOpts) : [];
@@ -1173,6 +1184,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
   const flushPendingHandoffsForSession = async (targetSessionId) => {
     const sid = String(targetSessionId ?? '').trim();
     if (!sid || flushingHandoffSessions.has(sid)) return [];
+    if (!mayHavePendingHandoffs(sid, storageOpts)) return [];
     const agent = await resolveSessionAgent(sid);
     if (!agent) return [];
 
@@ -1722,6 +1734,28 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
             });
           }
 
+          if (action === 'catalog-list') {
+            const catalog = await listAvailableCatalog(webScope, sessionId, {
+              forceRefresh: Boolean(body.forceRefresh),
+            });
+            return sendJson(res, 200, {
+              ok: true,
+              catalog,
+            });
+          }
+
+          if (action === 'debate-get') {
+            const targetDebateId = String(body.debateId ?? '').trim();
+            const activeDebate = targetDebateId
+              ? await resolveDebateSnapshotAcrossCluster(cwd, sessionId, targetDebateId)
+              : null;
+            return sendJson(res, 200, {
+              ok: true,
+              activeDebate,
+              debate: debateEngine.getLiveSessionSummary(sessionId),
+            });
+          }
+
           if (action === 'debate-snapshot') {
             const [activeDebate, recentDebates] = await Promise.all([
               resolveDebateSnapshotAcrossCluster(cwd, sessionId, body.debateId || ''),
@@ -1746,38 +1780,56 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
           }
 
           if (action === 'overview') {
-            if (sessionId) {
-              await flushPendingHandoffsForSession(sessionId).catch(() => {});
+            if (sessionId && mayHavePendingHandoffs(sessionId, storageOpts)) {
+              void flushPendingHandoffsForSession(sessionId).catch(() => {});
             }
-            const settings = await readGlobalSettings(settingsOptions);
+            const catalog = getCachedCatalogSnapshot(webScope, sessionId);
+            const explicitDebateId = String(body.debateId || '').trim();
             const [
-              catalog,
-              activeDebate,
+              settings,
               recentDebates,
               activeContract,
               recentAudits,
               ledgerEntries,
-              candidateMainSessions,
               pendingHandoffs,
+              candidateMainSessions,
             ] = await Promise.all([
-              listAvailableCatalog(webScope, sessionId),
-              resolveDebateSnapshotAcrossCluster(cwd, sessionId, body.debateId || ''),
+              readGlobalSettings(settingsOptions),
               (cwd || sessionId) ? listSessionDebateRecords(cwd, sessionId, { limit: 15, ...storageOpts }) : [],
               cwd ? readActiveContract(cwd) : null,
               cwd && sessionId ? readAuditRecords(cwd, sessionId, 25) : [],
               cwd ? readLedgerEntries(cwd, 30) : [],
-              listSessionsForOrchestration({ sessionId, cwd, clientHints: body.clientHints, webScope }),
               readPendingHandoffs(storageOpts),
+              body.includeCandidateSessions
+                ? listSessionsForOrchestration({ sessionId, cwd, clientHints: body.clientHints, webScope })
+                : [],
             ]);
             if (cwd) {
               await debateEngine.rehydrateWorkspacePatrols(cwd, sessionId, recentDebates);
+            }
+            let activeDebate = null;
+            if (explicitDebateId) {
+              activeDebate = debateEngine.activeRuns.get(explicitDebateId)?.record
+                || recentDebates.find(r => r?.id === explicitDebateId)
+                || await resolveDebateSnapshotAcrossCluster(cwd, sessionId, explicitDebateId);
+            } else {
+              const liveId = debateEngine.latestDebateBySession.get(sessionId);
+              activeDebate = (liveId && debateEngine.activeRuns.get(liveId)?.record)
+                || (liveId && recentDebates.find(r => r?.id === liveId))
+                || recentDebates[0]
+                || null;
             }
             const sessionOrchestration = await buildSessionOrchestration(sessionId, {
               cwd,
               recentDebates,
               clientCompanionHints: body.clientCompanionHints,
               webScope,
+              skipColdDiscovery: true,
             });
+            // Hydrate cold subagents in background and stream updates over SSE without blocking initial paint.
+            if (sessionId) {
+              scheduleClusterRefresh(sessionId);
+            }
 
             return sendJson(res, 200, {
               ok: true,

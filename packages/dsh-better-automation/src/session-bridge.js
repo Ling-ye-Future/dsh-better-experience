@@ -325,11 +325,13 @@ export async function listCandidateMainSessions(ctx, {
     }
   }
 
+  const regMetaBySession = new Map();
   try {
     const regList = typeof registry?.list === 'function' ? registry.list() : [];
     if (Array.isArray(regList)) {
       for (const rec of regList) {
         const wsPath = String(rec?.path ?? rec?.cwd ?? '').trim();
+        const wsName = String(rec?.name ?? '').trim();
         const rawIds = rec?.sessions ?? rec?.sessionIds;
         const iter = Array.isArray(rawIds)
           ? rawIds
@@ -337,6 +339,7 @@ export async function listCandidateMainSessions(ctx, {
         for (const item of iter) {
           const sid = typeof item === 'string' ? item : (item?.id ?? item?.sessionId ?? '');
           if (!sid) continue;
+          if (wsPath || wsName) regMetaBySession.set(sid, { path: wsPath, name: wsName });
           upsertDraft(sid, { cwd: byId.get(sid)?.cwd || wsPath });
         }
       }
@@ -407,7 +410,14 @@ export async function listCandidateMainSessions(ctx, {
     const title = draft.title
       || (events.length > 0 ? extractTitleFromEvents(events) : '')
       || '';
-    const wsMeta = resolveWorkspaceMeta(ctx, { sessionId: draft.id, cwd: draft.cwd || '' });
+    const regRec = regMetaBySession.get(draft.id);
+    const effCwd = draft.cwd || regRec?.path || '';
+    const wsMeta = effCwd
+      ? {
+          workspaceKey: computeWorkspaceKey(effCwd),
+          workspaceLabel: regRec?.name || deriveWorkspaceLabel(effCwd),
+        }
+      : resolveWorkspaceMeta(ctx, { sessionId: draft.id, cwd: '' });
     const isCurrent = draft.id === currentSessionId;
     const isSameWorkspace = isCurrent || Boolean(
       currentWsKey && wsMeta.workspaceKey && currentWsKey === wsMeta.workspaceKey,
@@ -449,6 +459,28 @@ function sliceOwnSidechatEvents(events = []) {
   return events;
 }
 
+const COLD_STAT_NEG_TTL_MS = 5 * 60_000;
+const COLD_STAT_CACHE_LIMIT = 500;
+const coldStatCacheByPersistence = new WeakMap();
+
+function getColdStatCache(persistence) {
+  let cache = coldStatCacheByPersistence.get(persistence);
+  if (!cache) {
+    cache = new Map();
+    coldStatCacheByPersistence.set(persistence, cache);
+  }
+  return cache;
+}
+
+function setColdStatCache(cache, sid, entry) {
+  if (cache.has(sid)) cache.delete(sid);
+  cache.set(sid, entry);
+  if (cache.size > COLD_STAT_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
 export async function discoverColdSubtreeSessions(ctx, rootSessionIds = [], {
   knownIds = null,
   maxInspect = 36,
@@ -465,6 +497,8 @@ export async function discoverColdSubtreeSessions(ctx, rootSessionIds = [], {
   const registry = readService(ctx, 'workspaceRegistry');
   if (!persistence || !registry) return [];
 
+  const statCache = getColdStatCache(persistence);
+  const now = Date.now();
   const candidateIds = [];
   const seen = new Set();
   try {
@@ -479,6 +513,10 @@ export async function discoverColdSubtreeSessions(ctx, rootSessionIds = [], {
           const sid = String(typeof item === 'string' ? item : (item?.id ?? item?.sessionId ?? '')).trim();
           if (!sid || rootSet.has(sid) || seen.has(sid)) continue;
           if (knownIds?.has?.(sid) || sessionsSvc?.get?.(sid)) continue;
+          const cached = statCache.get(sid);
+          if (cached && (now - cached.checkedAt) < COLD_STAT_NEG_TTL_MS) {
+            if (cached.origin !== 'subagent' || !rootSet.has(cached.parentSession)) continue;
+          }
           seen.add(sid);
           candidateIds.push(sid);
           if (candidateIds.length >= maxInspect) break;
@@ -496,16 +534,36 @@ export async function discoverColdSubtreeSessions(ctx, rootSessionIds = [], {
     try {
       let header = null;
       if (typeof persistence.stat === 'function') {
-        header = (await persistence.stat(sid).catch(() => null))?.header || null;
-      }
-      if (header && (header.origin !== 'subagent' || !rootSet.has(String(header.parentSession || '').trim()))) {
-        return null;
+        const snap = await persistence.stat(sid).catch(() => null);
+        header = snap?.header || null;
+        if (!header) {
+          // Never fall through to full cold log reads when stat() yields no header.
+          setColdStatCache(statCache, sid, { checkedAt: now, origin: 'missing', parentSession: '' });
+          return null;
+        }
+        const parentSession = String(header.parentSession || '').trim();
+        setColdStatCache(statCache, sid, {
+          checkedAt: now,
+          origin: String(header.origin || 'main'),
+          parentSession,
+        });
+        if (header.origin !== 'subagent' || !rootSet.has(parentSession)) {
+          return null;
+        }
       }
 
       const { events, header: openHeader } = await readSessionEventsWithColdFallback(ctx, sid);
       const effHeader = header || openHeader;
-      if (!effHeader || effHeader.origin !== 'subagent') return null;
+      if (!effHeader || effHeader.origin !== 'subagent') {
+        setColdStatCache(statCache, sid, {
+          checkedAt: now,
+          origin: String(effHeader?.origin || 'main'),
+          parentSession: String(effHeader?.parentSession || '').trim(),
+        });
+        return null;
+      }
       const parentSession = String(effHeader.parentSession || '').trim();
+      setColdStatCache(statCache, sid, { checkedAt: now, origin: 'subagent', parentSession });
       if (!rootSet.has(parentSession)) return null;
 
       const rawTitle = String(effHeader.title ?? '').trim() || extractTitleFromEvents(events);

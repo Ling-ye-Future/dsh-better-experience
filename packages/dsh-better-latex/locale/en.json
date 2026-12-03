@@ -104,8 +104,23 @@
     "popOutTab": "Pop out to standalone tab",
     "unsavedCloseConfirm": "\"{file}\" has unsaved changes. Close anyway?",
     "studioEmptyEditor": "Select a file on the left and click \"Open File\", or click an Outline item to edit .tex / .bib here.",
-    "studioEmptyPdf": "No PDF selected yet. Click \"Build Project\" or pick any workspace PDF from the selector on the left.",
+    "studioEmptyPdf": "No PDF available yet. Click \"Build Project\" on the left to generate a PDF.",
     "studioResetLayout": "Reset layout",
-    "studioReload": "Reload"
+    "studioReload": "Reload",
+    "searchBtn": "Find & Replace (Ctrl+F)",
+    "searchPanelLabel": "Find and Replace",
+    "searchToggleReplace": "Toggle replace row",
+    "searchPlaceholder": "Find...",
+    "searchReplacePlaceholder": "Replace...",
+    "searchMatchCase": "Match Case",
+    "searchWholeWord": "Match Whole Word",
+    "searchRegexp": "Use Regular Expression",
+    "searchPrev": "Previous Match (Shift+Enter)",
+    "searchNext": "Next Match (Enter)",
+    "searchClose": "Close (Esc)",
+    "searchReplaceBtn": "Replace",
+    "searchReplaceAllBtn": "Replace All",
+    "searchNoResults": "No results",
+    "searchInvalidRegex": "Invalid regex"
   }
 }

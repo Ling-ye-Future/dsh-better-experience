@@ -26,7 +26,8 @@ import {
   formatDiagnosticsFixPrompt,
   formatQuotePrompt,
 } from './composer-bridge.js';
-import { PlayIcon, SparkleIcon, SyncIcon } from './icons.js';
+import { PlayIcon, SearchIcon, SparkleIcon, SyncIcon } from './icons.js';
+import { createLatexSearchPanel, toggleReplaceRowEffect } from './search-panel.js';
 import { formatForwardSyncError, toRelativePath, type SessionLatexStore } from './sync-bus.js';
 
 const bibtexStreamParser = StreamLanguage.define({
@@ -640,6 +641,10 @@ export function LatexCodeEditor(props: {
   onOpenPdfRef.current = onOpenPdf;
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const jumpToFileLine = useCallback((targetFile: string, targetLine: number) => {
     if (onNavigateFileRef.current) onNavigateFileRef.current(targetFile, targetLine);
@@ -679,7 +684,7 @@ export function LatexCodeEditor(props: {
       extensions: [
         lineNumbers(),
         history(),
-        search({ top: true }),
+        search({ top: true, createPanel: createLatexSearchPanel(key => tRef.current(key)) }),
         EditorView.lineWrapping,
         langSupport,
         syntaxHighlighting(latexHighlightStyle),
@@ -714,7 +719,15 @@ export function LatexCodeEditor(props: {
             key: 'Mod-Alt-v',
             run: () => {
               if (onOpenPdfRef.current) onOpenPdfRef.current();
-              else store.openPdfToSide();
+              else store.revealWorkbenchPdf();
+              return true;
+            },
+          },
+          {
+            key: 'Mod-h',
+            run: (view) => {
+              openSearchPanel(view);
+              view.dispatch({ effects: toggleReplaceRowEffect.of(true) });
               return true;
             },
           },
@@ -744,7 +757,8 @@ export function LatexCodeEditor(props: {
             return false;
           },
           focus() {
-            unregisterActive = store.registerActiveEditor(editorHandle);
+            unregisterActive();
+            unregisterActive = store.registerActiveEditor(editorHandle, { focus: true });
             if (!isBib) {
               void store.setActiveTexFile(relPathRef.current);
             }
@@ -794,7 +808,9 @@ export function LatexCodeEditor(props: {
       },
       insertTemplate: (tpl: string) => applySnippetAtSelection(view, tpl),
     };
-    let unregisterActive = store.registerActiveEditor(editorHandle);
+    let unregisterActive = store.registerActiveEditor(editorHandle, {
+      focus: visibleRef.current !== false,
+    });
 
     return () => {
       unregisterActive();
@@ -802,7 +818,7 @@ export function LatexCodeEditor(props: {
       viewRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath, largeFile]);
+  }, [filePath, largeFile, store]);
 
   useEffect(() => {
     if (visible === false || isBib || !relPath) return;
@@ -886,6 +902,19 @@ export function LatexCodeEditor(props: {
             )}
           </div>
           <div className="dbl-pdf-toolbar-group">
+            <button
+              type="button"
+              className="dbl-btn dbl-btn-sm dbl-icon-btn"
+              title={t('searchBtn')}
+              aria-label={t('searchBtn')}
+              onClick={() => {
+                if (viewRef.current) {
+                  openSearchPanel(viewRef.current);
+                }
+              }}
+            >
+              <SearchIcon size={12} />
+            </button>
             <button type="button" className="dbl-btn dbl-btn-sm" onClick={() => void handleSave()}>
               {t('btnSave')}
             </button>

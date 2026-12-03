@@ -302,3 +302,251 @@ ${focusLine}
 3. Keep rules concrete, repo-specific, and free of generic boilerplate. Briefly report the created/updated rule file link when done.
 </learn_experience_request>`;
 }
+
+function sanitizeRuleSlug(raw = '') {
+  const cleaned = String(raw ?? '')
+    .toLowerCase()
+    .replace(/\.md$/i, '')
+    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return cleaned || `lesson-${new Date().toISOString().slice(0, 10)}`;
+}
+
+export function extractSuggestedRuleMeta(markdown = '', fallbackTopic = '') {
+  const text = String(markdown ?? '').trim();
+  const fmMatch = FRONTMATTER_RE.exec(text);
+  let name = '';
+  let description = '';
+  if (fmMatch) {
+    for (const line of fmMatch[1].split(/\r?\n/)) {
+      const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(line.trim());
+      if (!kv) continue;
+      const val = kv[2].trim().replace(/^["']|["']$/g, '');
+      if (kv[1] === 'name' && val) name = val;
+      if (kv[1] === 'description' && val) description = val;
+    }
+  }
+  const body = fmMatch ? text.slice(fmMatch[0].length) : text;
+  const headingMatch = /^#{1,3}\s+(.+)$/m.exec(body);
+  const title = (headingMatch?.[1] || name || fallbackTopic || 'Session Lesson').trim();
+  const slug = sanitizeRuleSlug(name || fallbackTopic || title);
+  const summary = (description || title).slice(0, 160);
+  return {
+    fileName: `${slug}.md`,
+    title,
+    summary,
+  };
+}
+
+function stripCodeFenceWrapper(raw = '') {
+  const trimmed = String(raw ?? '').trim();
+  const fence = /^```(?:markdown|md)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(trimmed);
+  return fence ? fence[1].trim() : trimmed;
+}
+
+export async function collectInitWorkspaceContext(cwd, extraHint = '') {
+  const root = await resolveSafeWorkspaceRoot(cwd);
+  if (!root) return { ok: false, error: 'invalid-workspace' };
+
+  const entries = (await readdir(root, { withFileTypes: true }).catch(() => []))
+    .filter(e => !e.name.startsWith('.') || e.name === '.agents' || e.name === '.github')
+    .slice(0, 50)
+    .map(e => (e.isDirectory() ? `${e.name}/` : e.name));
+
+  const readClip = async (rel, maxChars) => {
+    const full = path.join(root, rel);
+    if (!existsSync(full)) return '';
+    try {
+      const text = await readFile(full, 'utf8');
+      return text.length > maxChars ? `${text.slice(0, maxChars)}\n... [truncated]` : text;
+    } catch {
+      return '';
+    }
+  };
+
+  const [pkgRaw, readmeExcerpt, existingAgents] = await Promise.all([
+    readClip('package.json', 4000),
+    readClip('README.md', 4500),
+    readClip('AGENTS.md', 6000),
+  ]);
+
+  let packagesList = [];
+  if (existsSync(path.join(root, 'packages'))) {
+    packagesList = (await readdir(path.join(root, 'packages'), { withFileTypes: true }).catch(() => []))
+      .filter(e => e.isDirectory())
+      .map(e => e.name)
+      .slice(0, 30);
+  }
+
+  return {
+    ok: true,
+    entries,
+    packagesList,
+    pkgRaw,
+    readmeExcerpt,
+    existingAgents,
+    extraHint: String(extraHint ?? '').trim(),
+  };
+}
+
+export function buildDirectInitMessages(wsCtx) {
+  const system = [
+    'You are a senior software architect creating or refining a concise, high-signal root `AGENTS.md` workspace guide.',
+    'Output ONLY the final Markdown content for `AGENTS.md` (do NOT wrap the entire document in outer markdown code fences).',
+    'Keep it concise (~80-150 lines, zero filler):',
+    '1. Build, Lint & Test Commands (including single-test command).',
+    '2. Architecture & Module Boundaries.',
+    '3. Codebase Conventions & Pitfalls.',
+    `4. CRITICAL: If the existing AGENTS.md contains \`${PREFS_HEADING}\` or \`${INDEX_HEADING}\` sections, preserve every existing bullet in those sections verbatim!`,
+  ].join('\n');
+
+  const sections = [
+    '## Workspace Top-Level Entries',
+    wsCtx.entries.join(', ') || '(empty)',
+  ];
+  if (wsCtx.packagesList?.length > 0) {
+    sections.push('', '## Monorepo Packages (`packages/`)', wsCtx.packagesList.join(', '));
+  }
+  if (wsCtx.pkgRaw) {
+    sections.push('', '## package.json', '```json', wsCtx.pkgRaw, '```');
+  }
+  if (wsCtx.readmeExcerpt) {
+    sections.push('', '## README.md (excerpt)', wsCtx.readmeExcerpt);
+  }
+  if (wsCtx.existingAgents) {
+    sections.push('', '## Existing AGENTS.md (preserve Learned Preferences & Learned Rules Index)', wsCtx.existingAgents);
+  }
+  if (wsCtx.extraHint) {
+    sections.push('', '## Additional Focus', wsCtx.extraHint);
+  }
+
+  return { system, userText: sections.join('\n') };
+}
+
+export function collectLearnSessionContext(events = [], topic = '') {
+  const lines = [];
+  let charBudget = 8000;
+  const recent = Array.isArray(events) ? events.slice(-80) : [];
+  for (const ev of recent) {
+    if (!ev || typeof ev !== 'object') continue;
+    let entry = '';
+    if (ev.type === 'message/user' || ev.type === 'user/message') {
+      const text = typeof ev.data?.text === 'string'
+        ? ev.data.text
+        : (Array.isArray(ev.data?.content) ? ev.data.content.map(c => c?.text || '').join(' ') : '');
+      if (text.trim()) entry = `[USER] ${text.trim().slice(0, 600)}`;
+    } else if (ev.type === 'message/assistant' || ev.type === 'assistant/message' || ev.type === 'turn/end') {
+      const text = typeof ev.data?.text === 'string'
+        ? ev.data.text
+        : (typeof ev.data?.summary === 'string' ? ev.data.summary : '');
+      if (text.trim()) entry = `[ASSISTANT] ${text.trim().slice(0, 800)}`;
+    } else if (ev.type === 'tool/call') {
+      const name = String(ev.data?.name || ev.data?.toolName || '').trim();
+      if (name) entry = `[TOOL] ${name}`;
+    }
+    if (!entry) continue;
+    if (entry.length > charBudget) break;
+    lines.push(entry);
+    charBudget -= entry.length;
+  }
+  return {
+    topic: String(topic ?? '').trim(),
+    digest: lines.join('\n'),
+  };
+}
+
+export function buildDirectLearnMessages(learnCtx) {
+  const system = [
+    'You are distilling reusable project knowledge from a coding session into a focused `.agents/rules/<kebab-topic>.md` rule document.',
+    'Output ONLY the Markdown file content (no outer code fence), starting with valid YAML frontmatter:',
+    '---',
+    'name: <short-kebab-topic>',
+    'description: <concise one-line trigger/purpose>',
+    'trigger: always_on',
+    '---',
+    '# <Clear Title>',
+    '<Actionable, repo-specific rules, root-cause invariants, and verification checks>',
+    'Keep it concise, concrete, and free of generic boilerplate.',
+  ].join('\n');
+
+  const userParts = [];
+  if (learnCtx.topic) {
+    userParts.push(`## Target Topic\n${learnCtx.topic}`);
+  }
+  userParts.push(
+    '## Recent Session Context',
+    learnCtx.digest || '(No detailed transcript available; distill key conventions for the requested topic.)',
+  );
+  return { system, userText: userParts.join('\n\n') };
+}
+
+export async function applyAgentsDocument(cwd, rawMarkdown) {
+  const root = await resolveSafeWorkspaceRoot(cwd);
+  if (!root) return { ok: false, error: 'invalid-workspace' };
+  const cleaned = stripCodeFenceWrapper(rawMarkdown);
+  if (!cleaned) return { ok: false, error: 'empty-content' };
+
+  return enqueueWorkspaceWrite(root, async () => {
+    const agentsPath = path.join(root, 'AGENTS.md');
+    await writeAtomicText(agentsPath, `${cleaned}\n`);
+    const overview = await readMemoryOverview(root);
+    return { ok: true, relPath: 'AGENTS.md', ...overview };
+  });
+}
+
+export async function applyLearnedRule(cwd, { fileName = '', content = '', title = '', summary = '' } = {}) {
+  const root = await resolveSafeWorkspaceRoot(cwd);
+  if (!root) return { ok: false, error: 'invalid-workspace' };
+  const cleaned = stripCodeFenceWrapper(content);
+  if (!cleaned) return { ok: false, error: 'empty-content' };
+
+  const meta = extractSuggestedRuleMeta(cleaned, title || fileName);
+  const safeSlug = sanitizeRuleSlug(fileName || meta.fileName);
+  const finalFileName = `${safeSlug}.md`;
+  const relPath = `.agents/rules/${finalFileName}`;
+  const finalTitle = String(title || meta.title).trim();
+  const finalSummary = String(summary || meta.summary).trim();
+
+  return enqueueWorkspaceWrite(root, async () => {
+    const ruleAbs = path.join(root, '.agents', 'rules', finalFileName);
+    await writeAtomicText(ruleAbs, `${cleaned}\n`);
+
+    const agentsPath = path.join(root, 'AGENTS.md');
+    const existing = existsSync(agentsPath) ? await readFile(agentsPath, 'utf8') : '';
+    const pointerLine = `- [${finalTitle}](${relPath}): ${finalSummary}`;
+
+    let nextAgents;
+    if (!existing.trim()) {
+      nextAgents = `# Workspace Guidelines\n\n${INDEX_HEADING}\n\n${pointerLine}\n`;
+    } else {
+      const lines = existing.replace(/\r\n/g, '\n').split('\n');
+      const range = findMarkdownSectionRange(lines, INDEX_HEADING);
+      if (!range) {
+        const trimmedEnd = existing.replace(/\s+$/, '');
+        nextAgents = `${trimmedEnd}\n\n${INDEX_HEADING}\n\n${pointerLine}\n`;
+      } else {
+        let replaced = false;
+        for (let i = range.start + 1; i < range.end; i += 1) {
+          if (lines[i].includes(`(${relPath})`)) {
+            lines[i] = pointerLine;
+            replaced = true;
+            break;
+          }
+        }
+        if (!replaced) {
+          let insertAt = range.end;
+          while (insertAt > range.start + 1 && lines[insertAt - 1].trim() === '') {
+            insertAt -= 1;
+          }
+          lines.splice(insertAt, 0, pointerLine);
+        }
+        nextAgents = lines.join('\n').replace(/\s*$/, '\n');
+      }
+    }
+
+    await writeAtomicText(agentsPath, nextAgents);
+    const overview = await readMemoryOverview(root);
+    return { ok: true, fileName: finalFileName, relPath, ...overview };
+  });
+}

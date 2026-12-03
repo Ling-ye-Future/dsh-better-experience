@@ -140,6 +140,15 @@ export function RefreshIcon(props: IconProps) {
   );
 }
 
+export function SearchIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <circle cx="7.2" cy="7.2" r="4.4" />
+      <path d="m10.6 10.6 3 3" />
+    </BaseIcon>
+  );
+}
+
 export function PopOutIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
