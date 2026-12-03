@@ -393,6 +393,14 @@ test('host plugin registers /grill-me command, steers message, and handles HTTP 
   assert.equal(toggledOff.json.plan.active, false);
   assert.equal(toggledOff.json.grill.active, false);
 
+  // Invalid request arguments cannot reach the command runtime.
+  const commandCount = executedCommands.length;
+  const invalidTarget = await invokeRoute('/grill-me/api/toggle', { sessionId: 's-1', target: 'unknown' });
+  assert.deepEqual(invalidTarget, { status: 400, json: { ok: false, error: 'invalid-target' } });
+  const missingSession = await invokeRoute('/grill-me/api/toggle', { target: 'grill' });
+  assert.deepEqual(missingSession, { status: 400, json: { ok: false, error: 'missing-session-id' } });
+  assert.equal(executedCommands.length, commandCount);
+
   // Preset lacking /plan degrades gracefully on target="both" and returns 422 on target="plan"
   mockSession.noPlanPreset = true;
   const planOnlyMissing = await invokeRoute('/grill-me/api/toggle', { sessionId: 's-1', target: 'plan', active: true });

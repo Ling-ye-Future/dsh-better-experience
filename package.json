@@ -28,12 +28,17 @@
     "build:install": "npm run build && npm run install:dsh",
     "test:unit": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/run-tests.mjs --fast",
-    "test": "npm run build && npm run test:unit"
+    "test": "npm run build && npm run test:unit && npm run check:gates",
+    "lint": "biome lint scripts packages/dsh-better-shared/src packages/dsh-better-grill/src",
+    "typecheck": "tsc -p tsconfig.checkjs.json",
+    "check:source": "npm run lint && npm run typecheck && node scripts/check-gates.mjs --source-only",
+    "check:gates": "npm run lint && npm run typecheck && node --test scripts/test/gates.test.mjs && node scripts/check-gates.mjs"
   },
   "overrides": {
     "katex": "$katex"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@codemirror/autocomplete": "^6.18.0",
     "@codemirror/commands": "^6.7.0",
     "@codemirror/language": "^6.10.0",

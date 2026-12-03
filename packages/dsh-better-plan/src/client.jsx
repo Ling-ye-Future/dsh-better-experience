@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { common } from 'lowlight';
 import { ensureStyles, readClientService } from '@local/dsh-better-shared/client';
+import { PluginErrorBoundary, readPreviewFailureLabels } from '@local/dsh-better-shared/error-boundary';
 import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
@@ -15,7 +16,6 @@ import { buildPreviewLabels } from './ui-preview-labels.js';
 import { UiPreviewBlock, useParsedUiPreview } from './ui-preview-ui.jsx';
 import { registerChatFences } from './client-chat-fence.jsx';
 import {
-  disposeLoadedMermaidFrame,
   loadFlowChunk,
   loadMathChunk,
   loadMermaidChunk,
@@ -103,8 +103,7 @@ function sessionCwdOf(scope, sessionId) {
   }
 }
 
-function usePlan({ useTabInfo, useResource }) {
-  const { tab } = useTabInfo();
+function usePlan({ tab, useResource }) {
   const { address, params } = tab.navigation;
   const target = useMemo(() => parsePlanAddress(address), [address]);
   const resource = useResource(target?.kind === 'plan' ? address : '');
@@ -626,12 +625,32 @@ function PlanBody(props) {
   </section>;
 }
 
+function PlanBodySlot(props) {
+  const { tab } = props.useTabInfo();
+  return <PluginErrorBoundary
+    resetKey={tab.navigation.address}
+    surfaceId="better-plan:body"
+    labels={readPreviewFailureLabels(props.t)}
+  >
+    <PlanBody {...props} tab={tab} />
+  </PluginErrorBoundary>;
+}
+
+function PlanTitleSlot(props) {
+  const { tab } = props.useTabInfo();
+  return <PluginErrorBoundary
+    resetKey={tab.navigation.address}
+    surfaceId="better-plan:title"
+    labels={readPreviewFailureLabels(props.t)}
+    variant="compact"
+  >
+    <PlanTitle {...props} tab={tab} />
+  </PluginErrorBoundary>;
+}
+
 function registerPlanPreview(scope, betterSidebar) {
   const { sessionStatus } = scope.uiSession;
   const getAnnotationDraft = createAnnotationDrafts();
-  scope.effect(() => () => {
-    disposeLoadedMermaidFrame();
-  }, 'better-plan: mermaid sandbox cleanup');
   scope.slots.inject(bodySlot, () => scope.slots.register({
     name: bodySlot, key: id, locale,
     inject: seatSessionId => ({
@@ -642,10 +661,10 @@ function registerPlanPreview(scope, betterSidebar) {
       sessionStatus,
       getAnnotationDraft,
     }),
-  }, PlanBody));
+  }, PlanBodySlot));
   scope.slots.inject(titleSlot, () => scope.slots.register({
     name: titleSlot, key: id, locale, inject: () => ({ betterSidebar }),
-  }, PlanTitle));
+  }, PlanTitleSlot));
   const t = scope.locale.bind(locale);
   scope.effect(() => scope.sidebarRightTabs.register({
     id, kind: 'plan', priority: 'extension',

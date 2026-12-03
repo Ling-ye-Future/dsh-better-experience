@@ -20,7 +20,7 @@ import {
   DEFAULT_BOT_TASKS,
   DEFAULT_PATROL_TASKS,
 } from './roles-presets.js';
-import css from './styles.css';
+import css from './styles.js';
 import { CHECKPOINT_KIND, checkpointDefinition } from './checkpoint.js';
 import { locateConversationCheckpoint } from './checkpoint-navigation.js';
 export { clearLocatedCheckpointFlash, locateConversationCheckpoint } from './checkpoint-navigation.js';

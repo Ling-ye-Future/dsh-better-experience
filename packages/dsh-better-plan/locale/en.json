@@ -4,6 +4,13 @@
     "description": "Read DSH plans in an Antigravity-style document view in Better Sidebar, with paragraph comments on active reviews, graded plan-mode structure guidance, and declarative ui-preview drafts shared with Chat. Requires Better Sidebar 0.32.1 or later (excluding prereleases); approval still uses the native DSH controls."
   },
   "ui": {
+    "previewFailureTitle": "Preview couldn’t render",
+    "previewFailureDescription": "Retry this preview without changing the plan or submitting approval.",
+    "previewFailureRetry": "Retry preview",
+    "previewFailureCopy": "Copy diagnostic",
+    "previewFailureCopied": "Diagnostic copied.",
+    "previewFailureCopyFailed": "Could not copy. Check clipboard permissions.",
+    "previewFailureCompactTitle": "Implementation plan",
     "document": "Implementation plan",
     "loading": "Loading plan…",
     "unavailable": "This plan is unavailable.",

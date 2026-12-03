@@ -400,7 +400,8 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   vm.runInNewContext(clientCode, sandbox);
   assert.equal(captured.id, '@local/dsh-better-experience');
 
-  const exportsObj = captured.factory((modName) => {
+  const clientFactory = captured.factory;
+  const requireClient = (modName) => {
     if (modName === 'react') return React;
     if (modName === 'react/jsx-runtime') {
       return {
@@ -410,7 +411,19 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
       };
     }
     throw new Error(`Unexpected module require: ${modName}`);
-  });
+  };
+  const chunkRequests = [];
+  requireClient.async = async (specifier) => {
+    chunkRequests.push(specifier);
+    assert.equal(specifier, './client.math.js');
+    const mathCode = await readFile(path.join(pkgRoot, 'lib', 'client.math.js'), 'utf8');
+    vm.runInNewContext(mathCode, sandbox);
+    assert.equal(captured.id, '@local/dsh-better-experience');
+    assert.equal(captured.chunk, 'client.math.js');
+    return captured.factory(requireClient);
+  };
+  const exportsObj = clientFactory(requireClient);
+  assert.deepEqual(chunkRequests, [], 'The client factory must not eagerly load preview chunks');
 
   // 1. Initial loading state (no optimistic 13/13 flash!)
   exportsObj.resetSuiteStatusStore();
@@ -511,6 +524,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   const openedTabs = [];
   const rpcExecCalls = [];
   let registeredHubSlot = null;
+  let registeredSettingsSlot = null;
   let delayedInjectCb = null;
   exportsObj.apply({
     effect(fn) { fn(); },
@@ -539,13 +553,16 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
       inject(_name, cb) { cb(); },
       register(meta, comp) {
         if (meta.name === 'conversation.input.right') registeredHubSlot = { meta, comp };
+        if (meta.name === 'settings.section') registeredSettingsSlot = { meta, comp };
       },
     },
     inject(deps, cb) {
       if (deps.includes('betterSidebar')) delayedInjectCb = cb;
     },
   });
-  assert.ok(registeredHubSlot);
+  assert.equal(registeredHubSlot?.comp, exportsObj.SuiteComposerHub);
+  assert.equal(registeredSettingsSlot?.meta.id, 'better-experience');
+  assert.equal(registeredSettingsSlot.comp().type, exportsObj.SuiteSettingsSection);
   assert.equal(sandbox.window.__DSH_EXPERIENCE_COMPOSER_HUB__, true);
 
   // Verify positional DSH 0.2.2-rc.5 remote.commands.execute & subagent filtering in SuiteComposerHub slot inject
@@ -648,4 +665,16 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   } finally {
     unsubStore();
   }
+
+  assert.deepEqual(chunkRequests, [], 'Settings and Composer must not eagerly load preview chunks');
+  await assert.rejects(exportsObj.loadSharedPreviewChunkV1('unknown'), /Unknown shared preview chunk/);
+  const [firstMath, concurrentMath] = await Promise.all([
+    exportsObj.loadSharedPreviewChunkV1('math'),
+    exportsObj.loadSharedPreviewChunkV1('math'),
+  ]);
+  assert.equal(typeof firstMath.rehypeKatex, 'function');
+  assert.match(firstMath.mathCss, /\.dbp-preview, \.dbv-preview, \.dbl-hover-math\{/);
+  assert.equal(concurrentMath, firstMath);
+  assert.equal(await exportsObj.loadSharedPreviewChunkV1('math'), firstMath);
+  assert.deepEqual(chunkRequests, ['./client.math.js']);
 });

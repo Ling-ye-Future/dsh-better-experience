@@ -4,6 +4,13 @@
     "description": "在 Better Sidebar 中以 Antigravity 风格文档阅读 DSH 计划（支持 Mermaid、公式、语法高亮、动作徽章与工作区安全链接），可对待审计划的段落批注，并按任务复杂度提供计划结构引导；声明式 ui-preview 预览在计划与聊天中显示为同一块。需要 Better Sidebar 0.32.1 或更高版本（不含预发行版），审批仍使用 DSH 原生控件。"
   },
   "ui": {
+    "previewFailureTitle": "预览未能正常显示",
+    "previewFailureDescription": "可重试当前预览；这不会修改内容或提交审批。",
+    "previewFailureRetry": "重试预览",
+    "previewFailureCopy": "复制诊断",
+    "previewFailureCopied": "已复制诊断。",
+    "previewFailureCopyFailed": "未能复制，请检查剪贴板权限。",
+    "previewFailureCompactTitle": "实施计划",
     "document": "实施计划",
     "loading": "正在加载计划…",
     "unavailable": "此计划不可用。",

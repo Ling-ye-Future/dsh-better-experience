@@ -31,6 +31,16 @@ DSH Better Experience：DSH的一款体验增强插件。它把需求澄清、�
 本地安装。套件要求 DSH `>=0.2.2-rc.5 <0.3.0-0`。
 套件内嵌 10 个独立功能包，并从 npm 源解析 `dsh-better-sidebar`（侧栏）、`dsh-capability-panel`（能力面板）、`dsh-context`（上下文）等外部依赖。**本地归档不等于完全离线安装**：没有缓存的外部依赖仍须能从配置的源获取。若 DSH 提示需要重启，完全退出并重新打开桌面端，仅刷新网页不够。
 
+## 工作区结构、构建和测试
+
+`packages/` 包含聚合套件、10 个可单装功能包和内部共享库。使用 Node.js 20 或更新版本，在仓库根目录运行 `npm ci` 安装开发依赖。
+
+- `npm test`：完整构建（包括 `dist/` 归档），运行各包回归，再执行自动门禁。
+- `npm run test:unit`：使用现有产物跑回归，至多并行 4 个工作区，输出每包用时；可加 `-- --serial` 串行定位问题，或 `-- --filter git --filter automation` 只跑指定工作区。
+- `npm run test:fast`：保留各包测试，但跳过 Git Host 的真实仓库用例；不能代替完整验收。
+- `npm run check:source`：无需构建，检查增量 Lint、共享/Grill CheckJs、双语 locale 键和占位符，以及源码和配置中的可疑凭据与机器路径。隐私扫描仅覆盖常见模式，不替代发布前人工检查。
+- `npm run check:gates`：在新构建后运行，额外检查各发布包归档和 Client 入口的体积预算，并验证门禁的失败场景。
+
 ## 许可证
 
 [MIT](./LICENSE)

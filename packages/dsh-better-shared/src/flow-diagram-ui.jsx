@@ -255,7 +255,7 @@ const FlowDiagramSurface = memo(function FlowDiagramSurface({
     if (typeof document !== 'undefined' && document.fonts?.ready) {
       document.fonts.ready.then(() => {
         if (active) rafId = scheduleFrame(safeMeasure);
-      }).catch(() => {});
+      }).catch(() => { /* Initial layout does not depend on font readiness. */ });
     }
     const ro = typeof ResizeObserver === 'function'
       ? new ResizeObserver(() => {

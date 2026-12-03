@@ -496,3 +496,72 @@ test('BetterHtmlViewer uses singleton dark observer, unmounts inline iframe in z
     act(() => root.unmount());
   });
 });
+
+test('View isolates Markdown renders and HTML lifecycle failures without unmounting the adjacent pane', async context => {
+  context.mock.method(console, 'error', () => {});
+  const doc = createFakeDom();
+  let markdownBroken = true;
+  let htmlBroken = true;
+  let htmlPath = '/workspace/repo/one.html';
+  class MockObserver { observe() {} disconnect() {} }
+  class MockBlob {
+    constructor(parts) { this.parts = parts; }
+  }
+  const mockUrl = {
+    createObjectURL(blob) {
+      if (htmlBroken && blob.parts[0].includes('HTML_FAILURE_PROBE')) throw new Error('PRIVATE_HTML_PATH');
+      return 'blob:fixture';
+    },
+    revokeObjectURL() {},
+  };
+  const { mod } = await loadViewBundle({
+    onAsync: async spec => {
+      assert.equal(spec, './client.mermaid.js');
+      return { mermaidCss: '', MermaidBlock: () => {
+        if (markdownBroken) throw new Error('PRIVATE_MARKDOWN_PATH');
+        return React.createElement('span', { className: 'diagram-fixture' }, 'Diagram restored');
+      } };
+    },
+  });
+  const t = k => enLocale.ui[k] ?? k;
+  const common = { scope: { sessionId: 's1', cwd: '/workspace/repo' }, toolbar: 'host', t };
+  await withFakeGlobals(doc, { MutationObserver: MockObserver, Blob: MockBlob, URL: mockUrl }, async () => {
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container);
+    const draw = () => act(async () => root.render(React.createElement(React.Fragment, null,
+      React.createElement('div', { className: 'markdown-fixture' }, React.createElement(mod.BetterDocViewer, {
+        ...common, path: '/workspace/repo/one.md', content: '~~~mermaid\ngraph TD; A-->B;\n~~~',
+      })),
+      React.createElement('div', { className: 'html-fixture' }, React.createElement(mod.BetterHtmlViewer, {
+        ...common, path: htmlPath, content: '<html><body>HTML_FAILURE_PROBE</body></html>',
+      })),
+      React.createElement('aside', { className: 'other-fixture' }, 'An independent sidebar pane'),
+    )));
+    try {
+      await draw();
+      const md = container.querySelector('.markdown-fixture');
+      const html = container.querySelector('.html-fixture');
+      const sibling = container.querySelector('.other-fixture');
+      assert.ok(md.querySelector('.dsh-preview-fault'));
+      assert.ok(html.querySelector('.dsh-preview-fault'));
+      assert.doesNotMatch(container.textContent, /PRIVATE_(HTML|MARKDOWN)_PATH/);
+      markdownBroken = false;
+      await act(async () => md.querySelector('.dsh-preview-fault-retry').click());
+      assert.equal(md.querySelector('.dsh-preview-fault'), null);
+      const diagram = md.querySelector('.diagram-fixture');
+      assert.ok(diagram);
+      assert.ok(html.querySelector('.dsh-preview-fault'));
+      assert.equal(container.querySelector('.other-fixture'), sibling);
+      htmlBroken = false;
+      htmlPath = '/workspace/repo/two.html';
+      await draw();
+      assert.equal(html.querySelector('.dsh-preview-fault'), null);
+      assert.ok(html.querySelector('iframe'));
+      assert.equal(md.querySelector('.diagram-fixture'), diagram);
+      assert.equal(container.querySelector('.other-fixture'), sibling);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+});

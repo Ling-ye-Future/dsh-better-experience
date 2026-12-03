@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "allowJs": true,
+    "checkJs": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "skipLibCheck": true
+  },
+  "files": [
+    "scripts/types/dsh-runtime.d.ts",
+    "packages/dsh-better-shared/src/client.js",
+    "packages/dsh-better-shared/src/host.js",
+    "packages/dsh-better-shared/src/workspace-path.js",
+    "packages/dsh-better-grill/src/host.js"
+  ]
+}

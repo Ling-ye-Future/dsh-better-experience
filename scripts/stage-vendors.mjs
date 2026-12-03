@@ -1,13 +1,17 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import YAML from 'yaml';
+import { previewChunkNames } from '@local/dsh-better-shared/chunk-loader';
+import { buildLatexEditor } from '../packages/dsh-better-latex/scripts/build-editor.mjs';
 import { SUBPACKAGE_DIRS, distDir, packWorkspacePackage, repoRoot } from './lib/pack-helper.mjs';
 
 const execFileAsync = promisify(execFile);
 const suiteDir = path.join(repoRoot, 'packages', 'dsh-better-experience');
 const suiteNodeModules = path.join(suiteDir, 'node_modules');
+const suiteName = '@local/dsh-better-experience';
+const previewConsumers = new Set(['@local/dsh-better-plan', '@local/dsh-better-view']);
 
 // Only the 3 external npm registry plugins — all @local/* hosts are now self-bundled!
 const NPM_DEPENDENCIES = {
@@ -21,6 +25,32 @@ async function extractTarballIntoBundledModule(tgzPath, pkgName) {
   await rm(targetDir, { recursive: true, force: true });
   await mkdir(targetDir, { recursive: true });
   await execFileAsync('tar', ['-xzf', tgzPath, '--strip-components=1', '-C', targetDir]);
+  if (pkgName === '@local/dsh-better-latex') {
+    const outfile = path.join(targetDir, 'lib', 'client-editor.js');
+    const { size } = await stat(outfile);
+    await buildLatexEditor({ outfile, sharedMath: true });
+    const saved = size - (await stat(outfile)).size;
+    console.log(`[suite] ${pkgName}: externalized KaTeX (${saved} uncompressed bytes saved)`);
+    return;
+  }
+  if (!previewConsumers.has(pkgName)) return;
+
+  let saved = 0;
+  for (const [kind, name] of Object.entries(previewChunkNames)) {
+    const entry = path.join(targetDir, 'lib', name);
+    const { size } = await stat(entry);
+    const bridge = [
+      `window.__ModuleLoader__.load({id:${JSON.stringify(pkgName)},chunk:${JSON.stringify(name)},factory(require){`,
+      'return {suitePreviewBridgeVersion:1, async load(){',
+      `const suite=await require.async(${JSON.stringify(suiteName)});`,
+      `if(typeof suite?.loadSharedPreviewChunkV1!=="function")throw new Error(${JSON.stringify(`Missing suite preview v1 loader for ${pkgName}/${name}`)});`,
+      `return suite.loadSharedPreviewChunkV1(${JSON.stringify(kind)});`,
+      '}};}});',
+    ].join('\n') + '\n';
+    await writeFile(entry, bridge);
+    saved += size - Buffer.byteLength(bridge);
+  }
+  console.log(`[suite] ${pkgName}: replaced duplicate preview assets (${saved} uncompressed bytes saved)`);
 }
 
 function jsExpr(expr) {

@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildStandardPlugin } from '../../../scripts/lib/build-helpers.mjs';
+import { buildStandardPlugin, buildSuiteSharedChunks } from '../../../scripts/lib/build-helpers.mjs';
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packagesDir = path.resolve(pkgRoot, '..');
@@ -39,7 +39,10 @@ const workspaceVersions = await readWorkspacePkgVersions();
 
 await buildStandardPlugin({
   pkgRoot,
+  clientLazyChunks: true,
   clientDefine: {
     __WORKSPACE_PKG_VERSIONS__: JSON.stringify(workspaceVersions),
   },
 });
+
+await buildSuiteSharedChunks({ pkgRoot });
