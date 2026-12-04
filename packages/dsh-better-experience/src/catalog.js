@@ -15,7 +15,7 @@ export const SUITE_MODULES = [
   {
     entryId: 'exp-better-plan',
     packageName: '@local/dsh-better-plan',
-    version: pkgVersion('@local/dsh-better-plan', '0.2.0'),
+    version: pkgVersion('@local/dsh-better-plan', '0.3.0'),
     category: 'planning',
     origin: 'included',
     requiresSidebar: true,
@@ -23,8 +23,8 @@ export const SUITE_MODULES = [
     descKey: 'modPlanDesc',
     titleZh: 'Better Plan',
     titleEn: 'Better Plan',
-    descZh: '集成 Antigravity /grill-me 决策树单题访谈与 P&G 开关，并将 DSH 待审计划渲染为右栏富文档（支持图表公式、安全跳转与行级批注）。',
-    descEn: 'Antigravity-style /grill-me decision-tree interviewing with P&G controls, plus native plan document preview and inline review annotations.',
+    descZh: '集成 /grill-me 澄清访谈、计划书原地修订复用（v1/v2 切换）、待审计划右栏批注，以及实质轮次工作轨迹报告（Walkthrough）。',
+    descEn: 'Antigravity-style /grill-me interviewing, in-place plan revision reuse (v1/v2), sidebar plan annotations, and Walkthrough work trajectory reports.',
   },
   {
     entryId: 'exp-preset-collaboration-prompt',

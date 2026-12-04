@@ -1,6 +1,6 @@
 {
   "name": "dsh-better-experience-monorepo",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "private": true,
   "description": "Self-contained monorepo for DSH Better Experience suite and all 9 @local/dsh-better-* plugins.",
   "type": "module",
@@ -28,7 +28,7 @@
     "test:unit": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/run-tests.mjs --fast",
     "test": "npm run build && npm run test:unit && npm run check:gates",
-    "lint": "biome lint scripts packages/dsh-better-shared/src packages/dsh-better-plan/src/grill-host.js packages/dsh-better-plan/src/grill-policy.js packages/dsh-better-plan/src/client-grill.jsx",
+    "lint": "biome lint scripts packages/dsh-better-shared/src packages/dsh-better-plan/src/grill-host.js packages/dsh-better-plan/src/grill-policy.js packages/dsh-better-plan/src/client-grill.jsx packages/dsh-better-plan/src/plan-store.js packages/dsh-better-plan/src/work-trail.js packages/dsh-better-plan/src/walkthrough-guidance.js packages/dsh-better-plan/src/plan-trail-routes.js packages/dsh-better-plan/src/client-plan-revisions.jsx packages/dsh-better-plan/src/client-walkthrough.jsx",
     "typecheck": "tsc -p tsconfig.checkjs.json",
     "check:source": "npm run lint && npm run typecheck && node scripts/check-gates.mjs --source-only",
     "check:gates": "npm run lint && npm run typecheck && node --test scripts/test/gates.test.mjs && node scripts/check-gates.mjs"

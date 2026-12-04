@@ -21,7 +21,7 @@
     "category_workspace": "文档与工作区",
     "category_context": "上下文与通知",
     "modPlanTitle": "Better Plan",
-    "modPlanDesc": "集成 Antigravity /grill-me 决策树单题访谈与 P&G 开关，并将 DSH 待审计划渲染为右栏富文档（支持图表公式、安全跳转与行级批注）。",
+    "modPlanDesc": "集成 /grill-me 澄清访谈、计划书原地修订复用（v1/v2 切换）、待审计划右栏批注，以及实质轮次工作轨迹报告（Walkthrough）。",
     "modPresetsTitle": "Better Presets",
     "modPresetsDesc": "提供 L0/L1/L2 分级需求分诊、澄清、任务书委派与独立验收全流程 Agent 协作预设。",
     "modAutomationTitle": "Better Automation",

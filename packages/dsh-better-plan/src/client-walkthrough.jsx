@@ -1,0 +1,316 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { postHostJson } from '@local/dsh-better-shared/client';
+import { PluginErrorBoundary, readPreviewFailureLabels } from '@local/dsh-better-shared/error-boundary';
+
+export const WALKTHROUGH_TAB_ID = 'better-plan:walkthrough';
+
+function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+}
+
+function buildWalkthroughExportMarkdown(entry) {
+  if (!entry) return '';
+  const parts = [];
+  if (entry.planRef?.title) {
+    parts.push(`> Plan: ${entry.planRef.title} (v${entry.planRef.rev})`);
+  }
+  if (Array.isArray(entry.files) && entry.files.length > 0) {
+    parts.push('## Changed Files', ...entry.files.map(f => `- [${f.action}] \`${f.path}\``));
+  }
+  if (Array.isArray(entry.commands) && entry.commands.length > 0) {
+    parts.push('## Commands & Verification', ...entry.commands.map(c => `- ${c.ok === false ? 'FAILED' : 'OK'}: \`${c.command}\``));
+  }
+  if (entry.summaryMarkdown) parts.push(entry.summaryMarkdown);
+  return parts.join('\n\n');
+}
+
+function WalkthroughFileChips({ files, onOpenFile, t }) {
+  if (!Array.isArray(files) || files.length === 0) return null;
+  return (
+    <div className="dbp-wt-section">
+      <div className="dbp-wt-sec-title">{t('wtFilesHeading', { count: files.length })}</div>
+      <div className="dbp-wt-chips">
+        {files.map(item => (
+          <button
+            key={`${item.action}:${item.path}`}
+            type="button"
+            className="dbp-wt-file-chip"
+            data-action={item.action}
+            title={item.path}
+            onClick={() => onOpenFile(item.path)}
+          >
+            <span className="dbp-wt-action">{item.action}</span>
+            <span className="dbp-wt-path">{item.path}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function WalkthroughCommands({ commands, t }) {
+  if (!Array.isArray(commands) || commands.length === 0) return null;
+  return (
+    <div className="dbp-wt-section">
+      <div className="dbp-wt-sec-title">{t('wtCommandsHeading', { count: commands.length })}</div>
+      <ul className="dbp-wt-cmd-list">
+        {commands.map((cmd, idx) => (
+          <li key={`${idx}:${cmd.command}`} className="dbp-wt-cmd-item">
+            <span className="dsh-sdot" data-tone={cmd.ok === false ? 'critical' : 'pass'} aria-hidden="true" />
+            <code>{cmd.command}</code>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function WalkthroughToolbar({ items, selectedId, onSelect, onRefresh, onCopy, copied, loading, t }) {
+  return (
+    <div className="dbp-wt-toolbar">
+      <div className="dbp-wt-toolbar-left">
+        <span className="dbp-wt-heading">{t('wtTabTitle')}</span>
+        {items.length > 0 && (
+          <select
+            className="dbp-rev-select"
+            aria-label={t('wtSelectTurn')}
+            value={selectedId}
+            onChange={ev => onSelect(ev.target.value)}
+          >
+            {items.map(item => (
+              <option key={item.id} value={item.id}>
+                {t('wtTurnOption', { turn: item.turn, title: item.title })}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <div className="dbp-wt-toolbar-actions">
+        {items.length > 0 && (
+          <button type="button" className="dbp-code-btn" onClick={onCopy}>
+            {copied ? t('copied') : t('wtCopyMarkdown')}
+          </button>
+        )}
+        <button type="button" className="dbp-code-btn" disabled={loading} onClick={onRefresh}>
+          {loading ? t('wtRefreshing') : t('wtRefresh')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function WalkthroughMetaBar({ entry, t }) {
+  const duration = formatDuration(entry.durationMs);
+  return (
+    <div className="dbp-wt-meta">
+      {entry.planRef?.title && (
+        <span className="dbp-wt-pill" data-tone="plan">
+          {t('wtLinkedPlan', { title: entry.planRef.title, rev: entry.planRef.rev })}
+        </span>
+      )}
+      <span className="dbp-wt-pill">{t('wtToolCalls', { count: entry.toolCount ?? 0 })}</span>
+      {duration && <span className="dbp-wt-pill">{duration}</span>}
+    </div>
+  );
+}
+
+function useWalkthroughData(ctx, sessionId) {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [enabled, setEnabled] = useState(true);
+  const [selectedId, setSelectedId] = useState('');
+
+  const refresh = useCallback(async () => {
+    if (!sessionId || typeof fetch !== 'function') return;
+    setLoading(true);
+    try {
+      const payload = await postHostJson(ctx, 'better-plan/api/state', { sessionId });
+      if (payload?.ok) {
+        if (typeof payload.config?.enableWalkthrough === 'boolean') setEnabled(payload.config.enableWalkthrough);
+        const list = Array.isArray(payload.walkthroughs) ? payload.walkthroughs : [];
+        setItems(list);
+        setSelectedId(prev => (list.some(it => it.id === prev) ? prev : (list[0]?.id ?? '')));
+      }
+    } catch {
+      // Keep previous list on transient network error.
+    } finally {
+      setLoading(false);
+    }
+  }, [ctx, sessionId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  return { items, loading, enabled, selectedId, setSelectedId, refresh };
+}
+
+function resolveActiveEntry(items, selectedId) {
+  return items.find(it => it.id === selectedId) ?? items[0] ?? null;
+}
+
+function WalkthroughBody({ enabled, active, onOpenFilePath, onOpenLink, workspaceCwd, PlanDocument, articleRef, labels, t }) {
+  if (!enabled) {
+    return <div className="dbp-status" role="status"><p>{t('wtDisabled')}</p></div>;
+  }
+  if (!active) {
+    return (
+      <div className="dbp-status" role="status">
+        <span className="dbp-status-label">{t('wtEmptyTitle')}</span>
+        <p>{t('wtEmptyHint')}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="dbp-wt-body">
+      <WalkthroughMetaBar entry={active} t={t} />
+      <div className="dbp-wt-facts">
+        <WalkthroughFileChips files={active.files} onOpenFile={onOpenFilePath} t={t} />
+        <WalkthroughCommands commands={active.commands} t={t} />
+      </div>
+      {PlanDocument && (
+        <PlanDocument
+          key={active.id}
+          articleRef={articleRef}
+          markdown={active.summaryMarkdown}
+          visible
+          openFile={onOpenLink}
+          scrollToFragment={() => false}
+          workspaceCwd={workspaceCwd}
+          codeLabels={labels.codeLabels}
+          mermaidLabels={labels.mermaidLabels}
+          previewLabels={labels.previewLabels}
+          tableLabel={t('table')}
+          footnotesLabel={t('footnotes')}
+          fileErrorLabel={t('fileUnavailable')}
+        />
+      )}
+    </div>
+  );
+}
+
+function useWalkthroughActions(betterSidebar, sessionId, active) {
+  const [copied, setCopied] = useState(false);
+
+  const openFilePath = useCallback((relPath) => {
+    if (relPath && sessionId && typeof betterSidebar?.openFile === 'function') {
+      betterSidebar.openFile({ sessionId }, relPath);
+    }
+  }, [betterSidebar, sessionId]);
+
+  const openWorkspaceLink = useCallback((link) => {
+    if (!link?.path || !sessionId || typeof betterSidebar?.openFile !== 'function') return;
+    const opts = link.line !== undefined ? { line: link.line, lineEnd: link.lineEnd } : undefined;
+    betterSidebar.openFile({ sessionId }, link.path, opts);
+  }, [betterSidebar, sessionId]);
+
+  const onCopy = useCallback(() => {
+    const md = buildWalkthroughExportMarkdown(active);
+    if (!md || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(md).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1400);
+    }).catch(() => undefined);
+  }, [active]);
+
+  return { copied, openFilePath, openWorkspaceLink, onCopy };
+}
+
+export function WalkthroughTabView({
+  ctx,
+  sessionId,
+  betterSidebar,
+  workspaceCwd,
+  PlanDocument,
+  installPlanStyles,
+  labels,
+  t,
+}) {
+  installPlanStyles?.();
+  const data = useWalkthroughData(ctx, sessionId);
+  const articleRef = useRef(null);
+  const active = useMemo(() => resolveActiveEntry(data.items, data.selectedId), [data.items, data.selectedId]);
+  const actions = useWalkthroughActions(betterSidebar, sessionId, active);
+
+  return (
+    <section className="dbp-preview dbp-wt-view" aria-label={t('wtTabTitle')}>
+      <WalkthroughToolbar
+        items={data.items}
+        selectedId={active?.id ?? ''}
+        onSelect={data.setSelectedId}
+        onRefresh={data.refresh}
+        onCopy={actions.onCopy}
+        copied={actions.copied}
+        loading={data.loading}
+        t={t}
+      />
+      <WalkthroughBody
+        enabled={data.enabled}
+        active={active}
+        onOpenFilePath={actions.openFilePath}
+        onOpenLink={actions.openWorkspaceLink}
+        workspaceCwd={workspaceCwd}
+        PlanDocument={PlanDocument}
+        articleRef={articleRef}
+        labels={labels}
+        t={t}
+      />
+    </section>
+  );
+}
+
+function WalkthroughIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3 4h10M3 8h7M3 12h5m4.5-1.5 1.25 1.25L15 9.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function registerWalkthroughTab(scope, betterSidebar, deps) {
+  if (typeof betterSidebar?.registerTab !== 'function') {
+    return () => { /* Better Sidebar registerTab unavailable. */ };
+  }
+  const t = scope.locale.bind(deps.locale);
+  const labels = {
+    codeLabels: deps.buildCodeLabels(t),
+    mermaidLabels: deps.buildMermaidLabels(t),
+    previewLabels: deps.buildPreviewLabels(t),
+  };
+  const dispose = betterSidebar.registerTab({
+    id: WALKTHROUGH_TAB_ID,
+    kind: WALKTHROUGH_TAB_ID,
+    title: () => t('wtTabTitle'),
+    description: () => t('wtTabDesc'),
+    icon: WalkthroughIcon,
+    single: true,
+    render: (tabProps) => {
+      const sessionId = tabProps?.sessionId ?? tabProps?.scope?.sessionId ?? '';
+      const cwd = deps.sessionCwdOf(scope, sessionId);
+      return (
+        <PluginErrorBoundary
+          resetKey={sessionId}
+          surfaceId="better-plan:walkthrough"
+          labels={readPreviewFailureLabels(t)}
+        >
+          <WalkthroughTabView
+            ctx={scope}
+            sessionId={sessionId}
+            betterSidebar={betterSidebar}
+            workspaceCwd={cwd}
+            PlanDocument={deps.PlanDocument}
+            installPlanStyles={deps.installPlanStyles}
+            labels={labels}
+            t={t}
+          />
+        </PluginErrorBoundary>
+      );
+    },
+  });
+  return () => {
+    if (typeof dispose === 'function') dispose();
+  };
+}

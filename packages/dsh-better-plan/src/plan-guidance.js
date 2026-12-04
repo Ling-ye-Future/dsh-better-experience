@@ -17,6 +17,7 @@ export const DEFAULT_PLAN_GUIDANCE = [
   '  5. `## Proposed Changes`: group by `### <Subsystem>`, and break work down per file with action-prefixed headings such as `#### [MODIFY] [filename](relative/path#L10-L25)`, `#### [NEW] [filename](relative/path)`, or `#### [DELETE] [filename](relative/path)`. Prefer verified workspace-relative paths or workspace `file://` URLs with line anchors when inspected.',
   '  6. `## Verification Plan`: separate `### Automated Tests` (exact commands and expected checks) from `### Manual Verification` (step-by-step acceptance checks).',
   '  7. Use `$...$` / `$$...$$` LaTeX math only for genuine formulas or complexity expressions.',
+  '  8. **In-Place Plan Revision & Reuse**: When revising a plan within the same planning cycle (e.g., after inline review comments or user feedback), evolve the previous plan in place—preserving agreed goals, decisions, and unchanged sections while updating only the affected parts. Submit the revised Markdown directly via `exit_plan_mode` rather than creating duplicate workspace plan files (such as `plan-v2.md` or `plan_revised.md`). If the user explicitly asked to save a plan file in the workspace, overwrite that same file path on revisions instead of creating new files.',
 ].join('\n');
 
 export function buildPlanGuidance(customGuidance = '') {

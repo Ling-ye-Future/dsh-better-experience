@@ -101,6 +101,25 @@
     "grillPendingSuffix": "（待生效）",
     "grillToggleFailed": "模式切换失败",
     "grillPlanUnsupported": "当前预设不支持 /plan",
-    "grillPlanUnsupportedFallback": "当前预设不含 /plan，已单开 Grill"
+    "grillPlanUnsupportedFallback": "当前预设不含 /plan，已单开 Grill",
+    "planRevisions": "计划版本",
+    "planRevOption": "v{rev}",
+    "planRevLatestOption": "v{rev}（最新）",
+    "planRevCount": "本次规划共 {count} 个修订",
+    "planRevBackToLatest": "返回最新（v{rev}）",
+    "wtTabTitle": "工作轨迹",
+    "wtTabDesc": "每轮实质任务完成后的工作内容总结与客观执行轨迹",
+    "wtSelectTurn": "选择任务轮次",
+    "wtTurnOption": "第 {turn} 轮 · {title}",
+    "wtCopyMarkdown": "复制 Markdown",
+    "wtRefresh": "刷新",
+    "wtRefreshing": "刷新中…",
+    "wtLinkedPlan": "关联计划：{title} (v{rev})",
+    "wtToolCalls": "{count} 次工具调用",
+    "wtFilesHeading": "变更文件（{count}）",
+    "wtCommandsHeading": "命令与验证（{count}）",
+    "wtEmptyTitle": "尚无工作轨迹记录",
+    "wtEmptyHint": "完成产生文件改动、命令执行或已批计划落地的实质轮次后，会自动在此生成工作轨迹报告；也可发送 /walkthrough refresh 手动整理。",
+    "wtDisabled": "工作轨迹记录已在 Better Plan 设置中关闭（enableWalkthrough: false）。"
   }
 }

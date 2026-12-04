@@ -481,7 +481,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.match(enHtml, />Documents &amp; Workspace</);
   assert.match(enHtml, />Context &amp; Notifications</);
   assert.match(enHtml, /Requires Better Sidebar/);
-  assert.match(enHtml, /Antigravity-style \/grill-me decision-tree interviewing/);
+  assert.match(enHtml, /Antigravity-style \/grill-me interviewing/);
 
   // 5. Localized buildWorkbenchOpener error strings (zh & en) + subTab navigation
   const missingSbZh = exportsObj.buildWorkbenchOpener({}, 's1', { current: null }, k => zh.ui[k]);

@@ -13,6 +13,10 @@
     "packages/dsh-better-shared/src/host.js",
     "packages/dsh-better-shared/src/workspace-path.js",
     "packages/dsh-better-plan/src/grill-policy.js",
-    "packages/dsh-better-plan/src/grill-host.js"
+    "packages/dsh-better-plan/src/grill-host.js",
+    "packages/dsh-better-plan/src/plan-store.js",
+    "packages/dsh-better-plan/src/work-trail.js",
+    "packages/dsh-better-plan/src/walkthrough-guidance.js",
+    "packages/dsh-better-plan/src/plan-trail-routes.js"
   ]
 }

@@ -101,6 +101,25 @@
     "grillPendingSuffix": " (pending)",
     "grillToggleFailed": "Failed to switch mode",
     "grillPlanUnsupported": "Current preset lacks /plan",
-    "grillPlanUnsupportedFallback": "Preset lacks /plan; enabled Grill"
+    "grillPlanUnsupportedFallback": "Preset lacks /plan; enabled Grill",
+    "planRevisions": "Plan revision",
+    "planRevOption": "v{rev}",
+    "planRevLatestOption": "v{rev} (latest)",
+    "planRevCount": "{count} revisions in this cycle",
+    "planRevBackToLatest": "Back to latest (v{rev})",
+    "wtTabTitle": "Walkthrough",
+    "wtTabDesc": "Work trajectory & summary reports for completed turns",
+    "wtSelectTurn": "Select turn report",
+    "wtTurnOption": "Turn #{turn} · {title}",
+    "wtCopyMarkdown": "Copy Markdown",
+    "wtRefresh": "Refresh",
+    "wtRefreshing": "Refreshing…",
+    "wtLinkedPlan": "Plan: {title} (v{rev})",
+    "wtToolCalls": "{count} tool calls",
+    "wtFilesHeading": "Changed files ({count})",
+    "wtCommandsHeading": "Commands & checks ({count})",
+    "wtEmptyTitle": "No work trajectory yet",
+    "wtEmptyHint": "Substantive turns (file changes, command runs, or approved plan execution) automatically record a Walkthrough here. You can also run /walkthrough refresh.",
+    "wtDisabled": "Walkthrough capture is disabled in Better Plan settings (enableWalkthrough: false)."
   }
 }

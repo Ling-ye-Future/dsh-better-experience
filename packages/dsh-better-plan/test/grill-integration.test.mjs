@@ -104,7 +104,7 @@ test('applyGrillAssembly injects Antigravity-aligned interview rules with visual
 });
 
 function createMockHostHarness({ sessionId = 's-1', rawConfig = {} } = {}) {
-  let registeredCmd;
+  const registeredCommands = new Map();
   let registeredProj;
   let assembleHook;
   const routes = new Map();
@@ -122,8 +122,8 @@ function createMockHostHarness({ sessionId = 's-1', rawConfig = {} } = {}) {
 
   const mockCommands = {
     register(def) {
-      registeredCmd = def;
-      return () => {};
+      registeredCommands.set(def.name, def);
+      return () => registeredCommands.delete(def.name);
     },
     async execute(_agent, line) {
       executedCommands.push(line);
@@ -141,7 +141,7 @@ function createMockHostHarness({ sessionId = 's-1', rawConfig = {} } = {}) {
           type: 'command/run',
           data: { commandId: 'cmd-x', name: 'grill-me', args },
         });
-        const res = await registeredCmd.handler({ agent: mockAgent, rawInput: args, attachments: [] });
+        const res = await registeredCommands.get('grill-me').handler({ agent: mockAgent, rawInput: args, attachments: [] });
         grillState = registeredProj.apply(grillState, {
           type: 'command/done',
           data: { commandId: 'cmd-x', kind: res.kind },
@@ -218,7 +218,7 @@ function createMockHostHarness({ sessionId = 's-1', rawConfig = {} } = {}) {
     mockAgent,
     steered,
     executedCommands,
-    getCommand: () => registeredCmd,
+    getCommand: () => registeredCommands.get('grill-me'),
     getAssembleHook: () => assembleHook,
     invokeRoute,
   };
