@@ -13,24 +13,9 @@ export const SUITE_CATEGORIES = ['planning', 'automation', 'workspace', 'context
 
 export const SUITE_MODULES = [
   {
-    entryId: 'exp-better-grill',
-    packageName: '@local/dsh-better-grill',
-    legacyNames: ['@local/dsh-grill-me'],
-    version: pkgVersion('@local/dsh-better-grill', '0.2.3'),
-    category: 'planning',
-    origin: 'new',
-    requiresSidebar: false,
-    titleKey: 'modGrillTitle',
-    descKey: 'modGrillDesc',
-    titleZh: 'Better Grill',
-    titleEn: 'Better Grill',
-    descZh: '移植 Antigravity /grill-me 决策树单题访谈机制，配合套件提供一键开启 P&G 紧凑胶囊开关。',
-    descEn: 'Ports /grill-me decision-tree interviewing and 1-click P&G compact composer capsule.',
-  },
-  {
     entryId: 'exp-better-plan',
     packageName: '@local/dsh-better-plan',
-    version: pkgVersion('@local/dsh-better-plan', '0.1.20'),
+    version: pkgVersion('@local/dsh-better-plan', '0.2.0'),
     category: 'planning',
     origin: 'included',
     requiresSidebar: true,
@@ -38,8 +23,8 @@ export const SUITE_MODULES = [
     descKey: 'modPlanDesc',
     titleZh: 'Better Plan',
     titleEn: 'Better Plan',
-    descZh: '将 DSH 原生计划卡片渲染为右栏 Antigravity 风格文档，支持图表公式、安全跳转与行级审批批注。',
-    descEn: 'Antigravity-style native plan document preview with inline review annotations.',
+    descZh: '集成 Antigravity /grill-me 决策树单题访谈与 P&G 开关，并将 DSH 待审计划渲染为右栏富文档（支持图表公式、安全跳转与行级批注）。',
+    descEn: 'Antigravity-style /grill-me decision-tree interviewing with P&G controls, plus native plan document preview and inline review annotations.',
   },
   {
     entryId: 'exp-preset-collaboration-prompt',

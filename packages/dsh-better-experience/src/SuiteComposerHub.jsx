@@ -110,7 +110,7 @@ export function SuiteComposerHub(props) {
 
   const storeModules = suiteState.modules;
   const grillModEnabled = Array.isArray(storeModules)
-    ? storeModules.some(m => m.packageName === '@local/dsh-better-grill' && m.state !== 'disabled')
+    ? storeModules.some(m => m.packageName === '@local/dsh-better-plan' && m.state !== 'disabled')
     : true;
   const toolkitModEnabled = Array.isArray(storeModules)
     ? storeModules.some(m => m.packageName === '@local/dsh-better-toolkit' && m.state !== 'disabled')
@@ -119,6 +119,7 @@ export function SuiteComposerHub(props) {
     ? storeModules.some(m => (m.packageName === '@local/dsh-better-automation' || m.packageName === '@local/dsh-better-debate') && m.state !== 'disabled')
     : true;
 
+  const [grillConfigEnabled, setGrillConfigEnabled] = useState(true);
   const [boostConfigEnabled, setBoostConfigEnabled] = useState(true);
   const [superviseConfigEnabled, setSuperviseConfigEnabled] = useState(true);
   const [debateConfigEnabled, setDebateConfigEnabled] = useState(true);
@@ -187,6 +188,9 @@ export function SuiteComposerHub(props) {
     postJson(ctx, 'grill-me/api/state', { sessionId })
       .then((d) => {
         if (cancelled || !mountedRef.current) return;
+        if (typeof d.config?.enableGrill === 'boolean') {
+          setGrillConfigEnabled(d.config.enableGrill);
+        }
         if (typeof d.config?.autoExitWithPlan === 'boolean') {
           setAutoExitWithPlan(d.config.autoExitWithPlan);
         }
@@ -218,6 +222,9 @@ export function SuiteComposerHub(props) {
         postJson(ctx, 'grill-me/api/state', { sessionId })
           .then((d) => {
             if (!mountedRef.current) return;
+            if (typeof d.config?.enableGrill === 'boolean') {
+              setGrillConfigEnabled(d.config.enableGrill);
+            }
             if (typeof d.config?.autoExitWithPlan === 'boolean') {
               setAutoExitWithPlan(d.config.autoExitWithPlan);
             }
@@ -321,7 +328,7 @@ export function SuiteComposerHub(props) {
 
   if (!sessionId || !showHub) return null;
 
-  const canGrill = grillModEnabled;
+  const canGrill = grillModEnabled && grillConfigEnabled;
   const canBoost = toolkitModEnabled && boostConfigEnabled;
   const canSupervise = automationModEnabled && superviseConfigEnabled;
   const canDebate = automationModEnabled && debateConfigEnabled;

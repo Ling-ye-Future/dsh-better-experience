@@ -304,9 +304,10 @@ test('client uses one native plan kind and releases it on unload', () => {
   assert.equal(mountResult.type.canOpen(child), true);
   assert.equal(mountResult.type.canOpen(temp), true);
   assert.equal(mountResult.type.canOpen('dsh-resource://file/session/README.md'), false);
-  // Body, title, and the Chat fence layer: Chat shares the preview contract with plans.
-  assert.equal(mountResult.slots.size, 3);
+  // Body, title, the Chat fence layer, and the composer P&G capsule.
+  assert.equal(mountResult.slots.size, 4);
   assert.ok(mountResult.slots.has('conversation.chat.markdown.fence'));
+  assert.ok(mountResult.slots.has('conversation.input.right'));
   assert.equal(mountResult.type.title(), 'Implementation plan');
   mountResult.dispose();
   assert.equal(mountResult.type.id, nativeId);
@@ -315,9 +316,9 @@ test('client uses one native plan kind and releases it on unload', () => {
   for (const options of [{ present: false }, { native: 'another-plan' }, { native: null }]) {
     const inactive = mount(options);
     assert.notEqual(inactive.type?.id, pluginId);
-    // Without the native plan type only the Chat fence layer registers, and a
-    // composition without slots registers nothing at all.
-    assert.equal(inactive.slots.size, options.present === false ? 0 : 1);
+    // Without the native plan type, the Chat fence layer and composer P&G capsule still register,
+    // and a composition without slots registers nothing at all.
+    assert.equal(inactive.slots.size, options.present === false ? 0 : 2);
     inactive.dispose();
     assert.equal(inactive.slots.size, 0);
   }
@@ -347,9 +348,10 @@ test('registers enhanced preview only for compatible Better Sidebar services', (
     const inactive = mount({ sidebar });
     assert.equal(inactive.type.id, nativeId, label);
     // An incompatible Better Sidebar removes the plan preview only; the Chat
-    // fence layer never depends on the sidebar service.
-    assert.equal(inactive.slots.size, 1, label);
+    // fence layer and composer P&G capsule never depend on the sidebar service.
+    assert.equal(inactive.slots.size, 2, label);
     assert.ok(inactive.slots.has('conversation.chat.markdown.fence'), label);
+    assert.ok(inactive.slots.has('conversation.input.right'), label);
     inactive.dispose();
   }
 });
@@ -358,11 +360,11 @@ test('takes over a late native plan exactly once and stops watching on unload', 
   for (const native of [null, 'another-plan']) {
     const waiting = mount({ native });
     assert.equal(waiting.type?.id, native ?? undefined);
-    assert.equal(waiting.slots.size, 1);
+    assert.equal(waiting.slots.size, 2);
     waiting.showNativePlan();
     assert.equal(waiting.type?.id, pluginId);
     assert.equal(waiting.registrations, 1);
-    assert.equal(waiting.slots.size, 3);
+    assert.equal(waiting.slots.size, 4);
     waiting.dispose();
     assert.equal(waiting.type?.id, nativeId);
     assert.equal(waiting.slots.size, 0);

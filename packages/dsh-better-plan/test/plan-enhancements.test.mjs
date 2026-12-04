@@ -241,7 +241,7 @@ test('host plugin injects tiered Antigravity structure guidance only while Plan 
 
   const ctx = {
     inject(deps, cb) {
-      assert.deepEqual(deps, ['systemPrompt']);
+      if (!deps.includes('systemPrompt')) return;
       cb({
         on(event, fn) {
           assert.equal(event, 'system-prompt/assemble');

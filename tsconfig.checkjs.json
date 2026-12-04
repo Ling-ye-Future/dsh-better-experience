@@ -12,6 +12,7 @@
     "packages/dsh-better-shared/src/client.js",
     "packages/dsh-better-shared/src/host.js",
     "packages/dsh-better-shared/src/workspace-path.js",
-    "packages/dsh-better-grill/src/host.js"
+    "packages/dsh-better-plan/src/grill-policy.js",
+    "packages/dsh-better-plan/src/grill-host.js"
   ]
 }

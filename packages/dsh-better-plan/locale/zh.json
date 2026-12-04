@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "计划预览增强",
-    "description": "在 Better Sidebar 中以 Antigravity 风格文档阅读 DSH 计划（支持 Mermaid、公式、语法高亮、动作徽章与工作区安全链接），可对待审计划的段落批注，并按任务复杂度提供计划结构引导；声明式 ui-preview 预览在计划与聊天中显示为同一块。需要 Better Sidebar 0.32.1 或更高版本（不含预发行版），审批仍使用 DSH 原生控件。"
+    "title": "计划规划与澄清访谈",
+    "description": "集成 Antigravity 风格 /grill-me 决策树澄清访谈与 P&G 组合开关，并在 Better Sidebar 中以文档视图阅读和批注 DSH 计划（支持交互式流程图、Mermaid、公式、语法高亮、动作徽章与工作区安全链接），声明式 ui-preview 与 flow-diagram 预览在计划与聊天中保持一致。侧栏计划文档预览需要 Better Sidebar 0.32.1 或更高版本（不含预发行版）；/grill-me 与聊天围栏可独立运行，审批仍使用 DSH 原生控件。"
   },
   "ui": {
     "previewFailureTitle": "预览未能正常显示",
@@ -86,6 +86,21 @@
     "annotationDiagram": "Mermaid 图表",
     "annotationFlowDiagram": "交互式流程图",
     "annotationCell": "单元格",
-    "annotationMath": "公式"
+    "annotationMath": "公式",
+    "grillComboLabel": "P&G",
+    "grillComboTitleOn": "联合协作已开启（Plan + Grill-Me）— 点击同时关闭",
+    "grillComboTitleOff": "一键同时启用 /plan 与 /grill-me 深度澄清规划",
+    "grillPlanLabel": "Plan",
+    "grillPlanTitleOn": "计划模式已开启 — 点击关闭 (/plan off)",
+    "grillPlanTitleOff": "点击启用计划模式 (/plan)",
+    "grillLabel": "Grill",
+    "grillTitleOn": "深度访谈澄清已开启 — 点击关闭 (/grill-me off)",
+    "grillTitleOff": "点击启用深度访谈澄清 (/grill-me)",
+    "grillMoreTitle": "展开细分模式开关（单开 Plan 或 Grill）",
+    "grillMenuHeading": "细分协作开关",
+    "grillPendingSuffix": "（待生效）",
+    "grillToggleFailed": "模式切换失败",
+    "grillPlanUnsupported": "当前预设不支持 /plan",
+    "grillPlanUnsupportedFallback": "当前预设不含 /plan，已单开 Grill"
   }
 }

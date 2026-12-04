@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -11,7 +12,6 @@ const budgets = {
   automation: [225_000, 430_000],
   experience: [3_350_000, 85_000],
   git: [210_000, 350_000],
-  grill: [25_000, 30_000],
   latex: [1_180_000, 140_000],
   notice: [40_000, 10_000],
   plan: [1_700_000, 550_000],
@@ -100,7 +100,11 @@ async function checkSource() {
     maxBuffer: 8 * 1024 * 1024,
   });
   const files = [...new Set(stdout.split('\0').filter(Boolean))].sort();
-  const locales = new Set(files.filter(file => /^packages\/[^/]+\/locale\/(?:en|zh)\.json$/.test(file)).map(path.posix.dirname));
+  const locales = new Set(
+    files
+      .filter(file => /^packages\/[^/]+\/locale\/(?:en|zh)\.json$/.test(file) && existsSync(path.join(repoRoot, file)))
+      .map(path.posix.dirname),
+  );
   if (!locales.size) throw new Error('No tracked or pending locales found');
   const errors = [];
   for (const dir of locales) {

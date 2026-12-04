@@ -75,7 +75,7 @@ await mkdir(distDir, { recursive: true });
 await rm(suiteNodeModules, { recursive: true, force: true });
 await mkdir(suiteNodeModules, { recursive: true });
 
-// Pack all 10 standalone tarballs once in parallel straight into dist/, then extract into suite/node_modules!
+// Pack all 9 standalone tarballs once in parallel straight into dist/, then extract into suite/node_modules!
 const packedResults = await Promise.all(
   SUBPACKAGE_DIRS.map(async (dirName) => {
     const pkgDir = path.join(repoRoot, 'packages', dirName);
@@ -116,11 +116,6 @@ const outDoc = new YAML.Document([
         id: 'exp-better-sidebar',
         name: 'dsh-better-sidebar',
         disabled: guardForModule('dsh-better-sidebar', 'exp-better-sidebar'),
-      },
-      {
-        id: 'exp-better-grill',
-        name: '@local/dsh-better-grill',
-        disabled: guardForModule('@local/dsh-better-grill', 'exp-better-grill', ['@local/dsh-grill-me']),
       },
       {
         id: 'exp-better-toolkit',
@@ -192,7 +187,7 @@ const outDoc = new YAML.Document([
 
 outDoc.commentBefore = [
   ` @local/dsh-better-experience aggregate bundle patch (v${suitePkg.version})`,
-  ' Mounts all 13 included experience modules plus the suite status overview & composer hub,',
+  ' Mounts all 12 included experience modules plus the suite status overview & composer hub,',
   ' with automatic double-mount guards when any module (current or legacy ID) is already active standalone.',
 ].join('\n');
 

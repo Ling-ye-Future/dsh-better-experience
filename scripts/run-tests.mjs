@@ -69,7 +69,6 @@ const SUITES = [
     testSubdir: 'tests',
     suffix: '.test.mjs',
   },
-  { name: 'dsh-better-grill', dir: 'dsh-better-grill', testSubdir: 'test', suffix: '.test.mjs' },
   { name: 'dsh-better-view', dir: 'dsh-better-view', testSubdir: 'test', suffix: '.test.mjs' },
   { name: 'dsh-better-latex', dir: 'dsh-better-latex', testSubdir: 'test', suffix: '.test.mjs', typecheck: true },
   { name: 'dsh-better-plan', dir: 'dsh-better-plan', testSubdir: 'test', suffix: '.test.mjs' },

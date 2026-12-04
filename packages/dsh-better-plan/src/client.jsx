@@ -15,6 +15,7 @@ import { isUiPreviewLanguage } from './ui-preview-spec.js';
 import { buildPreviewLabels } from './ui-preview-labels.js';
 import { UiPreviewBlock, useParsedUiPreview } from './ui-preview-ui.jsx';
 import { registerChatFences } from './client-chat-fence.jsx';
+import { registerGrillCapsule } from './client-grill.jsx';
 import {
   loadFlowChunk,
   loadMathChunk,
@@ -692,6 +693,7 @@ export function apply(ctx) {
   ctx.inject(['slots', 'locale'], (scope) => {
     scope.effect(() => scope.locale.register(locale, { en: en.ui, zh: zh.ui }), 'better-plan: dictionaries');
     scope.effect(() => registerChatFences(scope, locale, installPlanStyles), 'better-plan: chat fence layers');
+    scope.effect(() => registerGrillCapsule(scope, locale), 'better-plan: grill composer capsule');
   });
 
   // No static import or second Better Sidebar installation; a missing/disabled

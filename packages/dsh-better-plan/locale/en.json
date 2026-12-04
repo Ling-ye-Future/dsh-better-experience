@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Better plan preview",
-    "description": "Read DSH plans in an Antigravity-style document view in Better Sidebar, with paragraph comments on active reviews, graded plan-mode structure guidance, and declarative ui-preview drafts shared with Chat. Requires Better Sidebar 0.32.1 or later (excluding prereleases); approval still uses the native DSH controls."
+    "title": "Better plan & grill",
+    "description": "Antigravity-style /grill-me decision-tree interviewing with P&G composer controls, plus Better Sidebar plan previews (Mermaid, Flow Diagrams, math, syntax highlighting, workspace links), inline plan comments, tiered plan-mode structure guidance, and declarative ui-preview drafts shared with Chat. Plan document preview requires Better Sidebar 0.32.1 or later (excluding prereleases); /grill-me and chat fences work without it."
   },
   "ui": {
     "previewFailureTitle": "Preview couldn’t render",
@@ -86,6 +86,21 @@
     "annotationDiagram": "Mermaid diagram",
     "annotationFlowDiagram": "Flow diagram",
     "annotationCell": "Cell",
-    "annotationMath": "Formula"
+    "annotationMath": "Formula",
+    "grillComboLabel": "P&G",
+    "grillComboTitleOn": "Plan + Grill-Me active — click to turn both off",
+    "grillComboTitleOff": "One-click enable both /plan and /grill-me",
+    "grillPlanLabel": "Plan",
+    "grillPlanTitleOn": "Plan mode active — click to turn off (/plan off)",
+    "grillPlanTitleOff": "Click to enable Plan mode (/plan)",
+    "grillLabel": "Grill",
+    "grillTitleOn": "Grill-Me interview mode active — click to turn off (/grill-me off)",
+    "grillTitleOff": "Click to enable Grill-Me interview mode (/grill-me)",
+    "grillMoreTitle": "Open individual Plan / Grill switches",
+    "grillMenuHeading": "Collaboration Modes",
+    "grillPendingSuffix": " (pending)",
+    "grillToggleFailed": "Failed to switch mode",
+    "grillPlanUnsupported": "Current preset lacks /plan",
+    "grillPlanUnsupportedFallback": "Preset lacks /plan; enabled Grill"
   }
 }

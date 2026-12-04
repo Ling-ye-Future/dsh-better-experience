@@ -11,7 +11,6 @@ export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const distDir = path.join(repoRoot, 'dist');
 
 export const SUBPACKAGE_DIRS = [
-  'dsh-better-grill',
   'dsh-better-view',
   'dsh-better-latex',
   'dsh-better-plan',

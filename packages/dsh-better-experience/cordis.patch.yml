@@ -1,14 +1,11 @@
-# @local/dsh-better-experience aggregate bundle patch (v0.3.7)
-# Mounts all 13 included experience modules plus the suite status overview & composer hub,
+# @local/dsh-better-experience aggregate bundle patch (v0.3.8)
+# Mounts all 12 included experience modules plus the suite status overview & composer hub,
 # with automatic double-mount guards when any module (current or legacy ID) is already active standalone.
 
 - insert:
     - id: exp-better-sidebar
       name: dsh-better-sidebar
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-sidebar'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === 'dsh-better-sidebar' && e.options.disabled !== true); })()"
-    - id: exp-better-grill
-      name: "@local/dsh-better-grill"
-      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-grill'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-grill', '@local/dsh-grill-me'].includes(e.options.name) && e.options.disabled !== true); })()"
     - id: exp-better-toolkit
       name: "@local/dsh-better-toolkit"
       disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'exp-better-toolkit'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => ['@local/dsh-better-toolkit', '@local/dsh-agent-toolkit'].includes(e.options.name) && e.options.disabled !== true); })()"
