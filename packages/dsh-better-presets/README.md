@@ -19,6 +19,7 @@
 ## 使用边界
 
 - 主代理按 Host 提供的身份和权限决定是否委派。委派时先写清目标、可写范围、停手条件和回报证据，再由主代理独立验收。预设不扩大工具权限或子代理边界。
+- 与 [Better Plan（源码仓库）](../dsh-better-plan/README.md) 协同：当会话启用 `/grill-me`（或 `P&G`）时，预设的澄清阶段自动让位给 `/grill-me` 的单题决策树节奏，并与之共用风险分级跳过规则；重要视觉改版或布局取舍优先使用内联 `ui-preview` / `flow-diagram` 预览块。未安装 Better Plan 时，本预设的独立澄清与原生 `/plan` 审批仍可完整工作。
 - 聊天里表示同意不代替 DSH 原生计划审批；预设也不会自动开启访谈、启动协作线程或配置巡检。后者使用 [Better Automation（源码仓库）](../dsh-better-automation/README.md)。
 
 ## 开发与验证

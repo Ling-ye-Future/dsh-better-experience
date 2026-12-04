@@ -90,10 +90,12 @@ test('applyGrillAssembly injects Antigravity-aligned interview rules with visual
   assert.equal(assembly.sections.length, 4);
   assert.equal(assembly.sections[2].name, GRILL_SECTION_NAME);
   assert.match(assembly.sections[2].text, /questions\.length === 1/);
+  assert.match(assembly.sections[2].text, /takes precedence over any preset clarification/i);
   assert.match(assembly.sections[2].text, /\(Recommended\)/);
   assert.match(assembly.sections[2].text, /ui-preview/);
   assert.match(assembly.sections[2].text, /flow-diagram/);
   assert.match(assembly.sections[2].text, /skips a question/i);
+  assert.match(assembly.sections[2].text, /skipping is NOT consent/i);
   assert.match(assembly.sections[2].text, /without a task description/i);
   assert.match(assembly.sections[2].text, /Plan Mode is simultaneously active/);
   assert.match(assembly.sections[2].text, /Prefer concise Chinese labels\./);

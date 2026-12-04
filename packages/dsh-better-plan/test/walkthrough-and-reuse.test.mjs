@@ -16,6 +16,7 @@ import {
   normalizeSafeSessionId,
 } from '../src/host.js';
 import { DEFAULT_PLAN_GUIDANCE } from '../src/plan-guidance.js';
+import { extractPtcExitPlanMarkdown } from '../src/plan-ptc-extract.js';
 import en from '../locale/en.json' with { type: 'json' };
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,6 +35,39 @@ test('plan guidance requires in-place plan revision reuse and forbids duplicate 
   assert.match(DEFAULT_PLAN_GUIDANCE, /duplicate workspace plan files/i);
 });
 
+test('PTC run_code exit_plan_mode extracts plan markdown (string / array / identifier) and records revisions', async (ctxTest) => {
+  const BS = String.fromCharCode(92);
+  const DQ = String.fromCharCode(34);
+  const NL = String.fromCharCode(10);
+  const direct = 'return await tools.exit_plan_mode({ plan: ' + DQ + '# Auth Upgrade' + BS + 'n' + BS + 'nv2 revised' + DQ + ' })';
+  assert.equal(extractPtcExitPlanMarkdown(direct), '# Auth Upgrade' + NL + NL + 'v2 revised');
+
+  const inlineArray = 'return await tools.exit_plan_mode({ plan: [' + DQ + '# Auth Upgrade' + DQ + ', ' + DQ + '' + DQ + ', ' + DQ + 'v3 in place' + DQ + '] })';
+  assert.equal(extractPtcExitPlanMarkdown(inlineArray), '# Auth Upgrade' + NL + NL + 'v3 in place');
+
+  const viaIdentifier = 'const plan = ' + DQ + '# Auth Upgrade' + BS + 'n' + BS + 'nv4 id' + DQ + ';' + NL + 'return await tools.exit_plan_mode({ plan });';
+  assert.equal(extractPtcExitPlanMarkdown(viaIdentifier), '# Auth Upgrade' + NL + NL + 'v4 id');
+
+  // Integration: two run_code exits in the same cycle produce v1/v2 under one cycle.
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dsh-ptc-plan-'));
+  ctxTest.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createPlanStore({ storeDir: dir });
+  const tracker = createWorkTrailTracker({ store, isWalkthroughEnabled: () => true });
+  const session = { header: { id: 'sess-ptc', cwd: '/workspace/demo' } };
+  await tracker.observeSessionEvent(session, { type: 'turn/start', data: { turn: 1 } });
+  await tracker.observeSessionEvent(session, {
+    type: 'tool/call',
+    data: { callId: 'ptc-1', name: 'run_code', args: { code: 'return await tools.exit_plan_mode({ plan: ' + DQ + '# P' + BS + 'n' + BS + 'nv1' + DQ + ' })' } },
+  });
+  await tracker.observeSessionEvent(session, {
+    type: 'tool/call',
+    data: { callId: 'ptc-2', name: 'run_code', args: { code: 'return await tools.exit_plan_mode({ plan: [' + DQ + '# P' + DQ + ', ' + DQ + '' + DQ + ', ' + DQ + 'v2' + DQ + '] })' } },
+  });
+  await tracker.observeSessionEvent(session, { type: 'plan/mode', data: { active: false } });
+  const afterPtc = await store.load('sess-ptc');
+  assert.equal(afterPtc.planCycles.length, 1);
+  assert.deepEqual(afterPtc.planCycles[0].revisions.map(r => [r.rev, r.callId]), [[1, 'ptc-1'], [2, 'ptc-2']]);
+});
 test('walkthrough guidance injects only outside Plan Mode and respects enableWalkthrough', () => {
   const normal = { sections: [{ name: 'core', text: 'base' }] };
   assert.equal(applyWalkthroughGuidance(normal, { enabled: false }), false);

@@ -24,8 +24,24 @@ test('dsh-better-presets cordis.patch.yml parses cleanly and defines collaborati
   const plugins = row.getIn(['config', 'plugins'])?.items ?? [];
   const personaPrefix = plugins[0]?.getIn?.(['config', 'prefix']);
   assert.equal(typeof personaPrefix, 'string');
-  assert.match(personaPrefix, /未挂载 `dispatch_ledger`/);
-  assert.match(personaPrefix, /不得因未挂载账本工具而拒绝委派/);
+  // Baseline before refactor was 5432 chars; keep a strict upper guard against prompt bloat.
+  assert.ok(personaPrefix.length < 3900, `Expected compact persona prefix (< 3900 chars), got ${personaPrefix.length}`);
+  assert.doesNotMatch(personaPrefix, /dispatch_ledger|team_task_list|parent_mandate|steer header/);
+  assert.match(personaPrefix, /<grill_me_mode>/);
+  assert.match(personaPrefix, /grill-me:policy/);
+  assert.match(personaPrefix, /不可逆风险.*不视为同意|跳过.*不视为同意/);
+  assert.match(personaPrefix, /```ui-preview```/);
+  assert.match(personaPrefix, /```flow-diagram```/);
+
+  const planningGroup = plugins.find(p => p?.get?.('id') === 'planning');
+  const planModePlugin = planningGroup?.get?.('config')?.items?.find(p => p?.get?.('id') === 'plan-mode');
+  const planSection = planModePlugin?.getIn?.(['config', 'section']);
+  assert.equal(typeof planSection, 'string');
+  assert.match(planSection, /你当前处于计划模式/);
+  assert.match(planSection, /tools\.exit_plan_mode\(\{ plan \}\)/);
+  assert.match(planSection, /run_code/);
+  assert.match(planSection, /tools\.todo_write/);
+  assert.match(planSection, /\/plan off/);
 
   const skillPlugin = plugins.find(p => p?.get?.('id') === 'skill-filesystem');
   assert.ok(skillPlugin, 'Expected skill-filesystem plugin entry for dynamic user/project skills');

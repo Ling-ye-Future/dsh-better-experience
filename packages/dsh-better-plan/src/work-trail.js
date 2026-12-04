@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { detectGateToolInEvent } from '@local/dsh-better-shared/host';
+import { extractPtcExitPlanMarkdown } from './plan-ptc-extract.js';
 
 const WRITE_TOOLS = new Set(['write_file', 'write', 'create_file']);
 const EDIT_TOOLS = new Set(['edit_file', 'edit', 'apply_patch', 'multi_edit', 'replace_in_file']);
@@ -134,6 +135,7 @@ function extractAssistantText(event) {
 
 /**
  * Extract plan markdown directly submitted to `exit_plan_mode`.
+ * Handles both the direct tool/call shape and the PTC `run_code` shape.
  * @param {any} event
  */
 function extractExitPlanMarkdown(event) {
@@ -141,6 +143,10 @@ function extractExitPlanMarkdown(event) {
   const args = event?.data?.args ?? event?.data?.input ?? {};
   if (name === 'exit_plan_mode' && typeof args?.plan === 'string' && args.plan.trim()) {
     return args.plan.trim();
+  }
+  if (name === 'run_code') {
+    if (typeof args?.plan === 'string' && args.plan.trim()) return args.plan.trim();
+    return extractPtcExitPlanMarkdown(String(args?.code ?? ''));
   }
   return '';
 }
