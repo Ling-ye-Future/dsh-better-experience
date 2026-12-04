@@ -857,6 +857,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     getSyncSessionOrchestration,
     hasClusterSubscribers,
     publishOrchestrationCluster,
+    hasPendingColdDiscovery: sessionId => pendingColdDiscoverySessions.has(sessionId),
     scheduleClusterRefresh,
     clearClusterRefreshTimers,
     resolveDebateSnapshotAcrossCluster,

@@ -269,7 +269,27 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.ok(registeredCommands.has('debate'));
     assert.ok(registeredCommands.has('supervise'));
     assert.ok(registeredRoutes.has('/agents-debate/api/rpc'));
-    assert.ok(registeredRoutes.has('/agents-debate/api/stream'));
+    const streamRoute = registeredRoutes.get('/agents-debate/api/stream');
+    assert.ok(streamRoute);
+    const streamReq = Object.assign(Readable.from([]), {
+      method: 'GET',
+      url: '/agents-debate/api/stream?sessionId=sess-e2e',
+    });
+    const streamRes = Object.assign(new Readable({ read() {} }), {
+      writeHead(status, headers) {
+        assert.equal(status, 200);
+        assert.match(headers['content-type'], /^text\/event-stream/);
+      },
+      write(frame) { frames.push(frame); },
+    });
+    const frames = [];
+    try {
+      streamRoute.handler(streamReq, streamRes);
+      assert.deepEqual(frames, ['data: {"type":"connected","sessionId":"sess-e2e"}\n\n']);
+      assert.equal(streamRes.listenerCount('close'), 1);
+    } finally {
+      streamRes.emit('close');
+    }
     assert.equal(typeof promptHook, 'function');
     const readPluginInterval = async () => {
       const req = Readable.from([Buffer.from(JSON.stringify({ action: 'capsule-state' }))]);

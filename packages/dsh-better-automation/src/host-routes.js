@@ -19,6 +19,7 @@ export function registerHostRoutes(ctx, {
   cancelPendingHandoff,
   buildSessionOrchestration,
   publishOrchestrationCluster,
+  hasPendingColdDiscovery,
   scheduleClusterRefresh,
   resolveDebateSnapshotAcrossCluster,
   listSessionsForOrchestration,
@@ -490,7 +491,7 @@ export function registerHostRoutes(ctx, {
         res.write(`data: ${JSON.stringify({ type: 'connected', sessionId })}\n\n`);
 
         const unsubscribe = sseHub.subscribe(sessionId, res);
-        if (sessionId && pendingColdDiscoverySessions.has(sessionId)) {
+        if (sessionId && hasPendingColdDiscovery(sessionId)) {
           scheduleClusterRefresh(sessionId);
         }
         let closed = false;
