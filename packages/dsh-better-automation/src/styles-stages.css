@@ -45,7 +45,7 @@
 }
 
 .dad-metro-track[data-animated="true"] {
-  stroke-dasharray: 5.5 4.5;
+  stroke-dasharray: 5 4;
   animation: dad-wf-dash 0.92s linear infinite;
 }
 
@@ -66,7 +66,7 @@
 
 .dad-metro-filament[data-animated="true"],
 .dad-syn-filament[data-animated="true"] {
-  stroke-dasharray: 5.5 4.5;
+  stroke-dasharray: 5 4;
   animation: dad-wf-dash 0.92s linear infinite;
 }
 
@@ -436,7 +436,7 @@
 }
 
 .dad-syn-arc[data-animated="true"] {
-  stroke-dasharray: 4.5 5;
+  stroke-dasharray: 5 4;
   animation: dad-wf-dash 0.88s linear infinite;
 }
 

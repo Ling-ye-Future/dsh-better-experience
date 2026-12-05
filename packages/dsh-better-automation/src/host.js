@@ -59,6 +59,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
     supervisorEngine,
     resolveSessionCwd,
     handoffDebateToSession,
+    hasPendingHandoffsForSession,
     flushPendingHandoffsForSession,
     cancelPendingHandoff,
     buildSessionOrchestration,
@@ -95,7 +96,11 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
     const offEvent = ctx.on('session/event', (session, event) => {
       const cfg = getCfg();
       const observed = lineageTracker.observe(session, event, readService(ctx, 'sessions'));
-      if (session?.header?.origin !== 'subagent' && session?.header?.id) {
+      if (
+        session?.header?.origin !== 'subagent'
+        && session?.header?.id
+        && hasPendingHandoffsForSession(session.header.id)
+      ) {
         void flushPendingHandoffsForSession(session.header.id).catch(() => {});
       }
       if (cfg.enableSupervisor) {
@@ -118,7 +123,9 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
             sessionOrchestration: rootSync,
           });
         }
-        scheduleClusterRefresh(observed.rootSessionId);
+        if (!observed.lightweight) {
+          scheduleClusterRefresh(observed.rootSessionId);
+        }
       }
     }, { global: true });
 

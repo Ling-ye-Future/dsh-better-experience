@@ -851,6 +851,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     resolveSessionCwd,
     resolveSessionAgent,
     handoffDebateToSession,
+    hasPendingHandoffsForSession: sid => Boolean(sid && mayHavePendingHandoffs(sid, storageOpts)),
     flushPendingHandoffsForSession,
     cancelPendingHandoff,
     buildSessionOrchestration,

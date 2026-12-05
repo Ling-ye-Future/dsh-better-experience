@@ -67,8 +67,9 @@ function nextLineageEventId(prefix) {
 }
 
 class SessionLineageTracker {
-  constructor(maxEntries = 256) {
+  constructor(maxEntries = 256, { toolPublishThrottleMs = 1500 } = {}) {
     this.maxEntries = maxEntries;
+    this.toolPublishThrottleMs = Math.max(0, Number(toolPublishThrottleMs) || 0);
     /** sessionId -> node */
     this.nodes = new Map();
   }
@@ -104,6 +105,7 @@ class SessionLineageTracker {
         turnCount: 0,
         lastEndReason: '',
         recentTools: [],
+        lastToolPublishAt: 0,
         lastHandoff: null,
         events: [],
         createdAt: header?.createdAt || new Date().toISOString(),
@@ -194,6 +196,7 @@ class SessionLineageTracker {
 
     if (event.type === 'turn/start') {
       node.isTurnActive = true;
+      node.lastToolPublishAt = 0;
       node.turnCount = Number.isSafeInteger(event.data?.turn) ? event.data.turn : node.turnCount + 1;
       if (isSub && rootSessionId) {
         if (node.isSidechat) {
@@ -226,6 +229,7 @@ class SessionLineageTracker {
 
     if (event.type === 'turn/end') {
       node.isTurnActive = false;
+      node.lastToolPublishAt = 0;
       node.lastEndReason = event.data?.reason?.kind || 'normal';
       if (isSub && rootSessionId) {
         const abnormal = ['error', 'blocked', 'max-tokens', 'aborted'].includes(node.lastEndReason);
@@ -267,11 +271,22 @@ class SessionLineageTracker {
 
     if (event.type === 'tool/call') {
       const toolName = String(event.data?.name || event.data?.toolName || '').trim();
+      let tailChanged = false;
       if (toolName) {
+        tailChanged = node.recentTools[node.recentTools.length - 1] !== toolName;
         node.recentTools = [...node.recentTools.filter(t => t !== toolName), toolName].slice(-5);
       }
       const isGateTool = detectGateToolInEvent(event) !== null;
-      return { rootSessionId, shouldPublish: isGateTool };
+      const nowMs = Date.now();
+      if (isGateTool) {
+        node.lastToolPublishAt = nowMs;
+        return { rootSessionId, shouldPublish: true, lightweight: false };
+      }
+      if (tailChanged && nowMs - (node.lastToolPublishAt || 0) >= this.toolPublishThrottleMs) {
+        node.lastToolPublishAt = nowMs;
+        return { rootSessionId, shouldPublish: true, lightweight: true };
+      }
+      return { rootSessionId, shouldPublish: false };
     }
 
     return { rootSessionId, shouldPublish: false };

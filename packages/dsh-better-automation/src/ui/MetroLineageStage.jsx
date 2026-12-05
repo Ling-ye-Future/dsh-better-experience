@@ -166,6 +166,11 @@ const MetroLineageStage = memo(function MetroLineageStage({
               {/* Subagent Option B: Independent Parallel Nested Trapezoid Loops with Station Dot at Exact Center */}
               {subagentGeos.map(({ sub, leftCornerX, rightCornerX, outD, retD }) => {
                 const isArch = sub.kind === 'archive';
+                const isSubLive = Boolean(sub.isLive);
+                const retState = isSubLive
+                  ? sub.visualState
+                  : (sub.isSubErr ? 'critical' : 'muted');
+                const retDashed = Boolean(!isSubLive && (!sub.isCompleted || isArch));
                 return (
                   <g
                     key={`subtrk_${sub.id}`}
@@ -180,17 +185,22 @@ const MetroLineageStage = memo(function MetroLineageStage({
                       role: sub.role,
                       state: sub.visualState,
                       dashed: isArch,
-                      animated: Boolean(sub.isLive),
-                      energized: Boolean(sub.isLive),
+                      animated: isSubLive,
+                      energized: isSubLive,
                       dim: corDim,
+                      extraProps: { 'data-sub-segment': 'outbound' },
                     })}
-                    <path
-                      d={retD}
-                      className="dad-metro-track"
-                      data-role={sub.role}
-                      data-state="muted"
-                      data-dashed={String(!sub.isCompleted || isArch)}
-                    />
+                    {renderNeonTrackPath({
+                      key: `subret_${sub.id}`,
+                      d: retD,
+                      role: sub.role,
+                      state: retState,
+                      dashed: retDashed,
+                      animated: isSubLive,
+                      energized: isSubLive,
+                      dim: corDim,
+                      extraProps: { 'data-sub-segment': 'return' },
+                    })}
                   </g>
                 );
               })}

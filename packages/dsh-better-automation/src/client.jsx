@@ -975,7 +975,10 @@ export function DebateWorkbenchPanel({
   const groupItems = useMemo(() => recentDebates.filter(d => !d.isPatrol), [recentDebates]);
   const autoItems = useMemo(() => recentDebates.filter(d => d.isPatrol), [recentDebates]);
 
-  // Real-time SSE stream
+  const loadOverviewRef = useRef(loadOverview);
+  loadOverviewRef.current = loadOverview;
+
+  // Real-time SSE stream with silent reconnect self-healing
   useEffect(() => {
     if (!sessionId || typeof EventSource === 'undefined') return undefined;
     const url = `${resolveApiUrl('agents-debate/api/stream', betterSidebar)}?sessionId=${encodeURIComponent(sessionId)}`;
@@ -986,12 +989,36 @@ export function DebateWorkbenchPanel({
       return undefined;
     }
 
+    let hasConnectedOnce = false;
+    let sawDisconnect = false;
+    let lastReconnectSyncAt = 0;
+
+    es.onerror = () => {
+      if (hasConnectedOnce) {
+        sawDisconnect = true;
+      }
+    };
+
     es.onmessage = (ev) => {
       if (!mountedRef.current || !ev.data) return;
       let payload;
       try {
         payload = JSON.parse(ev.data);
       } catch {
+        return;
+      }
+
+      if (payload.type === 'connected') {
+        if (!hasConnectedOnce) {
+          hasConnectedOnce = true;
+        } else if (sawDisconnect) {
+          sawDisconnect = false;
+          const now = Date.now();
+          if (now - lastReconnectSyncAt >= 2000) {
+            lastReconnectSyncAt = now;
+            void loadOverviewRef.current?.();
+          }
+        }
         return;
       }
 

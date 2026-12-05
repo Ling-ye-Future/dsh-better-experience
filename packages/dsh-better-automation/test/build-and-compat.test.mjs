@@ -1654,6 +1654,56 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(neonSynHtml, /data-tier="planet"[^>]*data-current-session="true"[^>]*data-energized="true"/);
     assert.match(neonSynHtml, /data-state="muted"[^>]*data-tier="sun"[^>]*data-sun-id="group:grp_conv_done"/);
     assert.match(neonSynHtml, /data-state="live"[^>]*data-tier="sun"[^>]*data-sun-id="group:grp_conv_live"[^>]*data-energized="true"/);
+
+    // Metro subagent trapezoid loop: working subagent animates & energizes BOTH outbound and return tracks symmetrically;
+    // completed subagent keeps solid muted return; errored subagent renders critical dashed return.
+    const subStatesOrch = {
+      main: { id: 'sess-sub-loop', title: '子代理流线验证', isTurnActive: true, turnCount: 2, recentTools: ['run_code'] },
+      sidechats: [],
+      subagents: [
+        { id: 'sub-live-1', parentSession: 'sess-sub-loop', agentPreset: 'research', title: '运行中子代理', isTurnActive: true, turnCount: 1 },
+        { id: 'sub-done-2', parentSession: 'sess-sub-loop', agentPreset: 'coder', title: '已完成子代理', isTurnActive: false, turnCount: 2, lastEndReason: 'normal' },
+        { id: 'sub-err-3', parentSession: 'sess-sub-loop', agentPreset: 'tester', title: '异常子代理', isTurnActive: false, turnCount: 1, lastEndReason: 'error' },
+      ],
+      peerMains: [],
+      canonicalMainSessions: [],
+      events: [],
+    };
+    const subLoopHtml = renderToStaticMarkup(
+      React.createElement(loadedClientModule.DebateWorkbenchPanel, {
+        sessionId: 'sess-sub-loop',
+        defaultOrchMode: 'metro',
+        initialRecentDebates: [],
+        initialSessionOrch: subStatesOrch,
+      }),
+    );
+    assert.match(
+      subLoopHtml,
+      /class="dad-metro-track"[^>]*data-role="subagent"[^>]*data-state="live"[^>]*data-dashed="false"[^>]*data-animated="true"[^>]*data-energized="true"[^>]*data-sub-segment="outbound"/,
+      'Running subagent outbound track must be animated and energized',
+    );
+    assert.match(
+      subLoopHtml,
+      /class="dad-metro-track"[^>]*data-role="subagent"[^>]*data-state="live"[^>]*data-dashed="false"[^>]*data-animated="true"[^>]*data-energized="true"[^>]*data-sub-segment="return"/,
+      'Running subagent right-side return track must be symmetrically animated and energized',
+    );
+    const liveSubFilaments = subLoopHtml.match(/class="dad-metro-filament"[^>]*data-role="subagent"[^>]*data-state="live"[^>]*data-animated="true"/g) || [];
+    assert.equal(liveSubFilaments.length, 2, 'Running subagent must render neon filaments on both outbound and return segments');
+    assert.match(
+      subLoopHtml,
+      /class="dad-metro-track"[^>]*data-role="subagent"[^>]*data-state="muted"[^>]*data-dashed="false"[^>]*data-animated="false"[^>]*data-sub-segment="return"/,
+      'Completed subagent return track must remain solid muted',
+    );
+    assert.match(
+      subLoopHtml,
+      /class="dad-metro-track"[^>]*data-role="subagent"[^>]*data-state="critical"[^>]*data-dashed="true"[^>]*data-animated="false"[^>]*data-sub-segment="return"/,
+      'Errored subagent return track must render critical dashed line',
+    );
+
+    const stagesCss = await readFile(path.join(pkgRoot, 'src', 'styles-stages.css'), 'utf8');
+    assert.match(stagesCss, /\.dad-metro-track\[data-animated="true"\][\s\S]*?stroke-dasharray:\s*5 4;/);
+    assert.match(stagesCss, /\.dad-metro-filament\[data-animated="true"\][\s\S]*?stroke-dasharray:\s*5 4;/);
+    assert.match(stagesCss, /\.dad-syn-arc\[data-animated="true"\][\s\S]*?stroke-dasharray:\s*5 4;/);
   } finally {
     await rm(tmpCwd, { recursive: true, force: true });
   }

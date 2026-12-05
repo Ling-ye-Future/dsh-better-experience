@@ -6,8 +6,9 @@ import test from 'node:test';
 
 import { tailExperimentLog } from '../src/evidence.js';
 import { createHostRuntime, LiveSseHub } from '../src/host.js';
+import { SessionLineageTracker } from '../src/host-session-projection.js';
 import { DebateEngine } from '../src/debate-engine.js';
-import { formatDebateMarkdown } from '../src/storage.js';
+import { formatDebateMarkdown, readPendingHandoffs } from '../src/storage.js';
 import {
   MAX_PENDING_PROMPT_WARNINGS,
   MAX_TURN_COMMANDS_RUN,
@@ -272,6 +273,61 @@ test('DebateEngine emits incremental delta on debate/stream and deduplicates Rou
   } finally {
     engine.disposeAll();
     await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(globalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('SessionLineageTracker throttles lightweight tool/call publishes and resets across turns', async () => {
+  const tracker = new SessionLineageTracker(64, { toolPublishThrottleMs: 40 });
+  const mainSession = { header: { id: 'sess-tool-throttle', origin: 'main', title: '工具节流测试' } };
+
+  const startRes = tracker.observe(mainSession, { type: 'turn/start', data: { turn: 1 } });
+  assert.equal(startRes.shouldPublish, true);
+
+  // First non-gate tool call publishes immediately as lightweight (no disk cluster refresh needed)
+  const firstTool = tracker.observe(mainSession, { type: 'tool/call', data: { name: 'read_file' } });
+  assert.equal(firstTool.shouldPublish, true);
+  assert.equal(firstTool.lightweight, true);
+
+  // Immediate subsequent tool call within throttle window is coalesced (recentTools still updated)
+  const secondTool = tracker.observe(mainSession, { type: 'tool/call', data: { name: 'edit_file' } });
+  assert.equal(secondTool.shouldPublish, false);
+  assert.deepEqual(tracker.nodes.get('sess-tool-throttle')?.recentTools, ['read_file', 'edit_file']);
+
+  // Gate tool bypasses throttle and requests full (non-lightweight) publish
+  const gateTool = tracker.observe(mainSession, { type: 'tool/call', data: { name: 'ask_user_question' } });
+  assert.equal(gateTool.shouldPublish, true);
+  assert.equal(gateTool.lightweight, false);
+
+  // After throttle window elapses, next distinct tool publishes lightweight update again
+  await new Promise(r => setTimeout(r, 50));
+  const afterWindow = tracker.observe(mainSession, { type: 'tool/call', data: { name: 'run_command' } });
+  assert.equal(afterWindow.shouldPublish, true);
+  assert.equal(afterWindow.lightweight, true);
+
+  // Turn end resets lastToolPublishAt so the next turn's first tool publishes immediately
+  tracker.observe(mainSession, { type: 'turn/end', data: { reason: { kind: 'normal' } } });
+  tracker.observe(mainSession, { type: 'turn/start', data: { turn: 2 } });
+  const nextTurnTool = tracker.observe(mainSession, { type: 'tool/call', data: { name: 'grep_search' } });
+  assert.equal(nextTurnTool.shouldPublish, true);
+  assert.equal(nextTurnTool.lightweight, true);
+});
+
+test('Host runtime exposes synchronous hasPendingHandoffsForSession fast-path guard', async () => {
+  const globalDir = await mkdtemp(path.join(os.tmpdir(), 'dad-handoff-guard-'));
+  try {
+    const runtime = createHostRuntime({ sessions: { get: () => null } }, { globalDir });
+    assert.equal(typeof runtime.hasPendingHandoffsForSession, 'function');
+    assert.equal(runtime.hasPendingHandoffsForSession(''), false);
+    // Before cache hydration, guard conservatively returns true so cold pending handoffs are never missed
+    assert.equal(runtime.hasPendingHandoffsForSession('sess-no-pending'), true);
+    await readPendingHandoffs({ globalDir });
+    // After cache hydration with zero queued items, hot-path guard short-circuits synchronously to false
+    assert.equal(runtime.hasPendingHandoffsForSession('sess-no-pending'), false);
+    runtime.clearClusterRefreshTimers();
+    runtime.debateEngine.disposeAll();
+    runtime.supervisorEngine.disposeAll();
+  } finally {
     await rm(globalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
