@@ -6,6 +6,8 @@ import {
   parseMcpToolName,
 } from '../lib/index.js';
 
+const PURPOSE_IDS = ['file-search', 'exec-terminal', 'collab-plan'];
+
 test('parses MCP tool names strictly', () => {
   assert.deepEqual(parseMcpToolName('mcp__github__list_issues'), {
     server: 'github',
@@ -19,22 +21,55 @@ test('parses MCP tool names strictly', () => {
   assert.equal(parseMcpToolName('mcp__broken'), null);
 });
 
-test('classifies built-in tools by Plugin Ownership (L1) and Purpose (L2)', () => {
-  const readCls = classifyTool({ name: 'read_file', description: 'Read a file from disk' });
-  assert.equal(readCls.pluginId, '@deepseek-ai/dsh-tool-fs');
-  assert.equal(readCls.pluginBuiltin, true);
-  assert.equal(readCls.purposeId, 'filesystem');
-
-  const grepCls = classifyTool({ name: 'grep', description: 'Search content using regex' });
-  assert.equal(grepCls.pluginId, '@deepseek-ai/dsh-tool-fs-search');
-  assert.equal(grepCls.purposeId, 'search');
-
-  const bashCls = classifyTool({ name: 'bash', description: 'Execute a shell command' });
-  assert.equal(bashCls.pluginId, '@deepseek-ai/dsh-tool-bash');
-  assert.equal(bashCls.purposeId, 'shell');
+test('collapses every built-in tool into one level-1 group', () => {
+  const names = [
+    'read',
+    'write',
+    'edit',
+    'apply_patch',
+    'read_image',
+    'glob',
+    'grep',
+    'bash',
+    'pwsh',
+    'terminal_open',
+    'job_list',
+    'working_directory',
+    'web_search',
+    'web_fetch',
+    'subagent',
+    'send_message',
+    'list_agents',
+    'team_task_list',
+    'workflow',
+    'todo_write',
+    'get_goal',
+    'ask_user_question',
+    'present',
+    'skill',
+    'schedule_create',
+  ];
+  for (const name of names) {
+    const cls = classifyTool({ name });
+    assert.equal(cls.pluginId, 'dsh-builtin', name + ' should join the built-in group');
+    assert.equal(cls.pluginBuiltin, true);
+    assert.ok(PURPOSE_IDS.includes(cls.purposeId), name + ' has an unknown purpose');
+  }
 });
 
-test('respects explicit runtime plugin metadata and known plugin prefixes', () => {
+test('keeps only three coarse purpose categories for built-in tools', () => {
+  assert.equal(classifyTool({ name: 'read' }).purposeId, 'file-search');
+  assert.equal(classifyTool({ name: 'grep' }).purposeId, 'file-search');
+  assert.equal(classifyTool({ name: 'office_convert' }).purposeId, 'file-search');
+  assert.equal(classifyTool({ name: 'bash' }).purposeId, 'exec-terminal');
+  assert.equal(classifyTool({ name: 'pwsh' }).purposeId, 'exec-terminal');
+  assert.equal(classifyTool({ name: 'job_kill' }).purposeId, 'exec-terminal');
+  assert.equal(classifyTool({ name: 'web_search' }).purposeId, 'collab-plan');
+  assert.equal(classifyTool({ name: 'send_message' }).purposeId, 'collab-plan');
+  assert.equal(classifyTool({ name: 'todo_write' }).purposeId, 'collab-plan');
+});
+
+test('keeps third-party tools grouped by owning plugin name', () => {
   const explicit = classifyTool({
     name: 'custom_fetch',
     description: 'Fetch URL over HTTP',
@@ -42,7 +77,15 @@ test('respects explicit runtime plugin metadata and known plugin prefixes', () =
   });
   assert.equal(explicit.pluginId, '@acme/dsh-net');
   assert.equal(explicit.pluginBuiltin, false);
-  assert.equal(explicit.purposeId, 'web');
+  assert.equal(explicit.purposeId, 'collab-plan');
+
+  const explicitShell = classifyTool({
+    name: 'acme_shell',
+    description: 'Execute a shell command',
+    pluginId: '@acme/dsh-shell',
+  });
+  assert.equal(explicitShell.pluginId, '@acme/dsh-shell');
+  assert.equal(explicitShell.purposeId, 'exec-terminal');
 
   const known = new Map([['ssh', '@example/dsh-ssh']]);
   const matched = classifyTool(
@@ -50,10 +93,29 @@ test('respects explicit runtime plugin metadata and known plugin prefixes', () =
     known,
   );
   assert.equal(matched.pluginId, '@example/dsh-ssh');
-  assert.equal(matched.purposeId, 'shell');
+  assert.equal(matched.pluginBuiltin, false);
+  assert.equal(matched.purposeId, 'exec-terminal');
+
+  const unowned = classifyTool({ name: 'custom_alpha' });
+  assert.equal(unowned.pluginId, 'other-plugins');
+  assert.equal(unowned.pluginBuiltin, false);
 });
 
-test('groups tools hierarchically into Plugin -> Purpose -> Tool', () => {
+test('folds @deepseek-ai plugins reported at runtime into the built-in group', () => {
+  const fromMetadata = classifyTool({
+    name: 'some_future_builtin',
+    pluginId: '@deepseek-ai/dsh-tool-future',
+  });
+  assert.equal(fromMetadata.pluginId, 'dsh-builtin');
+  assert.equal(fromMetadata.pluginBuiltin, true);
+
+  const known = new Map([['future', '@deepseek-ai/dsh-tool-future']]);
+  const fromPrefix = classifyTool({ name: 'future_run' }, known);
+  assert.equal(fromPrefix.pluginId, 'dsh-builtin');
+  assert.equal(fromPrefix.pluginBuiltin, true);
+});
+
+test('groups tools hierarchically into Ownership -> Purpose -> Tool', () => {
   const makeEntry = (name, effective = true) => ({
     name,
     description: '',
@@ -66,18 +128,19 @@ test('groups tools hierarchically into Plugin -> Purpose -> Tool', () => {
   });
 
   const groups = buildToolTaxonomyGroups([
-    makeEntry('read_file', true),
-    makeEntry('write_file', false),
+    makeEntry('read', true),
+    makeEntry('write', false),
     makeEntry('bash', true),
     makeEntry('custom_alpha', true),
   ]);
 
-  assert.deepEqual(groups.map(g => g.pluginId), [
-    '@deepseek-ai/dsh-tool-fs',
-    '@deepseek-ai/dsh-tool-bash',
-    'other-plugins',
-  ]);
-  assert.equal(groups[0].enabledCount, 1);
-  assert.equal(groups[0].totalCount, 2);
-  assert.equal(groups[0].purposes[0].purposeId, 'filesystem');
+  assert.deepEqual(groups.map(g => g.pluginId), ['dsh-builtin', 'other-plugins']);
+  assert.equal(groups[0].pluginBuiltin, true);
+  assert.equal(groups[0].enabledCount, 2);
+  assert.equal(groups[0].totalCount, 3);
+  assert.deepEqual(
+    groups[0].purposes.map(p => p.purposeId),
+    ['file-search', 'exec-terminal'],
+  );
+  assert.equal(groups[0].purposes[0].totalCount, 2);
 });

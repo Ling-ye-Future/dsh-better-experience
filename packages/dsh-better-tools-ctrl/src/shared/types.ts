@@ -11,14 +11,9 @@ export type OriginLevel =
   | 'session';
 
 export type PurposeCategoryId =
-  | 'filesystem'
-  | 'search'
-  | 'shell'
-  | 'web'
-  | 'agents'
-  | 'planning'
-  | 'skills-plugins'
-  | 'other';
+  | 'file-search'
+  | 'exec-terminal'
+  | 'collab-plan';
 
 export interface ScopeRuleBucket {
   tools: Record<string, RuleValue>;

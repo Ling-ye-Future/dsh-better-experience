@@ -4,6 +4,7 @@ import {
   type CapabilityKind,
   type ControlStateSnapshot,
   type ScopeLevel,
+  type ToolEntryView,
   type TriState,
   type WorkspaceSummary,
 } from '../../shared/types.js';
@@ -13,6 +14,18 @@ import { TriStateControl } from './TriStateControl.js';
 
 type ActiveTab = 'tools' | 'mcp' | 'skills';
 type FilterMode = 'all' | 'overridden' | 'disabled';
+
+/**
+ * Groups start collapsed. A key the user toggled keeps that choice; otherwise the
+ * active search query or state filter opens the group so hits are visible at once.
+ */
+export function resolveGroupOpen(
+  expanded: Readonly<Record<string, boolean>>,
+  key: string,
+  autoExpand: boolean,
+): boolean {
+  return expanded[key] ?? autoExpand;
+}
 
 export interface CapabilityPanelProps {
   api: ControlApiClient;
@@ -51,7 +64,8 @@ export function CapabilityPanel({
   const [loading, setLoading] = useState(!initialSnapshot);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // Only keys the user toggled explicitly; every other group follows the default (collapsed).
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   // Sync sidebar default scope when switching into a session
   useEffect(() => {
@@ -147,11 +161,44 @@ export function CapabilityPanel({
     }
   };
 
-  const toggleCollapse = (key: string) => {
-    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
+  /** Tool rows are shared by the flat single-category group and the nested subgroup. */
+  const renderToolRows = (tools: readonly ToolEntryView[]) =>
+    tools.map((tool) => (
+      <div key={tool.name} className="dtc-row" data-enabled={tool.state.effective}>
+        <div className="dtc-row-info">
+          <div className="dtc-row-title">
+            <span className="dtc-dot" data-enabled={tool.state.effective} />
+            <span className="dtc-code" title={tool.name}>
+              {tool.name}
+            </span>
+          </div>
+          {tool.description ? (
+            <span className="dtc-desc" title={tool.description}>
+              {tool.description}
+            </span>
+          ) : null}
+        </div>
+        <TriStateControl
+          state={tool.state}
+          scope={activeScope}
+          lang={lang}
+          disabled={busy || scopeDisabled}
+          onChange={(next) => void handleSetRule('tool', tool.name, next)}
+        />
+      </div>
+    ));
 
   const lowerQuery = query.trim().toLowerCase();
+
+  // Groups start collapsed; searching or filtering opens the matching ones.
+  const autoExpand = lowerQuery !== '' || filterMode !== 'all';
+
+  const isGroupOpen = (key: string): boolean => resolveGroupOpen(expanded, key, autoExpand);
+
+  const toggleGroup = (key: string) => {
+    const next = !isGroupOpen(key);
+    setExpanded((prev) => ({ ...prev, [key]: next }));
+  };
 
   const matchesStateFilter = useCallback(
     (effective: boolean, localState: TriState) => {
@@ -174,8 +221,10 @@ export function CapabilityPanel({
 
         const purposes = pg.purposes
           .map((purpose) => {
+            // A single-purpose group renders flat, so its label is not on screen to match.
             const pLabel = purposeLabel(purpose.purposeId, lang).toLowerCase();
-            const purposeMatches = lowerQuery !== '' && pLabel.includes(lowerQuery);
+            const purposeMatches =
+              lowerQuery !== '' && pg.purposes.length > 1 && pLabel.includes(lowerQuery);
 
             const tools = purpose.tools.filter((tool) => {
               if (!matchesStateFilter(tool.state.effective, tool.state.localState)) {
@@ -408,7 +457,7 @@ export function CapabilityPanel({
           ) : (
             filteredToolGroups.map((pg) => {
               const pluginKey = `plugin:${pg.pluginId}`;
-              const isCollapsed = collapsed[pluginKey] === true;
+              const isCollapsed = !isGroupOpen(pluginKey);
               const allTools = pg.purposes.flatMap((p) => p.tools);
               const pluginLabel = lang === 'zh' ? pg.pluginLabelZh : pg.pluginLabelEn;
 
@@ -418,7 +467,7 @@ export function CapabilityPanel({
                     <button
                       type="button"
                       className="dtc-group-toggle"
-                      onClick={() => toggleCollapse(pluginKey)}
+                      onClick={() => toggleGroup(pluginKey)}
                     >
                       <span className="dtc-chevron" data-open={!isCollapsed}>
                         ▶
@@ -474,8 +523,17 @@ export function CapabilityPanel({
 
                   {!isCollapsed
                     ? pg.purposes.map((purpose) => {
+                        // One category needs no header of its own: render its rows flat.
+                        if (pg.purposes.length === 1) {
+                          return (
+                            <div key={purpose.purposeId} className="dtc-subgroup" data-flat="true">
+                              {renderToolRows(purpose.tools)}
+                            </div>
+                          );
+                        }
+
                         const subKey = `${pluginKey}:${purpose.purposeId}`;
-                        const subCollapsed = collapsed[subKey] === true;
+                        const subCollapsed = !isGroupOpen(subKey);
 
                         return (
                           <div key={purpose.purposeId} className="dtc-subgroup">
@@ -483,7 +541,7 @@ export function CapabilityPanel({
                               <button
                                 type="button"
                                 className="dtc-subgroup-title"
-                                onClick={() => toggleCollapse(subKey)}
+                                onClick={() => toggleGroup(subKey)}
                               >
                                 <span className="dtc-chevron" data-open={!subCollapsed}>
                                   ▶
@@ -545,39 +603,7 @@ export function CapabilityPanel({
                               </div>
                             </div>
 
-                            {!subCollapsed
-                              ? purpose.tools.map((tool) => (
-                                  <div
-                                    key={tool.name}
-                                    className="dtc-row"
-                                    data-enabled={tool.state.effective}
-                                  >
-                                    <div className="dtc-row-info">
-                                      <div className="dtc-row-title">
-                                        <span
-                                          className="dtc-dot"
-                                          data-enabled={tool.state.effective}
-                                        />
-                                        <span className="dtc-code" title={tool.name}>
-                                          {tool.name}
-                                        </span>
-                                      </div>
-                                      {tool.description ? (
-                                        <span className="dtc-desc" title={tool.description}>
-                                          {tool.description}
-                                        </span>
-                                      ) : null}
-                                    </div>
-                                    <TriStateControl
-                                      state={tool.state}
-                                      scope={activeScope}
-                                      lang={lang}
-                                      disabled={busy || scopeDisabled}
-                                      onChange={(next) => void handleSetRule('tool', tool.name, next)}
-                                    />
-                                  </div>
-                                ))
-                              : null}
+                            {!subCollapsed ? renderToolRows(purpose.tools) : null}
                           </div>
                         );
                       })
@@ -594,7 +620,7 @@ export function CapabilityPanel({
           ) : (
             filteredMcpServers.map((srv) => {
               const srvKey = `mcp:${srv.server}`;
-              const isCollapsed = collapsed[srvKey] === true;
+              const isCollapsed = !isGroupOpen(srvKey);
 
               return (
                 <div key={srv.server} className="dtc-group">
@@ -602,7 +628,7 @@ export function CapabilityPanel({
                     <button
                       type="button"
                       className="dtc-group-toggle"
-                      onClick={() => toggleCollapse(srvKey)}
+                      onClick={() => toggleGroup(srvKey)}
                     >
                       <span className="dtc-chevron" data-open={!isCollapsed}>
                         ▶

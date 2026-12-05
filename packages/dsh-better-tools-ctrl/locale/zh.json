@@ -60,13 +60,8 @@
     "status.error": "加载失败"
   },
   "purpose": {
-    "filesystem": "文件读写与编辑",
-    "search": "代码与文件检索",
-    "shell": "终端与后台任务",
-    "web": "网络搜索与抓取",
-    "agents": "子代理与工作流",
-    "planning": "规划、目标与交互",
-    "skills-plugins": "技能与插件管理",
-    "other": "其他用途"
+    "file-search": "文件与检索",
+    "exec-terminal": "执行与终端",
+    "collab-plan": "协作与规划"
   }
 }

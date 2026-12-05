@@ -17,14 +17,9 @@ export const MESSAGES: Record<UiLang, Record<string, string>> = {
 };
 
 export const PURPOSE_LABELS: Record<PurposeCategoryId, { zh: string; en: string }> = {
-  filesystem: { zh: zhLocale.purpose.filesystem, en: enLocale.purpose.filesystem },
-  search: { zh: zhLocale.purpose.search, en: enLocale.purpose.search },
-  shell: { zh: zhLocale.purpose.shell, en: enLocale.purpose.shell },
-  web: { zh: zhLocale.purpose.web, en: enLocale.purpose.web },
-  agents: { zh: zhLocale.purpose.agents, en: enLocale.purpose.agents },
-  planning: { zh: zhLocale.purpose.planning, en: enLocale.purpose.planning },
-  'skills-plugins': { zh: zhLocale.purpose['skills-plugins'], en: enLocale.purpose['skills-plugins'] },
-  other: { zh: zhLocale.purpose.other, en: enLocale.purpose.other },
+  'file-search': { zh: zhLocale.purpose['file-search'], en: enLocale.purpose['file-search'] },
+  'exec-terminal': { zh: zhLocale.purpose['exec-terminal'], en: enLocale.purpose['exec-terminal'] },
+  'collab-plan': { zh: zhLocale.purpose['collab-plan'], en: enLocale.purpose['collab-plan'] },
 };
 
 function extractLocaleString(value: unknown): string | undefined {

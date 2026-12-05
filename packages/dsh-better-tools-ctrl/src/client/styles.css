@@ -338,6 +338,10 @@
   border-top: none;
 }
 
+.dtc-subgroup[data-flat="true"] .dtc-row {
+  padding-left: 12px;
+}
+
 .dtc-subgroup-head {
   display: flex;
   align-items: center;

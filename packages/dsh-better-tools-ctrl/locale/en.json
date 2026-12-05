@@ -60,13 +60,8 @@
     "status.error": "Failed to load"
   },
   "purpose": {
-    "filesystem": "Filesystem & Editing",
-    "search": "Code & File Search",
-    "shell": "Shell & Jobs",
-    "web": "Web & Network",
-    "agents": "Subagents & Workflows",
-    "planning": "Planning & Interaction",
-    "skills-plugins": "Skills & Plugins",
-    "other": "General / Other"
+    "file-search": "Files & Search",
+    "exec-terminal": "Execution & Terminal",
+    "collab-plan": "Collaboration & Planning"
   }
 }

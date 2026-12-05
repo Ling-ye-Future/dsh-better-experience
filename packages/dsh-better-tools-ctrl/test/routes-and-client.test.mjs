@@ -352,17 +352,17 @@ test('built client bundle handles betterSidebar priority, native fallback, local
     workspaceDisplayName: 'demo',
     toolGroups: [
       {
-        pluginId: '@deepseek-ai/dsh-tool-bash',
-        pluginLabelZh: '命令行终端 (dsh-tool-bash / pwsh)',
-        pluginLabelEn: 'Shell & Terminal (dsh-tool-bash / pwsh)',
+        pluginId: 'dsh-builtin',
+        pluginLabelZh: 'DSH 内置工具',
+        pluginLabelEn: 'DSH Built-in Tools',
         pluginBuiltin: true,
-        pluginOrder: 20,
-        enabledCount: 0,
-        totalCount: 1,
+        pluginOrder: 10,
+        enabledCount: 1,
+        totalCount: 2,
         overrideCount: 1,
         purposes: [
           {
-            purposeId: 'shell',
+            purposeId: 'exec-terminal',
             enabledCount: 0,
             totalCount: 1,
             overrideCount: 1,
@@ -371,14 +371,68 @@ test('built client bundle handles betterSidebar priority, native fallback, local
                 name: 'bash',
                 description: 'Execute a shell command',
                 classification: {
-                  pluginId: '@deepseek-ai/dsh-tool-bash',
-                  pluginLabelZh: '命令行终端 (dsh-tool-bash / pwsh)',
-                  pluginLabelEn: 'Shell & Terminal (dsh-tool-bash / pwsh)',
+                  pluginId: 'dsh-builtin',
+                  pluginLabelZh: 'DSH 内置工具',
+                  pluginLabelEn: 'DSH Built-in Tools',
                   pluginBuiltin: true,
-                  pluginOrder: 20,
-                  purposeId: 'shell',
+                  pluginOrder: 10,
+                  purposeId: 'exec-terminal',
                 },
                 state: { effective: false, localState: 'deny', origin: 'session' },
+              },
+            ],
+          },
+          {
+            purposeId: 'file-search',
+            enabledCount: 1,
+            totalCount: 1,
+            overrideCount: 0,
+            tools: [
+              {
+                name: 'read',
+                description: 'Read a file',
+                classification: {
+                  pluginId: 'dsh-builtin',
+                  pluginLabelZh: 'DSH 内置工具',
+                  pluginLabelEn: 'DSH Built-in Tools',
+                  pluginBuiltin: true,
+                  pluginOrder: 10,
+                  purposeId: 'file-search',
+                },
+                state: { effective: true, localState: 'inherit', origin: 'default' },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        pluginId: 'other-plugins',
+        pluginLabelZh: '第三方 / 其他插件工具',
+        pluginLabelEn: 'Third-Party / Other Plugins',
+        pluginBuiltin: false,
+        pluginOrder: 900,
+        enabledCount: 1,
+        totalCount: 1,
+        overrideCount: 0,
+        purposes: [
+          {
+            purposeId: 'collab-plan',
+            enabledCount: 1,
+            totalCount: 1,
+            overrideCount: 0,
+            tools: [
+              {
+                name: 'custom_alpha',
+                description: 'A third-party helper',
+                classification: {
+                  pluginId: 'other-plugins',
+                  pluginLabelZh: '第三方 / 其他插件工具',
+                  pluginLabelEn: 'Third-Party / Other Plugins',
+                  pluginBuiltin: false,
+                  pluginOrder: 900,
+                  purposeId: 'collab-plan',
+                },
+                state: { effective: true, localState: 'inherit', origin: 'default' },
               },
             ],
           },
@@ -409,9 +463,21 @@ test('built client bundle handles betterSidebar priority, native fallback, local
       initialSnapshot: sampleSnapshot,
     }),
   );
-  assert.match(sidebarHtml, /命令行终端/);
+  assert.match(sidebarHtml, /DSH 内置工具/);
   assert.match(sidebarHtml, /继承自父会话/);
-  assert.match(sidebarHtml, /bash/);
+  // Groups start collapsed: only headers render, no tool rows or subgroup headers.
+  assert.match(sidebarHtml, /dtc-group-head" data-collapsed="true"/);
+  assert.doesNotMatch(sidebarHtml, /data-collapsed="false"/);
+  assert.doesNotMatch(sidebarHtml, /dtc-row/);
+  assert.doesNotMatch(sidebarHtml, /执行与终端/);
+  assert.doesNotMatch(sidebarHtml, /文件与检索/);
+  assert.doesNotMatch(sidebarHtml, /bash/);
+
+  // Collapse rule: explicit toggles win, otherwise search/filter auto-expands.
+  assert.equal(client.resolveGroupOpen({}, 'plugin:dsh-builtin', false), false);
+  assert.equal(client.resolveGroupOpen({}, 'plugin:dsh-builtin', true), true);
+  assert.equal(client.resolveGroupOpen({ 'plugin:dsh-builtin': true }, 'plugin:dsh-builtin', false), true);
+  assert.equal(client.resolveGroupOpen({ 'plugin:dsh-builtin': false }, 'plugin:dsh-builtin', true), false);
 
   const settingsHtml = renderToStaticMarkup(
     React.createElement(client.SettingsSection, {

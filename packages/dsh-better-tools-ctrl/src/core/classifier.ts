@@ -25,177 +25,202 @@ export function parseMcpToolName(rawName: string): ParsedMcpTool | null {
   return { server, tool };
 }
 
-interface PluginSpec {
-  id: string;
-  labelZh: string;
-  labelEn: string;
-  builtin: boolean;
-  order: number;
-  defaultPurpose: PurposeCategoryId;
-  matchers: readonly RegExp[];
-}
+const BUILTIN_PLUGIN_SCOPE = '@deepseek-ai/';
 
 /**
- * Level-1 classification: Built-in DeepSeek Harness tool plugins & well-known ecosystem plugins.
+ * Every DeepSeek Harness built-in tool collapses into this single level-1 group.
+ * New built-ins ship under `@deepseek-ai/*` and join it through the plugin prefix.
  */
-const BUILTIN_PLUGIN_SPECS: readonly PluginSpec[] = [
-  {
-    id: '@deepseek-ai/dsh-tool-fs',
-    labelZh: '文件系统工具 (dsh-tool-fs)',
-    labelEn: 'Filesystem (dsh-tool-fs)',
-    builtin: true,
-    order: 10,
-    defaultPurpose: 'filesystem',
-    matchers: [
-      /^(read|write|edit|patch|multi_edit|apply_patch|delete|remove|move|rename|copy|mkdir|stat|ls|list_dir|list_directory|view_file|read_file|write_file|edit_file|replace_in_file|create_file|fs_.*)$/i,
-    ],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-fs-search',
-    labelZh: '代码检索工具 (dsh-tool-fs-search)',
-    labelEn: 'Code Search (dsh-tool-fs-search)',
-    builtin: true,
-    order: 15,
-    defaultPurpose: 'search',
-    matchers: [/^(glob|grep|ripgrep|rg|find_files|find_by_name|search_files|search_content|grep_search|code_search)$/i],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-bash',
-    labelZh: '命令行终端 (dsh-tool-bash / pwsh)',
-    labelEn: 'Shell & Terminal (dsh-tool-bash / pwsh)',
-    builtin: true,
-    order: 20,
-    defaultPurpose: 'shell',
-    matchers: [/^(bash|shell|pwsh|powershell|exec|run_command|command|terminal|cmd)$/i],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-jobs',
-    labelZh: '后台任务管理 (dsh-tool-jobs)',
-    labelEn: 'Background Jobs (dsh-tool-jobs)',
-    builtin: true,
-    order: 25,
-    defaultPurpose: 'shell',
-    matchers: [/^(jobs?|job_.*|background_.*|kill_job|manage_task)$/i],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-working-directory',
-    labelZh: '工作目录工具 (dsh-tool-working-directory)',
-    labelEn: 'Working Directory (dsh-tool-working-directory)',
-    builtin: true,
-    order: 28,
-    defaultPurpose: 'shell',
-    matchers: [/^(cwd|pwd|set_cwd|change_directory|working_directory)$/i],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-web',
-    labelZh: '网络与网页工具 (dsh-tool-web)',
-    labelEn: 'Web & Fetch (dsh-tool-web)',
-    builtin: true,
-    order: 30,
-    defaultPurpose: 'web',
-    matchers: [/^(web_search|web_fetch|search_web|fetch_url|http_fetch|fetch|browse|browser_.*)$/i],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-subagent',
-    labelZh: '子代理协作 (dsh-tool-subagent)',
-    labelEn: 'Subagent (dsh-tool-subagent)',
-    builtin: true,
-    order: 40,
-    defaultPurpose: 'agents',
-    matchers: [/^(subagent|subagent_.*|invoke_subagent|manage_subagents|spawn_subagent|fork_subagent)$/i],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-agent-team',
-    labelZh: '多代理团队 (dsh-tool-agent-team)',
-    labelEn: 'Agent Team (dsh-tool-agent-team)',
-    builtin: true,
-    order: 42,
-    defaultPurpose: 'agents',
-    matchers: [/^(agent_team.*|team_.*|send_message|swarm|broadcast)$/i],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-workflow',
-    labelZh: '工作流编排 (dsh-tool-workflow)',
-    labelEn: 'Workflow (dsh-tool-workflow)',
-    builtin: true,
-    order: 45,
-    defaultPurpose: 'agents',
-    matchers: [/^(workflow|workflow_.*|run_workflow)$/i],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-todo',
-    labelZh: '任务与目标规划 (dsh-tool-todo / goal)',
-    labelEn: 'Planning & Goals (dsh-tool-todo / goal)',
-    builtin: true,
-    order: 50,
-    defaultPurpose: 'planning',
-    matchers: [/^(todo|todo_.*|todowrite|todoread|goal|goal_.*|plan|enter_plan_mode|exit_plan_mode|ask_question|ask_user_question|update_steps|schedule)$/i],
-  },
-  {
-    id: '@deepseek-ai/dsh-tool-skill',
-    labelZh: '技能与插件工具 (dsh-tool-skill)',
-    labelEn: 'Skills & Plugins (dsh-tool-skill)',
-    builtin: true,
-    order: 55,
-    defaultPurpose: 'skills-plugins',
-    matchers: [/^(skill|load_skill|use_skill|list_skills|find-plugin|install-plugin|plugin_.*)$/i],
-  },
-];
+const BUILTIN_GROUP = {
+  id: 'dsh-builtin',
+  labelZh: 'DSH 内置工具',
+  labelEn: 'DSH Built-in Tools',
+  order: 10,
+} as const;
+
+const OTHER_PLUGINS_GROUP = {
+  id: 'other-plugins',
+  labelZh: '第三方 / 其他插件工具',
+  labelEn: 'Third-Party / Other Plugins',
+  order: 900,
+} as const;
+
+const THIRD_PARTY_ORDER = 120;
+
+/**
+ * Single source of truth for built-in tool ownership and level-2 category.
+ * Names come from the `@deepseek-ai/dsh-tool-*` registry; aliases cover
+ * older/newer registries and long-standing ecosystem naming.
+ */
+const BUILTIN_TOOL_PURPOSES: Readonly<Record<string, PurposeCategoryId>> = {
+  // Files & search
+  read: 'file-search',
+  write: 'file-search',
+  edit: 'file-search',
+  apply_patch: 'file-search',
+  read_image: 'file-search',
+  str_replace_editor: 'file-search',
+  glob: 'file-search',
+  grep: 'file-search',
+  office_convert: 'file-search',
+  office_render: 'file-search',
+  office_recalculate: 'file-search',
+  read_file: 'file-search',
+  write_file: 'file-search',
+  edit_file: 'file-search',
+  create_file: 'file-search',
+  replace_in_file: 'file-search',
+  multi_edit: 'file-search',
+  view_file: 'file-search',
+  patch: 'file-search',
+  delete: 'file-search',
+  remove: 'file-search',
+  move: 'file-search',
+  rename: 'file-search',
+  copy: 'file-search',
+  mkdir: 'file-search',
+  ls: 'file-search',
+  list_dir: 'file-search',
+  list_directory: 'file-search',
+  find_files: 'file-search',
+  find_by_name: 'file-search',
+  search_files: 'file-search',
+  search_content: 'file-search',
+  grep_search: 'file-search',
+  code_search: 'file-search',
+  ripgrep: 'file-search',
+  rg: 'file-search',
+
+  // Execution & terminal
+  bash: 'exec-terminal',
+  pwsh: 'exec-terminal',
+  shell: 'exec-terminal',
+  powershell: 'exec-terminal',
+  exec: 'exec-terminal',
+  run_command: 'exec-terminal',
+  command: 'exec-terminal',
+  cmd: 'exec-terminal',
+  run_code: 'exec-terminal',
+  terminal: 'exec-terminal',
+  terminal_open: 'exec-terminal',
+  terminal_send: 'exec-terminal',
+  terminal_read: 'exec-terminal',
+  terminal_signal: 'exec-terminal',
+  terminal_close: 'exec-terminal',
+  terminal_list: 'exec-terminal',
+  user_terminal_list: 'exec-terminal',
+  user_terminal_read: 'exec-terminal',
+  job_list: 'exec-terminal',
+  job_output: 'exec-terminal',
+  job_kill: 'exec-terminal',
+  jobs: 'exec-terminal',
+  kill_job: 'exec-terminal',
+  manage_task: 'exec-terminal',
+  working_directory: 'exec-terminal',
+  cwd: 'exec-terminal',
+  pwd: 'exec-terminal',
+  set_cwd: 'exec-terminal',
+  change_directory: 'exec-terminal',
+  create_worktree: 'exec-terminal',
+  load_workspace_dependencies: 'exec-terminal',
+  ralph: 'exec-terminal',
+
+  // Collaboration & planning
+  ask_user_question: 'collab-plan',
+  ask_question: 'collab-plan',
+  present: 'collab-plan',
+  todo: 'collab-plan',
+  todo_write: 'collab-plan',
+  todowrite: 'collab-plan',
+  todoread: 'collab-plan',
+  update_steps: 'collab-plan',
+  goal: 'collab-plan',
+  get_goal: 'collab-plan',
+  create_goal: 'collab-plan',
+  update_goal: 'collab-plan',
+  plan: 'collab-plan',
+  enter_plan_mode: 'collab-plan',
+  exit_plan_mode: 'collab-plan',
+  schedule: 'collab-plan',
+  schedule_create: 'collab-plan',
+  schedule_list: 'collab-plan',
+  schedule_view: 'collab-plan',
+  schedule_edit: 'collab-plan',
+  skill: 'collab-plan',
+  load_skill: 'collab-plan',
+  use_skill: 'collab-plan',
+  list_skills: 'collab-plan',
+  web_search: 'collab-plan',
+  web_fetch: 'collab-plan',
+  search_web: 'collab-plan',
+  fetch_url: 'collab-plan',
+  http_fetch: 'collab-plan',
+  fetch: 'collab-plan',
+  subagent: 'collab-plan',
+  subagent_fork: 'collab-plan',
+  invoke_subagent: 'collab-plan',
+  manage_subagents: 'collab-plan',
+  spawn_subagent: 'collab-plan',
+  fork_subagent: 'collab-plan',
+  list_subagent_models: 'collab-plan',
+  list_agents: 'collab-plan',
+  wait_agent: 'collab-plan',
+  send_message: 'collab-plan',
+  interrupt_agent: 'collab-plan',
+  team_task_create: 'collab-plan',
+  team_task_list: 'collab-plan',
+  team_task_get: 'collab-plan',
+  team_task_update: 'collab-plan',
+  swarm: 'collab-plan',
+  broadcast: 'collab-plan',
+  workflow: 'collab-plan',
+  run_workflow: 'collab-plan',
+  session_search: 'collab-plan',
+  session_event_search: 'collab-plan',
+  session_trace: 'collab-plan',
+  session_event_trace: 'collab-plan',
+  session_event_read: 'collab-plan',
+  cordis_inspect_list: 'collab-plan',
+  cordis_inspect_query: 'collab-plan',
+  list_mcp_resources: 'collab-plan',
+  list_mcp_resource_templates: 'collab-plan',
+  read_mcp_resource: 'collab-plan',
+  import_chat: 'collab-plan',
+};
+
+const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(BUILTIN_TOOL_PURPOSES));
 
 export const PURPOSE_ORDER: readonly PurposeCategoryId[] = [
-  'filesystem',
-  'search',
-  'shell',
-  'web',
-  'agents',
-  'planning',
-  'skills-plugins',
-  'other',
+  'file-search',
+  'exec-terminal',
+  'collab-plan',
 ];
 
+const FALLBACK_PURPOSE: PurposeCategoryId = 'collab-plan';
+
+/**
+ * Level-2 fallback for tools without an explicit entry: three coarse buckets.
+ * Ordered from most specific signal (execution) to the collaboration default.
+ */
 const PURPOSE_RULES: ReadonlyArray<{ id: PurposeCategoryId; nameRe: RegExp; descRe: RegExp }> = [
   {
-    id: 'filesystem',
-    nameRe: /(read|write|edit|patch|file|dir|folder|mkdir|fs_|delete_file|move_file|rename|ls)/i,
-    descRe: /\b(read|write|edit|patch|modify|create|delete)\s+(a\s+|the\s+)?(file|directory|folder|path)\b/i,
-  },
-  {
-    id: 'search',
-    nameRe: /(grep|glob|ripgrep|find_file|search_file|search_content|code_search|symbol|outline)/i,
-    descRe: /\b(search\s+files|regex|ripgrep|glob\s+pattern|find\s+files|codebase\s+search)\b/i,
-  },
-  {
-    id: 'shell',
-    nameRe: /(bash|pwsh|powershell|shell|terminal|exec|command|cmd|job|process|cwd|pwd|ssh)/i,
+    id: 'exec-terminal',
+    nameRe: /(bash|pwsh|powershell|shell|terminal|exec|command|cmd|job|process|cwd|pwd|ssh|worktree)/i,
     descRe: /\b(execute\s+(a\s+)?command|shell|terminal|subprocess|background\s+job|working\s+directory)\b/i,
   },
   {
-    id: 'web',
-    nameRe: /(web|http|url|fetch|browse|browser|search_web|scrape|curl)/i,
-    descRe: /\b(web\s+search|fetch\s+url|http\s+request|web\s+page|browser)\b/i,
+    id: 'file-search',
+    nameRe: /(read|write|edit|patch|file|dir|folder|mkdir|fs_|grep|glob|ripgrep|str_replace|office|docx|xlsx|pptx|pdf)/i,
+    descRe: /\b(read|write|edit|patch|modify|create|delete)\s+(a\s+|the\s+)?(file|directory|folder|path)\b/i,
   },
   {
-    id: 'agents',
-    nameRe: /(subagent|agent|team|swarm|workflow|delegate|spawn|fork|message)/i,
-    descRe: /\b(subagent|delegate|spawn\s+agent|multi-agent|workflow|agent\s+team)\b/i,
-  },
-  {
-    id: 'planning',
-    nameRe: /(todo|goal|plan|question|ask_user|step|schedule|timer|memory|note)/i,
-    descRe: /\b(todo|task\s+list|goal|plan\s+mode|ask\s+the\s+user|schedule|checklist)\b/i,
-  },
-  {
-    id: 'skills-plugins',
-    nameRe: /(skill|plugin|market|extension|package)/i,
-    descRe: /\b(load\s+(a\s+)?skill|plugin\s+marketplace|install\s+plugin|dsh\s+plugin)\b/i,
+    id: 'collab-plan',
+    nameRe: /(agent|team|todo|goal|plan|schedule|skill|web|http|url|fetch|session|cordis|workflow|message)/i,
+    descRe: /\b(subagent|delegate|multi-agent|workflow|agent\s+team|todo|task\s+list|goal|plan\s+mode|web\s+search)\b/i,
   },
 ];
 
-function inferPurpose(
-  name: string,
-  description: string,
-  fallbackPurpose: PurposeCategoryId,
-): PurposeCategoryId {
+function inferPurpose(name: string, description: string): PurposeCategoryId {
   for (const rule of PURPOSE_RULES) {
     if (rule.nameRe.test(name)) return rule.id;
   }
@@ -204,18 +229,43 @@ function inferPurpose(
       if (rule.descRe.test(description)) return rule.id;
     }
   }
-  return fallbackPurpose;
+  return FALLBACK_PURPOSE;
 }
 
-function formatPluginLabel(pluginId: string): { zh: string; en: string } {
-  const clean = pluginId.trim();
-  return { zh: clean, en: clean };
+function builtinClassification(name: string, description: string): ToolClassification {
+  const known = BUILTIN_TOOL_PURPOSES[name.toLowerCase()];
+  return {
+    pluginId: BUILTIN_GROUP.id,
+    pluginLabelZh: BUILTIN_GROUP.labelZh,
+    pluginLabelEn: BUILTIN_GROUP.labelEn,
+    pluginBuiltin: true,
+    pluginOrder: BUILTIN_GROUP.order,
+    purposeId: known ?? inferPurpose(name, description),
+  };
+}
+
+function pluginClassification(pluginId: string, label: string, name: string, description: string): ToolClassification {
+  const builtin = pluginId.startsWith(BUILTIN_PLUGIN_SCOPE);
+  if (builtin) {
+    return builtinClassification(name, description);
+  }
+  return {
+    pluginId,
+    pluginLabelZh: label,
+    pluginLabelEn: label,
+    pluginBuiltin: false,
+    pluginOrder: THIRD_PARTY_ORDER,
+    purposeId: inferPurpose(name, description),
+  };
 }
 
 /**
  * Resolve two-level tool classification:
- * Level 1: Plugin ownership (runtime metadata -> built-in plugin registry -> known plugin prefix -> other-plugins)
- * Level 2: Purpose category (deterministic name & description classification)
+ * Level 1: Ownership (runtime plugin metadata -> built-in tool registry -> known plugin prefix -> other-plugins)
+ * Level 2: Purpose category (three coarse buckets)
+ *
+ * Every DeepSeek Harness built-in tool lands in the single `dsh-builtin` group;
+ * third-party tools stay grouped by their owning plugin name.
  */
 export function classifyTool(
   tool: RawToolDescriptor,
@@ -223,78 +273,47 @@ export function classifyTool(
 ): ToolClassification {
   const name = tool.name.trim();
   const description = (tool.description ?? '').trim();
+  const lowerName = name.toLowerCase();
 
   // 1. Explicit runtime plugin ownership metadata from host (preferred when provided by DSH)
   const explicitPlugin = (tool.pluginId ?? '').trim();
   if (explicitPlugin) {
-    const builtinSpec = BUILTIN_PLUGIN_SPECS.find((s) => s.id === explicitPlugin);
-    if (builtinSpec) {
-      return {
-        pluginId: builtinSpec.id,
-        pluginLabelZh: builtinSpec.labelZh,
-        pluginLabelEn: builtinSpec.labelEn,
-        pluginBuiltin: true,
-        pluginOrder: builtinSpec.order,
-        purposeId: inferPurpose(name, description, builtinSpec.defaultPurpose),
-      };
-    }
     const label = tool.pluginLabel?.trim() || explicitPlugin;
-    return {
-      pluginId: explicitPlugin,
-      pluginLabelZh: label,
-      pluginLabelEn: label,
-      pluginBuiltin: explicitPlugin.startsWith('@deepseek-ai/'),
-      pluginOrder: explicitPlugin.startsWith('@deepseek-ai/') ? 60 : 120,
-      purposeId: inferPurpose(name, description, 'other'),
-    };
+    return pluginClassification(explicitPlugin, label, name, description);
   }
 
-  // 2. Known built-in DeepSeek Harness tool packages
-  for (const spec of BUILTIN_PLUGIN_SPECS) {
-    if (spec.matchers.some((re) => re.test(name))) {
-      return {
-        pluginId: spec.id,
-        pluginLabelZh: spec.labelZh,
-        pluginLabelEn: spec.labelEn,
-        pluginBuiltin: spec.builtin,
-        pluginOrder: spec.order,
-        purposeId: inferPurpose(name, description, spec.defaultPurpose),
-      };
-    }
+  // 2. Known built-in DeepSeek Harness tool names and aliases
+  if (BUILTIN_TOOL_NAMES.has(lowerName)) {
+    return builtinClassification(name, description);
   }
 
   // 3. Match against runtime-installed plugin inventory (prefix / keyword heuristic)
   if (knownPlugins && knownPlugins.size > 0) {
-    const lowerName = name.toLowerCase();
     for (const [token, pluginName] of knownPlugins.entries()) {
-      if (token.length >= 3 && (lowerName.startsWith(`${token}_`) || lowerName.startsWith(`${token}-`) || lowerName === token)) {
-        const labels = formatPluginLabel(pluginName);
-        return {
-          pluginId: pluginName,
-          pluginLabelZh: labels.zh,
-          pluginLabelEn: labels.en,
-          pluginBuiltin: pluginName.startsWith('@deepseek-ai/'),
-          pluginOrder: 120,
-          purposeId: inferPurpose(name, description, 'other'),
-        };
+      if (
+        token.length >= 3 &&
+        (lowerName.startsWith(`${token}_`) || lowerName.startsWith(`${token}-`) || lowerName === token)
+      ) {
+        const clean = pluginName.trim();
+        return pluginClassification(clean, clean, name, description);
       }
     }
   }
 
   // 4. Fallback for third-party / custom tools without explicit owner
   return {
-    pluginId: 'other-plugins',
-    pluginLabelZh: '第三方 / 其他插件工具',
-    pluginLabelEn: 'Third-Party / Other Plugins',
+    pluginId: OTHER_PLUGINS_GROUP.id,
+    pluginLabelZh: OTHER_PLUGINS_GROUP.labelZh,
+    pluginLabelEn: OTHER_PLUGINS_GROUP.labelEn,
     pluginBuiltin: false,
-    pluginOrder: 900,
-    purposeId: inferPurpose(name, description, 'other'),
+    pluginOrder: OTHER_PLUGINS_GROUP.order,
+    purposeId: inferPurpose(name, description),
   };
 }
 
 /**
  * Group resolved tools into a 2-level hierarchy:
- * Level 1: Plugin Ownership -> Level 2: Purpose Category -> Tool items.
+ * Level 1: Ownership -> Level 2: Purpose Category -> Tool items.
  */
 export function buildToolTaxonomyGroups(entries: readonly ToolEntryView[]): PluginGroupView[] {
   const byPlugin = new Map<
