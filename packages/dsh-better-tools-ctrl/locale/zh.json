@@ -50,7 +50,7 @@
     "settings.desc": "全局规则作为基础策略；工作区规则按目录路径生效并可双向覆写全局设置；会话级覆写可在右侧边栏实时调整。",
     "settings.globalItem": "全局默认规则",
     "settings.workspacesTitle": "工作区配置",
-    "settings.workspacePlaceholder": "输入工作区目录路径（如 /path/to/repo）",
+    "settings.workspacePlaceholder": "工作区路径",
     "settings.noWorkspaces": "暂无已记录工作区，可手动添加或在打开项目会话后自动识别",
     "settings.importOk": "配置已导入并同步至所有活跃会话",
     "settings.importErr": "导入失败：JSON 格式或版本无效",

@@ -73,6 +73,8 @@ export interface ClientLocaleServiceLike {
 export interface ClientContextLike {
   readonly slots?: SlotsServiceLike;
   readonly locale?: ClientLocaleServiceLike;
+  /** Publish a client service other plugins read through `ctx.get(name, false)`. */
+  provide?(name: string, value: unknown): void;
   readonly betterSidebar?: BetterSidebarServiceLike;
   readonly sidebarRightTabs?: SidebarRightTabsServiceLike;
   get?(name: 'betterSidebar', strict?: boolean): BetterSidebarServiceLike | undefined;

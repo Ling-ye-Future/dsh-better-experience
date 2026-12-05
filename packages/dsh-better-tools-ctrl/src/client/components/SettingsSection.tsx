@@ -144,22 +144,14 @@ export function SettingsSection({ api, lang, initialSnapshot }: SettingsSectionP
             <span>{translate(lang, 'settings.globalItem')}</span>
           </button>
 
-          <div
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              color: 'var(--dtc-text-tertiary)',
-              marginTop: 6,
-            }}
-          >
+          <div className="dtc-nav-section-title">
             {translate(lang, 'settings.workspacesTitle')}
           </div>
 
-          <div style={{ display: 'flex', gap: 4 }}>
+          <div className="dtc-add-ws">
             <input
               type="text"
-              className="dtc-search"
-              style={{ flex: 1, minWidth: 0 }}
+              className="dtc-search dtc-add-ws-input"
               value={newWorkspacePath}
               onChange={(e) => setNewWorkspacePath(e.target.value)}
               onKeyDown={(e) => {
@@ -177,51 +169,39 @@ export function SettingsSection({ api, lang, initialSnapshot }: SettingsSectionP
           </div>
 
           {workspaces.length === 0 ? (
-            <div className="dtc-desc" style={{ whiteSpace: 'normal', padding: '4px 2px' }}>
-              {translate(lang, 'settings.noWorkspaces')}
-            </div>
+            <div className="dtc-nav-empty">{translate(lang, 'settings.noWorkspaces')}</div>
           ) : (
-            workspaces.map((ws) => (
-              <div
-                key={ws.key}
-                style={{ display: 'flex', alignItems: 'center', gap: 4 }}
-              >
-                <button
-                  type="button"
-                  className="dtc-nav-item"
-                  style={{ flex: 1, minWidth: 0 }}
-                  data-active={selectedScope === 'workspace' && selectedWorkspace === ws.key}
-                  title={ws.key}
-                  onClick={() => {
-                    setSelectedScope('workspace');
-                    setSelectedWorkspace(ws.key);
-                  }}
-                >
-                  <span
-                    style={{
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {ws.displayName}
-                  </span>
-                  {ws.overrideCount > 0 ? (
-                    <span className="dtc-tab-count">{ws.overrideCount}</span>
-                  ) : null}
-                </button>
-                {ws.hasRules ? (
+            <div className="dtc-ws-list">
+              {workspaces.map((ws) => (
+                <div key={ws.key} className="dtc-ws-row">
                   <button
                     type="button"
-                    className="dtc-btn dtc-btn-xs"
-                    title={translate(lang, 'action.removeWorkspace')}
-                    onClick={() => void handleRemoveWorkspace(ws.key)}
+                    className="dtc-nav-item"
+                    data-active={selectedScope === 'workspace' && selectedWorkspace === ws.key}
+                    title={ws.key}
+                    onClick={() => {
+                      setSelectedScope('workspace');
+                      setSelectedWorkspace(ws.key);
+                    }}
                   >
-                    ×
+                    <span className="dtc-ws-name">{ws.displayName}</span>
+                    {ws.overrideCount > 0 ? (
+                      <span className="dtc-tab-count">{ws.overrideCount}</span>
+                    ) : null}
                   </button>
-                ) : null}
-              </div>
-            ))
+                  {ws.hasRules ? (
+                    <button
+                      type="button"
+                      className="dtc-btn dtc-btn-xs dtc-ws-remove"
+                      title={translate(lang, 'action.removeWorkspace')}
+                      onClick={() => void handleRemoveWorkspace(ws.key)}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
           )}
         </div>
 

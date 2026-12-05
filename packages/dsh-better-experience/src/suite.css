@@ -227,7 +227,7 @@
   inset-block-start: calc(100% + 6px);
 }
 
-/* Settings Suite Overview Panel */
+/* Settings Suite Overview Panel — expandable module cards */
 .dbe-panel {
   display: flex;
   flex-direction: column;
@@ -349,19 +349,56 @@
 .dbe-list {
   display: flex;
   flex-direction: column;
+  gap: 6px;
 }
 
-.dbe-row {
+.dbe-card {
+  border: 1px solid var(--dsh-hairline);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform, transparent);
+  overflow: hidden;
+}
+
+.dbe-card-head {
+  appearance: none;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 8px 2px;
-  border-block-end: 1px solid var(--dsh-hairline);
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
 }
 
-.dbe-row:last-child {
-  border-block-end: none;
+.dbe-card-head:hover {
+  background: var(--dsh-hover-bg);
+}
+
+.dbe-card-head:focus-visible {
+  outline: 2px solid var(--dsw-alias-link, var(--dsh-dot-active));
+  outline-offset: -2px;
+}
+
+.dbe-chevron {
+  flex: none;
+  inline-size: 0;
+  block-size: 0;
+  margin-block-start: 6px;
+  border-inline-start: 4.5px solid currentColor;
+  border-block-start: 4px solid transparent;
+  border-block-end: 4px solid transparent;
+  color: var(--dsw-alias-label-tertiary, currentColor);
+  transition: transform 0.15s ease;
+  transform-origin: 25% 50%;
+}
+
+.dbe-chevron[data-open="true"] {
+  transform: rotate(90deg);
 }
 
 .dbe-row-body {
@@ -429,3 +466,134 @@
   color: var(--dsw-alias-label-tertiary, currentColor);
   opacity: 0.72;
 }
+
+.dbe-card-body {
+  border-block-start: 1px solid var(--dsh-hairline);
+  padding: 8px 10px 10px;
+  background: var(--dsh-soft-bg);
+}
+
+.dbe-card-body[hidden] {
+  display: none;
+}
+
+.dbe-body-note {
+  margin: 0;
+  padding: 2px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-secondary, currentColor);
+  opacity: 0.85;
+}
+
+.dbe-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dbe-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 2px;
+  cursor: pointer;
+}
+
+.dbe-field[data-busy="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.dbe-field-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-inline-size: 0;
+}
+
+.dbe-field-label {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-primary, currentColor);
+}
+
+.dbe-field-key {
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, currentColor);
+  opacity: 0.78;
+}
+
+.dbe-switch {
+  appearance: none;
+  flex: none;
+  inline-size: 32px;
+  block-size: 18px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--dsh-hairline);
+  background: var(--dsh-soft-bg);
+  position: relative;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.dbe-switch::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 12px;
+  block-size: 12px;
+  border-radius: 999px;
+  background: var(--dsw-alias-label-tertiary, currentColor);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+.dbe-switch:checked {
+  background: var(--dsw-alias-state-business-primary, var(--dsh-dot-active));
+  border-color: transparent;
+}
+
+.dbe-switch:checked::after {
+  transform: translateX(14px);
+  background: var(--dsw-alias-bg-base, #fff);
+}
+
+.dbe-switch:focus-visible {
+  outline: 2px solid var(--dsw-alias-link, var(--dsh-dot-active));
+  outline-offset: 2px;
+}
+
+.dbe-switch:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.dbe-embed {
+  display: block;
+  min-inline-size: 0;
+}
+
+/* The card already names and describes the module, so the embedded Tools Ctrl
+   panel drops its own heading (keeping its export/import actions) and releases
+   the full-page minimum height it uses when it owns a settings page. */
+.dbe-embed .dtc-settings {
+  padding: 0;
+  gap: 10px;
+}
+
+.dbe-embed .dtc-settings-head {
+  justify-content: flex-end;
+}
+
+.dbe-embed .dtc-settings-head > div:first-child {
+  display: none;
+}
+
+.dbe-embed .dtc-settings-grid {
+  min-height: 0;
+}
+

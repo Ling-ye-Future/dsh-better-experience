@@ -3,7 +3,6 @@ import { ensureStyles, readClientService } from '@local/dsh-better-shared/client
 import {
   type ClientContextLike,
   type ClientLocaleServiceLike,
-  type SlotsServiceLike,
 } from './types.js';
 import { createControlApiClient } from './api.js';
 import {
@@ -24,6 +23,9 @@ import { registerSidebarBridge, SIDEBAR_TAB_ID } from './sidebar-bridge.js';
 export const PLUGIN_ID = '@local/dsh-better-tools-ctrl';
 export const name = PLUGIN_ID;
 export const inject = ['slots', 'locale'];
+
+/** Client service the Better Experience settings page reads to embed this panel. */
+export const SETTINGS_PANEL_SERVICE = 'betterExperienceToolsCtrlPanel';
 
 export function readLangFromCtx(ctx: ClientContextLike): UiLang {
   try {
@@ -84,7 +86,6 @@ export function apply(ctx: ClientContextLike): void {
 
   const api = createControlApiClient(ctx);
   const locale = readClientService<ClientLocaleServiceLike>(ctx, 'locale');
-  const slots = readClientService<SlotsServiceLike>(ctx, 'slots');
 
   if (typeof locale?.register === 'function') {
     const cleanups: Array<() => void> = [];
@@ -147,23 +148,14 @@ export function apply(ctx: ClientContextLike): void {
   );
   ctx.effect?.(() => disposeSidebar, 'dsh-better-tools-ctrl: sidebar bridge');
 
-  // 2. Register DSH Settings section for Global & Workspace management (order 29, right after Better Experience 28)
-  if (slots) {
-    const disposeSettings = slots.inject('settings.section', () =>
-      slots.register(
-        {
-          name: 'settings.section',
-          id: 'better-tools-ctrl',
-          order: 29,
-          locale: LOCALE_NAMESPACE,
-          label: () => translate(readLangFromCtx(ctx), 'plugin.settingsNav'),
-        },
-        () => <SettingsRoot />,
-      ),
-    );
-    if (typeof disposeSettings === 'function') {
-      ctx.effect?.(() => disposeSettings, 'dsh-better-tools-ctrl: settings section');
-    }
+  // 2. Publish the Global & Workspace panel for the Better Experience settings page.
+  //
+  // The suite page hosts this panel inside its own Tools Ctrl card, so this
+  // plugin no longer claims a separate `settings.section` seat. The service is
+  // the only seam: the suite reads it lazily and renders the panel where the
+  // user expects one consolidated settings surface.
+  if (typeof ctx.provide === 'function') {
+    ctx.provide(SETTINGS_PANEL_SERVICE, { SettingsRoot });
   }
 }
 

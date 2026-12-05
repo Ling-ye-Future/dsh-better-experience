@@ -6,6 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
+import z from '@deepseek-ai/schemastery';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import YAML from 'yaml';
@@ -15,6 +16,8 @@ import zh from '../locale/zh.json' with { type: 'json' };
 import { SUITE_CATEGORIES, SUITE_MODULES } from '../src/catalog.js';
 import {
   apply as applyHost,
+  buildModuleConfigView,
+  collectBooleanFields,
   inspectSuiteEntries,
   inspectSuiteEntriesAsync,
   invalidateSuiteStatusCache,
@@ -335,6 +338,125 @@ test('host /better-experience/api/status reports showSettingsOverview, showCompo
   assert.equal(planMod.version, '0.8.8');
 });
 
+test('host /better-experience/api/module-config exposes only boolean fields and refuses everything else', async () => {
+  const schema = z.object({
+    enableGrill: z.boolean().default(true).volatile().description('Enable grill'),
+    count: z.number().default(3).volatile(),
+    map: z.dict(z.boolean()).default({}).volatile(),
+  });
+
+  // Unit level: the walker selects boolean leaves only and skips dict keys.
+  const fields = collectBooleanFields(schema.toJSON(), { enableGrill: false, count: 3, map: {} });
+  assert.deepEqual(fields.map(f => f.key), ['enableGrill']);
+  assert.equal(fields[0].value, false);
+
+  // Disabled and unknown entries never expose a writable surface.
+  const view = buildModuleConfigView(
+    [
+      { entryId: 'exp-better-plan', state: 'bundled', activeEntryId: 'exp-better-plan' },
+      { entryId: 'exp-better-git', state: 'disabled', activeEntryId: null },
+      { entryId: 'exp-absent', state: 'bundled', activeEntryId: 'exp-absent' },
+    ],
+    [{ ns: 'exp-better-plan', schema: schema.toJSON(), value: { enableGrill: true }, revision: 4 }],
+  );
+  assert.equal(view.available, true);
+  assert.equal(view.modules[0].writable, true);
+  assert.equal(view.modules[0].revision, 4);
+  assert.equal(view.modules[1].writable, false);
+  assert.deepEqual(view.modules[1].fields, []);
+  assert.equal(view.modules[2].writable, false);
+
+  // Route level: writes are restricted to the schema's own boolean leaves.
+  let configHandler = null;
+  let written = null;
+  let conflictNext = false;
+  let currentValue = { enableGrill: true };
+  let revision = 4;
+  const mockCtx = {
+    loader: {
+      entries: () => [
+        { disabled: false, options: { id: 'exp-better-plan', name: '@local/dsh-better-plan' }, manifest: { version: '0.3.1' } },
+      ],
+    },
+    connection: { admit: () => ({ peer: {} }) },
+    settings: {
+      describe: () => [{
+        ns: 'exp-better-plan',
+        schema: schema.toJSON(),
+        value: currentValue,
+        revision,
+        applies: 'live',
+      }],
+      async update(ns, patch, expected) {
+        if (conflictNext) {
+          const err = new Error('settings namespace changed since it was read');
+          err.code = 'SETTINGS_CONFLICT';
+          throw err;
+        }
+        written = { ns, patch, expected };
+        currentValue = { ...currentValue, ...patch };
+        revision += 1;
+      },
+    },
+    webServer: {
+      register(route) {
+        if (route.path === '/better-experience/api/module-config') configHandler = route.handler;
+        return () => {};
+      },
+    },
+    effect(fn) { fn(); },
+    inject(_deps, fn) { fn(mockCtx); },
+  };
+
+  applyHost(mockCtx, {});
+  assert.equal(typeof configHandler, 'function');
+
+  const call = async (method, body) => {
+    let code = 200;
+    let text = '';
+    await configHandler(
+      {
+        method,
+        headers: {},
+        async *[Symbol.asyncIterator]() {
+          if (body !== undefined) yield Buffer.from(JSON.stringify(body));
+        },
+      },
+      { writeHead(status) { code = status; }, end(payload) { text = payload ?? ''; } },
+    );
+    return { code, data: JSON.parse(text) };
+  };
+
+  const read = await call('GET');
+  assert.equal(read.code, 200);
+  assert.equal(read.data.available, true);
+  assert.deepEqual(read.data.modules[0].fields.map(f => f.key), ['enableGrill']);
+
+  const write = await call('POST', { entryId: 'exp-better-plan', key: 'enableGrill', value: false });
+  assert.equal(write.code, 200);
+  assert.deepEqual(written, { ns: 'exp-better-plan', patch: { enableGrill: false }, expected: 4 });
+  assert.equal(write.data.modules[0].fields[0].value, false);
+
+  // A non-boolean field, an unknown module, and a malformed body are all refused.
+  const notBoolean = await call('POST', { entryId: 'exp-better-plan', key: 'count', value: true });
+  assert.equal(notBoolean.code, 400);
+  assert.equal(notBoolean.data.error, 'field-not-writable');
+
+  const unknownModule = await call('POST', { entryId: 'exp-absent', key: 'enableGrill', value: true });
+  assert.equal(unknownModule.code, 404);
+  assert.equal(unknownModule.data.error, 'module-not-configurable');
+
+  const malformed = await call('POST', { entryId: 'exp-better-plan', key: 'enableGrill', value: 'yes' });
+  assert.equal(malformed.code, 400);
+  assert.equal(malformed.data.error, 'invalid-request');
+
+  // A concurrent edit surfaces as a conflict rather than an overwrite.
+  conflictNext = true;
+  const conflict = await call('POST', { entryId: 'exp-better-plan', key: 'enableGrill', value: true });
+  assert.equal(conflict.code, 409);
+  assert.equal(conflict.data.error, 'settings-conflict');
+});
+
 test('Phase 1: inspectSuiteEntriesAsync caches async manifest reads with TTL and invalidates on entry change or explicit invalidation', async () => {
   invalidateSuiteStatusCache();
   let readCalls = 0;
@@ -482,6 +604,49 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.match(zhHtml, /dbe-row-desc/);
   assert.match(zhHtml, /需 Better Sidebar/);
   assert.doesNotMatch(zhHtml, /class="dbe-row"[^>]*title=/);
+
+  // 4b. Every module renders as a collapsed card that carries its status colour.
+  assert.equal((zhHtml.match(/class="dbe-card"/g) ?? []).length, 12);
+  assert.equal((zhHtml.match(/aria-expanded="false"/g) ?? []).length, 12);
+  assert.match(zhHtml, /class="dbe-chevron" data-open="false"/);
+  assert.match(zhHtml, /class="dsh-sdot" data-tone="pass"/);
+  // A disabled module keeps the neutral (colourless) status dot.
+  assert.match(zhHtml, /data-module="exp-better-sidebar" data-open="false" data-state="disabled"/);
+
+  // 4c. Collapsed bodies stay in the DOM but hidden, so expanding needs no refetch
+  // of the module list and the aria-controls target always resolves.
+  assert.equal((zhHtml.match(/class="dbe-card-body"[^>]*hidden=""/g) ?? []).length, 12);
+  assert.match(zhHtml, /aria-controls="dbe-body-exp-better-tools-ctrl"/);
+  assert.match(zhHtml, /id="dbe-body-exp-better-tools-ctrl"/);
+
+  // 4e. Every boolean field a bundled module exposes has a localized label, so no
+  // card falls back to the raw schema key. dsh-better-sidebar declares no schema
+  // descriptions, which is exactly the case that used to leak English keys.
+  const sidebarBooleanKeys = [
+    'autoOpenSubagent', 'autoOpenJobs', 'tasksAutoFoldSettled', 'tasksAutoFoldBranches',
+    'tasksAutoFoldIdle', 'jobsAutoCollapse', 'mobileNoAutoOpen', 'mobileDefaultTree',
+    'agentOpenTools', 'editorExplorer', 'editorGitGutter', 'htmlViewerNoSandbox',
+    'htmlViewerDefaultUnsafe', 'guideTakeover',
+  ];
+  for (const key of sidebarBooleanKeys) {
+    assert.ok(zh.ui[`field.${key}`], `zh locale must label sidebar field ${key}`);
+    assert.ok(en.ui[`field.${key}`], `en locale must label sidebar field ${key}`);
+  }
+
+  // 4d. An expanded card renders its body: a disabled module reports why, and the
+  // Tools Ctrl card asks for its panel service instead of duplicating the controls.
+  const expandedDisabledHtml = renderToStaticMarkup(
+    React.createElement(exportsObj.SuiteSettingsSection, {
+      initialModules: modulesWithDisabledSidebar,
+      initialExpanded: { 'exp-better-sidebar': true, 'exp-better-tools-ctrl': true },
+    }),
+  );
+  assert.match(expandedDisabledHtml, /data-module="exp-better-sidebar" data-open="true"/);
+  assert.match(expandedDisabledHtml, /id="dbe-body-exp-better-sidebar"><p class="dbe-body-note">未启用/);
+  assert.match(
+    expandedDisabledHtml,
+    /id="dbe-body-exp-better-tools-ctrl"><p class="dbe-body-note">Better Tools Ctrl 尚未就绪/,
+  );
 
   // English localization without t('refresh') === zh.ui.refresh hack
   const enHtml = renderToStaticMarkup(

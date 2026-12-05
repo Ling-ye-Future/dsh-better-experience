@@ -316,8 +316,10 @@ test('built client bundle handles betterSidebar priority, native fallback, local
   assert.equal(fetchCalls[0].url, 'dsh-app://host/api/dsh-better-tools-ctrl/state?scope=global');
   assert.equal(fetchCalls[0].init.credentials, 'same-origin');
 
-  // 5. apply() registers settings section at order 29 with id better-tools-ctrl
+  // 5. apply() publishes the settings panel for the Better Experience page and
+  //    no longer claims its own settings.section seat.
   const settingsSlots = [];
+  const provided = new Map();
   client.apply({
     get(name) {
       if (name === 'locale') {
@@ -337,11 +339,12 @@ test('built client bundle handles betterSidebar priority, native fallback, local
       }
       return undefined;
     },
+    provide(name, value) { provided.set(name, value); },
     effect() { /* noop */ },
   });
-  assert.equal(settingsSlots.length, 1);
-  assert.equal(settingsSlots[0].spec.id, 'better-tools-ctrl');
-  assert.equal(settingsSlots[0].spec.order, 29);
+  assert.equal(settingsSlots.length, 0, 'Tools Ctrl must not claim a standalone settings section');
+  assert.equal(provided.has(client.SETTINGS_PANEL_SERVICE), true);
+  assert.equal(typeof provided.get(client.SETTINGS_PANEL_SERVICE)?.SettingsRoot, 'function');
 
   // 6. SSR rendering of CapabilityPanel and SettingsSection
   const sampleSnapshot = {
@@ -489,4 +492,13 @@ test('built client bundle handles betterSidebar priority, native fallback, local
   assert.match(settingsHtml, /Global &amp; Workspace Capability Control/);
   assert.match(settingsHtml, /Export JSON/);
   assert.match(settingsHtml, /demo/);
+  // Settings chrome: batch actions and workspace rows carry their own hooks so the
+  // settings-only stylesheet can quiet them without touching the sidebar.
+  assert.match(settingsHtml, /dtc-batch-actions/);
+  assert.match(settingsHtml, /dtc-ws-name/);
+  assert.match(settingsHtml, /dtc-ws-list/);
+  assert.match(settingsHtml, /dtc-settings-grid/);
+  // The sidebar keeps its current look: no settings-only hooks leak into it.
+  assert.doesNotMatch(sidebarHtml, /dtc-ws-name/);
+  assert.doesNotMatch(sidebarHtml, /dtc-settings-grid/);
 });

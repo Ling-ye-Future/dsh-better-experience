@@ -9,7 +9,13 @@ import { PLUGIN_ID, createTranslator } from './suite-ui.js';
 
 export { effectiveProjectionActive } from '@local/dsh-better-shared/client';
 export { SuiteComposerHub, SuiteSettingsSection };
-export { refreshSuiteStatus, resetSuiteStatusStore, subscribeSuiteStore } from './suite-status-store.js';
+export {
+  refreshModuleConfig,
+  refreshSuiteStatus,
+  resetSuiteStatusStore,
+  setModuleBoolean,
+  subscribeSuiteStore,
+} from './suite-status-store.js';
 
 const LOCALE_NS = 'betterExperience';
 const SLOT_INPUT_RIGHT = 'conversation.input.right';

@@ -1,5 +1,6 @@
 import {
   isDocumentVisible,
+  postHostJson,
   resolveHostApiUrl,
   setComposerHubActive,
   shallowEqual,
@@ -15,12 +16,19 @@ const INITIAL_SUITE_SNAPSHOT = {
     showComposerHub: true,
   },
   modules: null,
+  // Per-module live configuration (boolean toggles) is fetched lazily: the
+  // settings page asks for it the first time a card is expanded.
+  configAvailable: null,
+  configLoading: false,
+  configError: '',
+  configModules: null,
 };
 
 const FOCUS_REFRESH_COOLDOWN_MS = 500;
 
 let suiteSnapshot = INITIAL_SUITE_SNAPSHOT;
 let suiteInflight = null;
+let suiteConfigInflight = null;
 let lastSuiteRefreshAt = 0;
 let pluginMounted = false;
 const suiteListeners = new Set();
@@ -47,6 +55,36 @@ function sameSuiteModules(a, b) {
   return true;
 }
 
+function sameConfigModules(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (!x || !y) return false;
+    if (
+      x.entryId !== y.entryId
+      || x.ns !== y.ns
+      || x.revision !== y.revision
+      || x.writable !== y.writable
+      || !Array.isArray(x.fields)
+      || !Array.isArray(y.fields)
+      || x.fields.length !== y.fields.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < x.fields.length; j += 1) {
+      const fx = x.fields[j];
+      const fy = y.fields[j];
+      if (fx === fy) continue;
+      if (!fx || !fy) return false;
+      if (fx.key !== fy.key || fx.value !== fy.value || fx.description !== fy.description) return false;
+    }
+  }
+  return true;
+}
+
 function isSuiteSnapshotEqual(prev, next) {
   if (prev === next) return true;
   if (!prev || !next) return false;
@@ -56,6 +94,10 @@ function isSuiteSnapshotEqual(prev, next) {
     && prev.error === next.error
     && shallowEqual(prev.config, next.config)
     && sameSuiteModules(prev.modules, next.modules)
+    && prev.configAvailable === next.configAvailable
+    && prev.configLoading === next.configLoading
+    && prev.configError === next.configError
+    && sameConfigModules(prev.configModules, next.configModules)
   );
 }
 
@@ -76,9 +118,105 @@ export function getSuiteSnapshot() {
 
 export function resetSuiteStatusStore() {
   suiteInflight = null;
+  suiteConfigInflight = null;
   lastSuiteRefreshAt = 0;
   suiteSnapshot = INITIAL_SUITE_SNAPSHOT;
   for (const listener of suiteListeners) listener();
+}
+
+function applyConfigPayload(payload) {
+  const modules = Array.isArray(payload?.modules) ? payload.modules : [];
+  emitSuiteSnapshot({
+    ...suiteSnapshot,
+    configAvailable: payload?.available !== false,
+    configLoading: false,
+    configError: '',
+    configModules: modules,
+  });
+  return suiteSnapshot;
+}
+
+function emitConfigError(message) {
+  emitSuiteSnapshot({
+    ...suiteSnapshot,
+    configLoading: false,
+    configError: message,
+  });
+  return null;
+}
+
+/**
+ * Fetch the per-module boolean configuration view.
+ *
+ * Lazy on purpose: the settings page calls this the first time a card expands,
+ * so opening Settings does not fan out a describe() over every bundled entry.
+ * @param ctx - Client context used to resolve the Host API URL.
+ * @param options - `force` re-fetches even when a view is already cached.
+ * @returns The updated suite snapshot, or null when the request failed.
+ */
+export async function refreshModuleConfig(ctx = null, options = {}) {
+  if (typeof fetch !== 'function') return null;
+  if (suiteConfigInflight) return suiteConfigInflight;
+  const { force = false } = options || {};
+  if (!force && Array.isArray(suiteSnapshot.configModules)) return suiteSnapshot;
+
+  emitSuiteSnapshot({ ...suiteSnapshot, configLoading: true, configError: '' });
+
+  suiteConfigInflight = (async () => {
+    try {
+      const res = await fetch(resolveHostApiUrl(ctx, 'better-experience/api/module-config'), {
+        credentials: 'same-origin',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      return applyConfigPayload(data);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      return emitConfigError(errMsg || 'Request failed');
+    } finally {
+      suiteConfigInflight = null;
+    }
+  })();
+
+  return suiteConfigInflight;
+}
+
+/**
+ * Toggle one schema-declared boolean field of a bundled module.
+ *
+ * The Host re-reads its own schema before writing, so the client only names the
+ * module and the field key. A revision conflict is surfaced as `conflict` and
+ * the caller re-fetches instead of retrying blindly.
+ * @param ctx - Client context used to resolve the Host API URL.
+ * @param input - `{ entryId, key, value }` naming one boolean field.
+ * @returns `{ ok: true }` or `{ ok: false, reason }`.
+ */
+export async function setModuleBoolean(ctx, input) {
+  const entryId = typeof input?.entryId === 'string' ? input.entryId : '';
+  const key = typeof input?.key === 'string' ? input.key : '';
+  if (!entryId || !key || typeof input?.value !== 'boolean') {
+    return { ok: false, reason: 'invalid-request' };
+  }
+  try {
+    const data = await postHostJson(ctx, 'better-experience/api/module-config', {
+      entryId,
+      key,
+      value: input.value,
+    });
+    applyConfigPayload(data);
+    return { ok: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const conflict = /settings-conflict/.test(message) || err?.code === 'SETTINGS_CONFLICT';
+    if (conflict) {
+      await refreshModuleConfig(ctx, { force: true });
+      return { ok: false, reason: 'conflict' };
+    }
+    emitConfigError(message || 'Request failed');
+    return { ok: false, reason: 'error' };
+  }
 }
 
 export async function refreshSuiteStatus(ctx = null, options = {}) {
@@ -115,6 +253,7 @@ export async function refreshSuiteStatus(ctx = null, options = {}) {
         setComposerHubActive(showComposerHub);
       }
       const next = {
+        ...suiteSnapshot,
         loaded: true,
         loading: false,
         error: '',

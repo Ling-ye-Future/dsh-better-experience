@@ -601,3 +601,418 @@
   display: flex;
   flex-direction: column;
 }
+
+
+/* ========================================================================
+   Settings-page refinement — scoped to .dtc-settings only.
+   Matches DSH's native settings language: hairline separators instead of
+   card borders, generous vertical rhythm, and batch actions that appear on
+   hover or keyboard focus so the column stays quiet.
+   ======================================================================== */
+
+.dtc-settings {
+  --dtc-hairline: var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
+  --dtc-row-hover: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.08));
+  gap: 18px;
+}
+
+.dtc-settings .dtc-settings-head {
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 2px;
+}
+
+.dtc-settings .dtc-settings-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+}
+
+.dtc-settings .dtc-settings-desc {
+  margin-top: 6px;
+  max-width: 62ch;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dtc-text-tertiary);
+}
+
+.dtc-settings .dtc-settings-grid {
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 24px;
+  min-height: 520px;
+}
+
+/* --- Left rail ---------------------------------------------------------- */
+
+.dtc-settings .dtc-settings-nav {
+  align-self: start;
+  border: none;
+  border-inline-end: 1px solid var(--dtc-hairline);
+  border-radius: 0;
+  padding: 2px 16px 12px 0;
+  gap: 2px;
+  background: transparent;
+  min-height: 0;
+}
+
+.dtc-settings .dtc-nav-item {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  color: var(--dtc-text-secondary);
+}
+
+.dtc-settings .dtc-nav-item:hover {
+  background: var(--dtc-row-hover);
+  color: var(--dtc-text);
+}
+
+.dtc-settings .dtc-nav-item[data-active="true"] {
+  background: var(--dtc-row-hover);
+  color: var(--dtc-text);
+  font-weight: 600;
+}
+
+.dtc-settings .dtc-nav-section-title {
+  margin: 14px 0 2px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--dtc-text-tertiary);
+}
+
+.dtc-settings .dtc-add-ws {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 6px;
+}
+
+.dtc-settings .dtc-add-ws-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  font-size: 12px;
+  background: transparent;
+  border-color: var(--dtc-hairline);
+}
+
+.dtc-settings .dtc-add-ws .dtc-btn-primary {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.dtc-settings .dtc-ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  max-height: 340px;
+  overflow-y: auto;
+  padding-inline-end: 2px;
+}
+
+.dtc-settings .dtc-ws-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dtc-settings .dtc-ws-row .dtc-nav-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.dtc-settings .dtc-ws-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dtc-settings .dtc-ws-row .dtc-tab-count {
+  flex: none;
+}
+
+.dtc-settings .dtc-ws-remove {
+  flex: none;
+  border: none;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.dtc-settings .dtc-ws-row:hover .dtc-ws-remove,
+.dtc-settings .dtc-ws-row:focus-within .dtc-ws-remove {
+  opacity: 1;
+}
+
+.dtc-settings .dtc-nav-empty {
+  padding: 6px 10px 2px;
+  font-size: 11.5px;
+  line-height: 18px;
+  color: var(--dtc-text-tertiary);
+}
+
+/* --- Right pane --------------------------------------------------------- */
+
+.dtc-settings .dtc-settings-pane {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+  min-height: 0;
+}
+
+/* `SettingsSection` renders ONE element carrying both classes, so the same-element
+   selector paints the page root transparent; the descendant selector still covers
+   the nested `CapabilityPanel` root. Without the first selector the outer root kept
+   `--dtc-bg` and stood out as a white block against the settings surface. */
+.dtc-settings.dtc-root,
+.dtc-settings .dtc-root {
+  background: transparent;
+  height: auto;
+}
+
+.dtc-settings .dtc-header {
+  padding: 0 0 10px;
+  border-bottom: none;
+  gap: 10px;
+}
+
+.dtc-settings .dtc-meta-bar {
+  font-size: 12px;
+}
+
+.dtc-settings .dtc-tabs {
+  padding: 0;
+  gap: 18px;
+  border-bottom: 1px solid var(--dtc-hairline);
+}
+
+.dtc-settings .dtc-tab {
+  font-size: 13px;
+  font-weight: 400;
+  padding: 6px 0 9px;
+}
+
+.dtc-settings .dtc-tab[data-active="true"] {
+  color: var(--dtc-text);
+  font-weight: 600;
+  border-bottom-color: var(--dtc-text);
+}
+
+.dtc-settings .dtc-toolbar {
+  padding: 12px 0;
+  gap: 8px;
+  border-bottom: none;
+  align-items: stretch;
+}
+
+.dtc-settings .dtc-toolbar .dtc-search {
+  flex: 1 1 100%;
+}
+
+.dtc-settings .dtc-toolbar .dtc-segmented {
+  align-self: flex-start;
+}
+
+.dtc-settings .dtc-search {
+  height: 32px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  border-color: var(--dtc-hairline);
+}
+
+.dtc-settings .dtc-search:focus {
+  background: transparent;
+  border-color: var(--dtc-text-tertiary);
+}
+
+.dtc-settings .dtc-segmented {
+  border-radius: var(--dsw-radius-sm, 8px);
+  border-color: var(--dtc-hairline);
+  background: transparent;
+}
+
+.dtc-settings .dtc-seg-btn {
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 4px 10px;
+}
+
+.dtc-settings .dtc-seg-btn[data-active="true"] {
+  background: var(--dtc-row-hover);
+  box-shadow: none;
+}
+
+.dtc-settings .dtc-body {
+  padding: 0;
+  gap: 0;
+  overflow: visible;
+}
+
+/* --- Groups: hairline separators, no card chrome ------------------------ */
+
+.dtc-settings .dtc-group {
+  border: none;
+  border-bottom: 1px solid var(--dtc-hairline);
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.dtc-settings .dtc-group:last-child {
+  border-bottom: none;
+}
+
+.dtc-settings .dtc-group-head {
+  padding: 13px 2px;
+  background: transparent;
+  border-bottom: none;
+  gap: 12px;
+  flex-wrap: nowrap;
+}
+
+.dtc-settings .dtc-group-toggle {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--dtc-text);
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dtc-settings .dtc-group-toggle > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dtc-settings .dtc-chevron {
+  width: 10px;
+  font-size: 9px;
+}
+
+.dtc-settings .dtc-pill {
+  font-size: 11px;
+  padding: 0 6px;
+  border-color: var(--dtc-hairline);
+  background: transparent;
+}
+
+.dtc-settings .dtc-pill[data-tone="accent"] {
+  background: var(--dtc-accent-soft);
+  border-color: transparent;
+}
+
+.dtc-settings .dtc-tab-count {
+  font-size: 11px;
+  background: transparent;
+  padding: 0;
+  color: var(--dtc-text-tertiary);
+}
+
+/* Batch actions stay quiet until the group is hovered or keyboard-focused. */
+.dtc-settings .dtc-batch-actions {
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.dtc-settings .dtc-group-head:hover .dtc-batch-actions,
+.dtc-settings .dtc-group-head:focus-within .dtc-batch-actions,
+.dtc-settings .dtc-subgroup-head:hover .dtc-batch-actions,
+.dtc-settings .dtc-subgroup-head:focus-within .dtc-batch-actions {
+  opacity: 1;
+}
+
+.dtc-settings .dtc-batch-actions .dtc-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--dtc-text-tertiary);
+  height: 22px;
+  padding: 0 6px;
+}
+
+.dtc-settings .dtc-batch-actions .dtc-btn:hover:not(:disabled) {
+  background: var(--dtc-row-hover);
+  color: var(--dtc-text);
+}
+
+/* --- Nested categories and tool rows ------------------------------------ */
+
+.dtc-settings .dtc-subgroup {
+  border-top: 1px solid var(--dtc-hairline);
+}
+
+.dtc-settings .dtc-subgroup:first-child {
+  border-top: none;
+}
+
+.dtc-settings .dtc-subgroup-head {
+  padding: 9px 2px 9px 16px;
+  background: transparent;
+  border-bottom: none;
+}
+
+.dtc-settings .dtc-subgroup-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--dtc-text-secondary);
+}
+
+.dtc-settings .dtc-row {
+  padding: 8px 2px 8px 28px;
+  border-bottom: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+}
+
+.dtc-settings .dtc-subgroup[data-flat="true"] .dtc-row,
+.dtc-settings .dtc-row[data-flat="true"] {
+  padding-left: 16px;
+}
+
+.dtc-settings .dtc-row:hover {
+  background: var(--dtc-row-hover);
+}
+
+.dtc-settings .dtc-code {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.dtc-settings .dtc-desc {
+  font-size: 11.5px;
+  color: var(--dtc-text-tertiary);
+}
+
+.dtc-settings .dtc-empty {
+  padding: 40px 16px;
+}
+
+@media (max-width: 720px) {
+  .dtc-settings .dtc-settings-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .dtc-settings .dtc-settings-nav {
+    border-inline-end: none;
+    border-bottom: 1px solid var(--dtc-hairline);
+    padding: 0 0 12px;
+  }
+}

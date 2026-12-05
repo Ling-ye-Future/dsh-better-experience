@@ -50,7 +50,7 @@
     "settings.desc": "Global rules form the baseline; Workspace rules apply per project directory and may allow or deny inherited items. Per-session overrides live in the right sidebar.",
     "settings.globalItem": "Global Defaults",
     "settings.workspacesTitle": "Workspaces",
-    "settings.workspacePlaceholder": "Enter workspace path (e.g. /path/to/project)",
+    "settings.workspacePlaceholder": "Workspace path",
     "settings.noWorkspaces": "No workspaces tracked yet. Add one above or open a workspace session.",
     "settings.importOk": "Rules imported and synced to active sessions",
     "settings.importErr": "Import failed: invalid JSON or schema version",

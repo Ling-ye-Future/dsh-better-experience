@@ -481,7 +481,7 @@ export function CapabilityPanel({
                       </span>
                     </button>
 
-                    <div className="dtc-group-actions">
+                    <div className="dtc-group-actions dtc-batch-actions">
                       <button
                         type="button"
                         className="dtc-btn dtc-btn-xs"
@@ -551,7 +551,7 @@ export function CapabilityPanel({
                                   {purpose.enabledCount}/{purpose.totalCount}
                                 </span>
                               </button>
-                              <div className="dtc-group-actions">
+                              <div className="dtc-group-actions dtc-batch-actions">
                                 <button
                                   type="button"
                                   className="dtc-btn dtc-btn-xs"
@@ -644,7 +644,7 @@ export function CapabilityPanel({
                       {srv.tools.length > 0 ? (
                         <button
                           type="button"
-                          className="dtc-btn dtc-btn-xs"
+                          className="dtc-btn dtc-btn-xs dtc-batch-actions"
                           disabled={busy || scopeDisabled}
                           onClick={() =>
                             void handleBatch(
