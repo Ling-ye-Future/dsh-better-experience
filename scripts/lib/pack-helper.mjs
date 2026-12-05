@@ -19,6 +19,7 @@ export const SUBPACKAGE_DIRS = [
   'dsh-better-notice',
   'dsh-better-presets',
   'dsh-better-toolkit',
+  'dsh-better-tools-ctrl',
   'dsh-better-automation',
 ];
 

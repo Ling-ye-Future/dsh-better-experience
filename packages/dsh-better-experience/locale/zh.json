@@ -28,6 +28,8 @@
     "modAutomationDesc": "更好的自动化：全链路 Workflow 编排画布、自动推进 Bot / 定时巡检、多智能体协作与独立执行督导。",
     "modToolkitTitle": "Better Toolkit",
     "modToolkitDesc": "集成无侵入按轮代码快照与 /rewind 回滚、Codex 风格 /review 审查、分层项目记忆 (/init /remember /learn) 与 Boost 深度推演。",
+    "modToolsCtrlTitle": "Better Tools Ctrl",
+    "modToolsCtrlDesc": "全局 → 工作区 → 会话（含子代理）三层管控 Tools、MCP（Server & Tool）与 Skills，支持三态覆写与硬拦截。",
     "modSidebarTitle": "Better Sidebar",
     "modSidebarDesc": "每会话独立的文件树、CodeMirror 编辑器、变更对比与侧边对话，并为预览插件提供注册服务。",
     "modViewTitle": "Better View",

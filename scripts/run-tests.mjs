@@ -74,6 +74,7 @@ const SUITES = [
   { name: 'dsh-better-plan', dir: 'dsh-better-plan', testSubdir: 'test', suffix: '.test.mjs' },
   { name: 'dsh-better-ssh', dir: 'dsh-better-ssh', testSubdir: 'tests', suffix: '.test.mjs' },
   { name: 'dsh-better-toolkit', dir: 'dsh-better-toolkit', testSubdir: 'test', suffix: '.test.mjs' },
+  { name: 'dsh-better-tools-ctrl', dir: 'dsh-better-tools-ctrl', testSubdir: 'test', suffix: '.test.mjs', typecheck: true },
   { name: 'dsh-better-automation', dir: 'dsh-better-automation', testSubdir: 'test', suffix: '.test.mjs' },
   { name: 'dsh-better-experience', dir: 'dsh-better-experience', testSubdir: 'test', suffix: '.test.mjs' },
 ];

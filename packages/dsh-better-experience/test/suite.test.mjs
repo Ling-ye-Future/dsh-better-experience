@@ -33,14 +33,14 @@ function evalGuardExpression(rawJsExpr, existingEntries) {
   });
 }
 
-test('aggregate cordis.patch.yml mounts all 11 modules + suite overview and backs off cleanly against both current and legacy standalone entries', async () => {
+test('aggregate cordis.patch.yml mounts all 12 modules + suite overview and backs off cleanly against both current and legacy standalone entries', async () => {
   const patchRaw = await readFile(path.join(pkgRoot, 'cordis.patch.yml'), 'utf8');
   const doc = YAML.parseDocument(patchRaw);
   assert.equal(doc.errors.length, 0, `YAML parse errors: ${doc.errors.map(e => e.message).join('; ')}`);
 
   const insertItems = doc.contents.items[0].get('insert').items;
-  // 11 included plugins + 1 better-experience-suite status entry = 12 rows
-  assert.equal(insertItems.length, 12);
+  // 12 included plugins + 1 better-experience-suite status entry = 13 rows
+  assert.equal(insertItems.length, 13);
   assert.equal(
     insertItems.some(row => row.get('name') === 'dsh-capability-panel' || row.get('id') === 'exp-capability-panel'),
     false,
@@ -71,7 +71,7 @@ test('aggregate cordis.patch.yml mounts all 11 modules + suite overview and back
     });
   }
   const cleanStatus = inspectSuiteEntries(activeRowsOnCleanProfile);
-  assert.equal(cleanStatus.length, 11);
+  assert.equal(cleanStatus.length, 12);
   assert.equal(cleanStatus.every(m => m.state === 'bundled'), true);
 
   // 2. Legacy standalone entries check: verifies backward-compatible guards recognize old names too!
@@ -95,6 +95,7 @@ test('aggregate cordis.patch.yml mounts all 11 modules + suite overview and back
 
   const newIds = new Set([
     'exp-better-toolkit',
+    'exp-better-tools-ctrl',
     'exp-better-automation',
     'exp-better-view',
     'better-experience-suite',
@@ -121,6 +122,7 @@ test('aggregate cordis.patch.yml mounts all 11 modules + suite overview and back
   const byPkg = Object.fromEntries(hybridStatus.map(m => [m.packageName, m]));
   assert.equal(byPkg['@local/dsh-better-plan'].state, 'standalone');
   assert.equal(byPkg['@local/dsh-better-toolkit'].state, 'bundled');
+  assert.equal(byPkg['@local/dsh-better-tools-ctrl'].state, 'bundled');
   assert.equal(byPkg['@local/dsh-better-automation'].state, 'bundled');
   assert.equal(byPkg['@local/dsh-better-view'].state, 'bundled');
   assert.equal(byPkg['@local/dsh-better-latex'].state, 'standalone');
@@ -130,9 +132,10 @@ test('aggregate cordis.patch.yml mounts all 11 modules + suite overview and back
   assert.equal(byPkg['@local/dsh-better-notice'].state, 'standalone');
   assert.equal(byPkg['@local/dsh-better-presets'].state, 'standalone');
 
-  // 3. Post-insert mutual-evaluation regression check across ALL 9 workspace sub-packages:
+  // 3. Post-insert mutual-evaluation regression check across ALL 10 workspace sub-packages:
   const standaloneSpecs = [
     'dsh-better-toolkit',
+    'dsh-better-tools-ctrl',
     'dsh-better-automation',
     'dsh-better-view',
     'dsh-better-latex',
@@ -190,6 +193,7 @@ test('aggregate cordis.patch.yml mounts all 11 modules + suite overview and back
     }
     for (const pkgName of [
       '@local/dsh-better-toolkit',
+      '@local/dsh-better-tools-ctrl',
       '@local/dsh-better-automation',
       '@local/dsh-better-view',
       '@local/dsh-better-latex',
@@ -217,11 +221,11 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
     .map(d => d.name)
     .sort();
   const pluginDirs = pkgDirs.filter(d => d !== 'dsh-better-shared');
-  assert.equal(pluginDirs.length, 10);
+  assert.equal(pluginDirs.length, 11);
   assert.equal(pkgDirs.every(d => d.startsWith('dsh-better-')), true, `All workspace folders must use dsh-better-*: ${pkgDirs.join(', ')}`);
 
-  // Validate 4 categories and complete zh/en locale keys across all 11 catalog modules
-  assert.equal(SUITE_MODULES.length, 11);
+  // Validate 4 categories and complete zh/en locale keys across all 12 catalog modules
+  assert.equal(SUITE_MODULES.length, 12);
   assert.equal(SUITE_MODULES.some(m => m.packageName === 'dsh-capability-panel'), false);
   assert.deepEqual(SUITE_CATEGORIES, ['planning', 'automation', 'workspace', 'context']);
   for (const cat of SUITE_CATEGORIES) {
@@ -248,7 +252,7 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
   for (const mod of SUITE_MODULES) {
     assert.equal(typeof suitePkg.dependencies[mod.packageName], 'string', `Missing dependency ${mod.packageName}`);
   }
-  assert.equal(suitePkg.bundledDependencies.length, 9);
+  assert.equal(suitePkg.bundledDependencies.length, 10);
   for (const bundledName of suitePkg.bundledDependencies) {
     await access(path.join(pkgRoot, 'node_modules', ...bundledName.split('/'), 'package.json'));
   }
@@ -280,6 +284,7 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
         'dsh-better-notice',
         'dsh-better-presets',
         'dsh-better-toolkit',
+        'dsh-better-tools-ctrl',
         'dsh-better-automation',
       ]) {
         assert.match(stdout, new RegExp(`package/node_modules/@local/${sub}/package\\.json`));
@@ -371,14 +376,16 @@ test('Phase 1: inspectSuiteEntriesAsync caches async manifest reads with TTL and
 });
 
 test('built suite client bundle renders grouped settings, loading/error/disabled states, localized opener, and minimalist SuiteComposerHub', async () => {
-  const [clientCode, cssText, latexManifest, planManifest] = await Promise.all([
+  const [clientCode, cssText, latexManifest, planManifest, toolsCtrlManifest] = await Promise.all([
     readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8'),
     readFile(path.join(pkgRoot, 'src', 'suite.css'), 'utf8'),
     readFile(path.join(repoRoot, 'packages', 'dsh-better-latex', 'package.json'), 'utf8'),
     readFile(path.join(repoRoot, 'packages', 'dsh-better-plan', 'package.json'), 'utf8'),
+    readFile(path.join(repoRoot, 'packages', 'dsh-better-tools-ctrl', 'package.json'), 'utf8'),
   ]);
   const { name: latexName, version: latexVersion } = JSON.parse(latexManifest);
   const { name: planName, version: planVersion } = JSON.parse(planManifest);
+  const { name: toolsCtrlName, version: toolsCtrlVersion } = JSON.parse(toolsCtrlManifest);
   assert.doesNotMatch(cssText, /#7c3aed|#2563eb|#d97706|#16a34a|#1f2328/, 'suite.css must not use flashy tinted or mismatched hardcoded hexes');
 
   let captured;
@@ -428,17 +435,17 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   const exportsObj = clientFactory(requireClient);
   assert.deepEqual(chunkRequests, [], 'The client factory must not eagerly load preview chunks');
 
-  // 1. Initial loading state (no optimistic 11/11 flash!)
+  // 1. Initial loading state (no optimistic 12/12 flash!)
   exportsObj.resetSuiteStatusStore();
   const loadingHtml = renderToStaticMarkup(React.createElement(exportsObj.SuiteSettingsSection, {}));
-  assert.doesNotMatch(loadingHtml, /11\/11/);
+  assert.doesNotMatch(loadingHtml, /12\/12/);
   assert.match(loadingHtml, /正在读取模块状态/);
 
   // 2. Honest error banner with retry button when fetch fails
   const errorHtml = renderToStaticMarkup(
     React.createElement(exportsObj.SuiteSettingsSection, { initialError: 'HTTP 503' }),
   );
-  assert.doesNotMatch(errorHtml, /11\/11/);
+  assert.doesNotMatch(errorHtml, /12\/12/);
   assert.match(errorHtml, /role="alert"/);
   assert.match(errorHtml, /HTTP 503/);
   assert.match(errorHtml, />重试</);
@@ -451,7 +458,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
     }),
   );
   assert.match(hiddenOverviewHtml, /data-overview-disabled="true"/);
-  assert.doesNotMatch(hiddenOverviewHtml, /11\/11/);
+  assert.doesNotMatch(hiddenOverviewHtml, /12\/12/);
   assert.doesNotMatch(hiddenOverviewHtml, /dbe-group/);
 
   // 4. Grouped 4-category rendering with inline descriptions, workspace version injection, and sidebarMissing tag
@@ -464,13 +471,14 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
       initialModules: modulesWithDisabledSidebar,
     }),
   );
-  assert.match(zhHtml, /10\/11 已生效/);
+  assert.match(zhHtml, /11\/12 已生效/);
   assert.match(zhHtml, />规划与澄清</);
   assert.match(zhHtml, />自动化与工具</);
   assert.match(zhHtml, />文档与工作区</);
   assert.match(zhHtml, />上下文与通知</);
   assert.ok(zhHtml.includes(`${planName}@${planVersion}`), 'Suite overview shows the current Plan (with Grill) version');
   assert.ok(zhHtml.includes(`${latexName}@${latexVersion}`), 'Suite overview shows the current LaTeX version');
+  assert.ok(zhHtml.includes(`${toolsCtrlName}@${toolsCtrlVersion}`), 'Suite overview shows the current Tools Ctrl version');
   assert.match(zhHtml, /dbe-row-desc/);
   assert.match(zhHtml, /需 Better Sidebar/);
   assert.doesNotMatch(zhHtml, /class="dbe-row"[^>]*title=/);
@@ -482,7 +490,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
       initialModules: modulesWithDisabledSidebar,
     }),
   );
-  assert.match(enHtml, /10\/11 active/);
+  assert.match(enHtml, /11\/12 active/);
   assert.match(enHtml, />Planning &amp; Clarification</);
   assert.match(enHtml, />Automation &amp; Toolkit</);
   assert.match(enHtml, />Documents &amp; Workspace</);

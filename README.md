@@ -14,6 +14,7 @@ DSH Better Experience：DSH的一款体验增强插件。它把需求澄清、�
 | 编写、编译与预览 LaTeX 论文 | [Better LaTeX · LaTeX 工作台](./packages/dsh-better-latex/README.md) | 在 Better Sidebar 打开「LaTeX 工作台」进行三栏编译、大纲导航与 SyncTeX PDF 预览，或直接打开 `.tex`/`.bib`/`.pdf` 使用智能补全、公式悬停和引用到对话。 |
 | 查看 Git 状态，自己暂存、提交或管理分支 | [Better Git · 版本控制](./packages/dsh-better-git/README.md) | 在「源代码管理」侧栏查看差异和提交历史，管理暂存、分支及远端。它操作 Git 仓库，不是 Agent 的代码审查命令。 |
 | 在 Agent 执行前留存现场，或请它审查改动 | [Better Toolkit · 执行辅助](./packages/dsh-better-toolkit/README.md) | `/checkpoint` 保存工作区快照，`/rewind` 恢复，`/review` 发起只读审查；还提供 `/remember`、`/init`、`/learn` 管理项目记忆，及 `/boost` 强化验证提示。 |
+| 按全局、工作区或会话控制 Tools、MCP 与 Skills | [Better Tools Ctrl · 能力权限控制](./packages/dsh-better-tools-ctrl/README.md) | 在右侧边栏打开「工具控制」实时开关当前会话、工作区或全局默认的工具、MCP 与 Skill，或在「设置 → 工具控制」集中管理工作区配置与导入导出。 |
 | 组织多 Agent 评审，或持续跟进执行 | [Better Automation · 自动化工作台](./packages/dsh-better-automation/README.md) | 在 Better Sidebar 打开「更好的自动化」查看主会话和子代理编排；用 `/debate` 发起群组探讨，用 `/supervise` 开启独立执行督导。自动推进 Bot 和定时巡检在「自动」页签分别配置。 |
 | 在 DSH 里打开远程项目文件 | [Better SSH · 远程文件](./packages/dsh-better-ssh/README.md) | 在侧栏添加「远程文件」标签，使用原 SSH 插件管理主机和凭据。先为当前工作区和会话开放主机，再为文件访问授予目录；随后可浏览、预览、编辑和传输。 |
 | DSH 在后台，不想错过提问或完成通知 | [Better Notice · 桌面通知](./packages/dsh-better-notice/README.md) | DSH 不在前台时，符合条件的事件会触发中文桌面通知；Windows 在支持时也会闪烁任务栏图标。 |
@@ -28,11 +29,11 @@ DSH Better Experience：DSH的一款体验增强插件。它把需求澄清、�
 ## 安装
 
 本地安装。套件要求 DSH `>=0.2.2-rc.5 <0.3.0-0`。
-套件内嵌 9 个独立功能包，并从 npm 源解析 `dsh-better-sidebar`（侧栏）、`dsh-context`（上下文）等外部依赖。**本地归档不等于完全离线安装**：没有缓存的外部依赖仍须能从配置的源获取。若 DSH 提示需要重启，完全退出并重新打开桌面端，仅刷新网页不够。
+套件内嵌 10 个独立功能包，并从 npm 源解析 `dsh-better-sidebar`（侧栏）、`dsh-context`（上下文）等外部依赖。**本地归档不等于完全离线安装**：没有缓存的外部依赖仍须能从配置的源获取。若 DSH 提示需要重启，完全退出并重新打开桌面端，仅刷新网页不够。
 
 ## 工作区结构、构建和测试
 
-`packages/` 包含聚合套件、9 个可单装功能包和内部共享库。使用 Node.js 20 或更新版本，在仓库根目录运行 `npm ci` 安装开发依赖。
+`packages/` 包含聚合套件、10 个可单装功能包和内部共享库。使用 Node.js 20 或更新版本，在仓库根目录运行 `npm ci` 安装开发依赖。
 
 - `npm test`：完整构建（包括 `dist/` 归档），运行各包回归，再执行自动门禁。
 - `npm run test:unit`：使用现有产物跑回归，至多并行 4 个工作区，输出每包用时；可加 `-- --serial` 串行定位问题，或 `-- --filter git --filter automation` 只跑指定工作区。

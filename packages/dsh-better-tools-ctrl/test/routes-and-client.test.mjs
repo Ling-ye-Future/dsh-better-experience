@@ -1,0 +1,426 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  API_PREFIX,
+  CapabilityEnforcer,
+  createControlRouteHandler,
+  registerControlRoutes,
+  RulesStore,
+} from '../lib/index.js';
+
+const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+function loadClientBundle(extraSandbox = {}) {
+  const clientCode = readFileSync(join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  let captured;
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(spec) {
+          captured = spec;
+        },
+      },
+      location: { href: 'http://127.0.0.1:3000/' },
+    },
+    URL,
+    URLSearchParams,
+    console,
+    ...extraSandbox,
+  };
+  vm.runInNewContext(clientCode, sandbox);
+  assert.equal(captured.id, '@local/dsh-better-tools-ctrl');
+  const requireClient = (modName) => {
+    if (modName === 'react') return React;
+    if (modName === 'react/jsx-runtime') {
+      return {
+        jsx: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        jsxs: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        Fragment: React.Fragment,
+      };
+    }
+    throw new Error(`Unexpected module require: ${modName}`);
+  };
+  return { exports: captured.factory(requireClient), sandbox };
+}
+
+function createMockRequest(method, subPath, body, headers = {}) {
+  const payload = body !== undefined ? JSON.stringify(body) : '';
+  return {
+    method,
+    url: `${API_PREFIX}${subPath}`,
+    headers: { host: '127.0.0.1:3000', ...headers },
+    on(event, listener) {
+      if (event === 'data' && payload) {
+        listener(Buffer.from(payload, 'utf8'));
+      }
+      if (event === 'end') {
+        listener();
+      }
+    },
+  };
+}
+
+async function invoke(handler, req) {
+  let status = 200;
+  let raw = '';
+  await handler(req, {
+    writeHead(code) {
+      status = code;
+    },
+    end(text) {
+      raw = text ?? '';
+    },
+  });
+  return { status, body: raw ? JSON.parse(raw) : null };
+}
+
+test('HTTP API routes enforce checkAdmission and serve state/rule/batch/workspace/export/import endpoints', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-better-tools-ctrl-routes-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const store = new RulesStore(join(dir, 'rules.json'));
+  const host = {
+    get(name) {
+      if (name === 'tools') {
+        return {
+          schemas: () => [
+            { name: 'read_file', description: 'Read file' },
+            { name: 'mcp__docs__search', description: 'Search docs' },
+          ],
+        };
+      }
+      if (name === 'skills') {
+        return { list: async () => [{ name: 'reviewer', description: 'Code review' }] };
+      }
+      return undefined;
+    },
+    on: () => () => { /* noop */ },
+    effect: () => { /* noop */ },
+  };
+
+  let admissionResult = { peer: { id: 'local' } };
+  const enforcer = new CapabilityEnforcer(host, store);
+  const handler = createControlRouteHandler(store, enforcer, () => ({
+    admit: () => admissionResult,
+  }));
+
+  // 1. Rejected by connection admission
+  admissionResult = { rejection: 401 };
+  const unauth = await invoke(handler, createMockRequest('GET', '/state?scope=global'));
+  assert.equal(unauth.status, 401);
+
+  // 2. Missing connection fails closed with 503
+  const closedHandler = createControlRouteHandler(store, enforcer, () => undefined);
+  const failClosed = await invoke(closedHandler, createMockRequest('GET', '/state?scope=global'));
+  assert.equal(failClosed.status, 503);
+
+  // 3. Admitted requests succeed across endpoints
+  admissionResult = { peer: { id: 'local' } };
+  const putRes = await invoke(
+    handler,
+    createMockRequest('PUT', '/rule', {
+      scope: 'global',
+      kind: 'tool',
+      name: 'read_file',
+      state: 'deny',
+    }),
+  );
+  assert.equal(putRes.status, 200);
+
+  const stateRes = await invoke(handler, createMockRequest('GET', '/state?scope=global'));
+  assert.equal(stateRes.status, 200);
+  assert.equal(stateRes.body.counts.tools.enabled, 0);
+  assert.equal(stateRes.body.counts.tools.total, 1);
+  assert.equal(stateRes.body.mcpServers.length, 1);
+  assert.equal(stateRes.body.skills.length, 1);
+
+  const wsAdd = await invoke(handler, createMockRequest('POST', '/workspaces', { path: '/workspace/demo' }));
+  assert.equal(wsAdd.status, 200);
+  assert.equal(wsAdd.body.key, '/workspace/demo');
+
+  const exp = await invoke(handler, createMockRequest('GET', '/export'));
+  assert.equal(exp.status, 200);
+  assert.equal(exp.body.global.tools.read_file, 'deny');
+
+  const imp = await invoke(handler, createMockRequest('POST', '/import', {
+    version: 1,
+    global: { tools: { read_file: 'allow' } },
+  }));
+  assert.equal(imp.status, 200);
+  assert.equal(store.getDocument().global.tools.read_file, 'allow');
+});
+
+test('registerControlRoutes works safely under strict Cordis proxy and injects webServer + connection', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-better-tools-ctrl-proxy-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const store = new RulesStore(join(dir, 'rules.json'));
+  const registeredRoutes = [];
+  const injectedDeps = [];
+
+  const makeStrictProxy = (target, forbiddenProps) => new Proxy(target, {
+    get(obj, prop, receiver) {
+      if (typeof prop === 'string' && forbiddenProps.includes(prop)) {
+        throw new Error(`cannot get property "${prop}" without inject`);
+      }
+      return Reflect.get(obj, prop, receiver);
+    },
+  });
+
+  const hostBase = {
+    get(name) {
+      if (name === 'webServer') {
+        return {
+          register(spec) {
+            registeredRoutes.push(spec.path);
+            return () => { /* noop */ };
+          },
+        };
+      }
+      if (name === 'connection') {
+        return { admit: () => ({ peer: {} }) };
+      }
+      return undefined;
+    },
+    on: () => () => { /* noop */ },
+    effect: () => { /* noop */ },
+    inject(deps, cb) {
+      injectedDeps.push(deps);
+      if (deps.includes('webServer') && deps.includes('connection')) {
+        return cb(hostBase);
+      }
+      return undefined;
+    },
+  };
+
+  const strictHost = makeStrictProxy(hostBase, ['webServer', 'connection', 'tools', 'skills', 'agents']);
+  const enforcer = new CapabilityEnforcer(strictHost, store);
+  assert.doesNotThrow(() => registerControlRoutes(strictHost, store, enforcer));
+  assert.deepEqual(registeredRoutes, [API_PREFIX]);
+  assert.deepEqual(injectedDeps, [['webServer', 'connection']]);
+});
+
+test('built client bundle handles betterSidebar priority, native fallback, locale detection, shared URL resolution, and SSR', async () => {
+  const fetchCalls = [];
+  const { exports: client } = loadClientBundle({
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          scope: 'global',
+          parentSessionIds: [],
+          toolGroups: [],
+          mcpServers: [],
+          skills: [],
+          workspaces: [],
+          counts: {
+            tools: { enabled: 0, total: 0, overrides: 0 },
+            mcpServers: { enabled: 0, total: 0, overrides: 0 },
+            mcpTools: { enabled: 0, total: 0, overrides: 0 },
+            skills: { enabled: 0, total: 0, overrides: 0 },
+          },
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }),
+      };
+    },
+  });
+
+  assert.equal(client.SIDEBAR_TAB_ID, 'dsh-better-tools-ctrl');
+  assert.equal(client.LOCALE_NAMESPACE, 'dsh-better-tools-ctrl');
+
+  // 1. betterSidebar priority prevents duplicate native tab
+  const betterCalls = [];
+  const nativeCalls = [];
+  const ctxWithBetter = {
+    betterSidebar: { registerTab: (desc) => { betterCalls.push(desc); return () => { /* noop */ }; } },
+    sidebarRightTabs: { register: (desc) => { nativeCalls.push(desc); return () => { /* noop */ }; } },
+    slots: { inject: (_n, fn) => fn(), register: () => () => { /* noop */ } },
+    get(name) { return this[name]; },
+    inject(deps, cb) {
+      if (deps.includes('betterSidebar') || deps.includes('sidebarRightTabs')) return cb(ctxWithBetter);
+      return undefined;
+    },
+  };
+  const disposeBetter = client.registerSidebarBridge(ctxWithBetter, () => 'zh', () => null);
+  assert.equal(betterCalls.length, 1);
+  assert.equal(betterCalls[0].id, 'dsh-better-tools-ctrl');
+  assert.equal(betterCalls[0].single, true);
+  assert.equal(nativeCalls.length, 0);
+  disposeBetter();
+
+  // 2. Native fallback yields cleanly when betterSidebar mounts later
+  let nativeDisposed = 0;
+  let betterMounted = 0;
+  let triggerBetterMount;
+  const ctxFallback = {
+    sidebarRightTabs: { register: () => () => { nativeDisposed += 1; } },
+    slots: { inject: (_n, fn) => fn(), register: () => () => { /* noop */ } },
+    get(name) { return this[name]; },
+    inject(deps, cb) {
+      if (deps.includes('betterSidebar')) {
+        triggerBetterMount = cb;
+        return undefined;
+      }
+      if (deps.includes('sidebarRightTabs')) return cb(ctxFallback);
+      return undefined;
+    },
+  };
+  const disposeFallback = client.registerSidebarBridge(ctxFallback, () => 'en', () => null);
+  assert.equal(nativeDisposed, 0);
+  assert.equal(betterMounted, 0);
+  triggerBetterMount({
+    get(name) {
+      if (name === 'betterSidebar') {
+        return { registerTab: () => { betterMounted += 1; return () => { /* noop */ }; } };
+      }
+      return ctxFallback.get(name);
+    },
+  });
+  assert.equal(nativeDisposed, 1);
+  assert.equal(betterMounted, 1);
+  disposeFallback();
+
+  // 3. Locale detection handles object & snapshot shapes safely
+  assert.equal(client.detectUiLang({ value: 'en-US' }), 'en');
+  assert.equal(client.detectUiLang({ active: 'zh-CN' }), 'zh');
+  assert.equal(client.detectUiLang(() => 'en'), 'zh');
+  assert.equal(client.readLangFromCtx({
+    get(name) {
+      if (name === 'locale') {
+        return { current: () => 'ignored', getSnapshot: () => ({ active: 'en-US' }) };
+      }
+      return undefined;
+    },
+  }), 'en');
+
+  // 4. Shared URL resolution & same-origin credentials
+  const api = client.createControlApiClient({
+    get(name) {
+      if (name === 'betterSidebar') {
+        return { hostRouteUrl: (p) => `dsh-app://host/${p}` };
+      }
+      return undefined;
+    },
+  });
+  await api.getState({ scope: 'global' });
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, 'dsh-app://host/api/dsh-better-tools-ctrl/state?scope=global');
+  assert.equal(fetchCalls[0].init.credentials, 'same-origin');
+
+  // 5. apply() registers settings section at order 29 with id better-tools-ctrl
+  const settingsSlots = [];
+  client.apply({
+    get(name) {
+      if (name === 'locale') {
+        return {
+          getSnapshot: () => ({ active: 'zh-CN' }),
+          register: () => () => { /* noop */ },
+        };
+      }
+      if (name === 'slots') {
+        return {
+          inject: (_n, fn) => fn(),
+          register: (spec, render) => {
+            if (spec.name === 'settings.section') settingsSlots.push({ spec, render });
+            return () => { /* noop */ };
+          },
+        };
+      }
+      return undefined;
+    },
+    effect() { /* noop */ },
+  });
+  assert.equal(settingsSlots.length, 1);
+  assert.equal(settingsSlots[0].spec.id, 'better-tools-ctrl');
+  assert.equal(settingsSlots[0].spec.order, 29);
+
+  // 6. SSR rendering of CapabilityPanel and SettingsSection
+  const sampleSnapshot = {
+    scope: 'session',
+    sessionId: 'sess-1',
+    parentSessionIds: ['parent-0'],
+    workspaceKey: '/workspace/demo',
+    workspaceDisplayName: 'demo',
+    toolGroups: [
+      {
+        pluginId: '@deepseek-ai/dsh-tool-bash',
+        pluginLabelZh: '命令行终端 (dsh-tool-bash / pwsh)',
+        pluginLabelEn: 'Shell & Terminal (dsh-tool-bash / pwsh)',
+        pluginBuiltin: true,
+        pluginOrder: 20,
+        enabledCount: 0,
+        totalCount: 1,
+        overrideCount: 1,
+        purposes: [
+          {
+            purposeId: 'shell',
+            enabledCount: 0,
+            totalCount: 1,
+            overrideCount: 1,
+            tools: [
+              {
+                name: 'bash',
+                description: 'Execute a shell command',
+                classification: {
+                  pluginId: '@deepseek-ai/dsh-tool-bash',
+                  pluginLabelZh: '命令行终端 (dsh-tool-bash / pwsh)',
+                  pluginLabelEn: 'Shell & Terminal (dsh-tool-bash / pwsh)',
+                  pluginBuiltin: true,
+                  pluginOrder: 20,
+                  purposeId: 'shell',
+                },
+                state: { effective: false, localState: 'deny', origin: 'session' },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    mcpServers: [],
+    skills: [],
+    workspaces: [
+      { key: '/workspace/demo', displayName: 'demo', rawPath: '/workspace/demo', hasRules: true, overrideCount: 1, active: true },
+    ],
+    counts: {
+      tools: { enabled: 0, total: 1, overrides: 1 },
+      mcpServers: { enabled: 0, total: 0, overrides: 0 },
+      mcpTools: { enabled: 0, total: 0, overrides: 0 },
+      skills: { enabled: 0, total: 0, overrides: 0 },
+    },
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  const sidebarHtml = renderToStaticMarkup(
+    React.createElement(client.CapabilityPanel, {
+      api,
+      mode: 'sidebar',
+      lang: 'zh',
+      sessionId: 'sess-1',
+      workspacePath: '/workspace/demo',
+      initialSnapshot: sampleSnapshot,
+    }),
+  );
+  assert.match(sidebarHtml, /命令行终端/);
+  assert.match(sidebarHtml, /继承自父会话/);
+  assert.match(sidebarHtml, /bash/);
+
+  const settingsHtml = renderToStaticMarkup(
+    React.createElement(client.SettingsSection, {
+      api,
+      lang: 'en',
+      initialSnapshot: sampleSnapshot,
+    }),
+  );
+  assert.match(settingsHtml, /Global &amp; Workspace Capability Control/);
+  assert.match(settingsHtml, /Export JSON/);
+  assert.match(settingsHtml, /demo/);
+});
