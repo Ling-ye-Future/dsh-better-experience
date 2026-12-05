@@ -454,8 +454,11 @@ export interface GitScmStore {
    * answer, because a round trip to learn that is a worse experience. The draft is
    * cleared only when the commit succeeds.
    * @param repoId - the repository.
+   * @param options - optional commit confirmation flags.
    */
-  commit(repoId: string): void
+  commit(repoId: string, options?: { readonly allowPrivacyBypass?: boolean }): void
+  /** Dismiss the active repository-scoped error banner or inline warning. */
+  dismissRepositoryError(repoId: string): void
   /**
    * Stage all worktree and untracked changes in the repository and commit them
    * in one serialized turn.

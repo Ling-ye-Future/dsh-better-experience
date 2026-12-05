@@ -324,7 +324,11 @@ function RepositorySection(props: RepositorySectionProps): ReactNode {
   const branch = branchLabel(snapshot)
   const groups = useMemo(() => groupChanges(snapshot.changes), [snapshot.changes])
   const error = useMemo(
-    () => (slice.error === null ? null : describeError(slice.error)),
+    () => (
+      slice.error === null || slice.error.code === 'git-scm/privacy-findings'
+        ? null
+        : describeError(slice.error)
+    ),
     [slice.error],
   )
   const total = changeCount(snapshot.changes)

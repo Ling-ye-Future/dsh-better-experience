@@ -1655,6 +1655,10 @@ export function createGitScmStore(options: GitScmStoreOptions): GitScmStore {
       const error = state.repositoryErrors[repoId]
       return error === undefined ? null : describeError(error)
     },
+    dismissRepositoryError(repoId) {
+      if (state.repositoryErrors[repoId] === undefined) return
+      set({ repositoryErrors: withKey(state.repositoryErrors, repoId, undefined) })
+    },
     toggleRepository(repoId) {
       const collapsed = state.collapsedRepositories[repoId] === true
       set({ collapsedRepositories: withKey(state.collapsedRepositories, repoId, collapsed ? undefined : true) })

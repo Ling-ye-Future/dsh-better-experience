@@ -721,6 +721,7 @@ export function apply(ctx) {
       locale,
       PlanDocument,
       installPlanStyles,
+      createWorkspaceFileOpener,
       sessionCwdOf,
       buildCodeLabels,
       buildMermaidLabels,

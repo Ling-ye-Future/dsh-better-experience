@@ -28,8 +28,6 @@
     "modAutomationDesc": "Better Automation: full-link Workflow orchestration canvas, Auto-Advance Bot / Patrol, multi-agent collaboration, and execution supervisor.",
     "modToolkitTitle": "Better Toolkit",
     "modToolkitDesc": "Non-invasive Git checkpoints & /rewind, Codex-style /review, layered AGENTS.md memory, and Boost deep-reasoning mode.",
-    "modCapabilityTitle": "Capability Panel",
-    "modCapabilityDesc": "Manage per-session MCP servers, skills, and tools right from the composer.",
     "modSidebarTitle": "Better Sidebar",
     "modSidebarDesc": "Per-session file tree, editor, diffs, and extensible viewer/tab registry.",
     "modViewTitle": "Better View",

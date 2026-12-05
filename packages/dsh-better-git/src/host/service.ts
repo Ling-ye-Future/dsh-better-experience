@@ -71,6 +71,8 @@ export interface Config {
   readonly maxDiffBytes?: number
   /** Wall-clock ceiling for one git command, in milliseconds. */
   readonly deadlineMs?: number
+  /** Scan staged additions for possible credentials or local paths before committing (default true). */
+  readonly privacyCheckBeforeCommit?: boolean | { get(): boolean }
   /** The Loader delivers a volatile reference; direct registrations can pass a static list. */
   readonly commitIdentities?: readonly GitSavedIdentity[] | { get(): readonly GitSavedIdentity[] }
 }

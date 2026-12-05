@@ -350,6 +350,8 @@ export const GIT_SCM_CSS = `
 }
 .git-scm-commit-suggestion p { margin: 0 0 4px; color: var(--dsw-alias-label-secondary); font-size: 11px; }
 .git-scm-commit-suggestion pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; }
+.git-scm-commit-privacy { border-color: var(--dsw-alias-error-primary, var(--dsw-alias-border-l3)); }
+.git-scm-commit-privacy-title { color: var(--dsw-alias-error-primary, var(--dsw-alias-label-primary)) !important; font-weight: 600; }
 .git-scm-commit-input::placeholder { color: var(--dsw-alias-label-tertiary); }
 .git-scm-commit-input:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary); outline-offset: -1px; }
 .git-scm-commit-input:disabled { color: var(--dsw-alias-label-caption); }

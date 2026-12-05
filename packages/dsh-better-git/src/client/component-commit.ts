@@ -392,6 +392,9 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
       draft: state.drafts[repoId] ?? '',
       bodyValue: state.draftBodies[repoId] ?? '',
       generation: state.commitGenerations[repoId],
+      privacyError: state.repositoryErrors[repoId]?.code === 'git-scm/privacy-findings'
+        ? state.repositoryErrors[repoId]
+        : null,
       identityCurrent: identityChoiceIsCurrent(state, repoId),
       sessionId: state.sessionId,
       workspaceRoot: state.workspaceRoot,
@@ -583,6 +586,49 @@ export function CommitBox(props: CommitBoxProps): ReactNode {
               t('commit.replace'),
             ),
             dom('button', { type: 'button', className: 'git-scm-button', onClick: dismiss }, t('action.cancel')),
+          ),
+        )
+      : null,
+    slice.privacyError
+      ? dom(
+          'section',
+          {
+            className: 'git-scm-commit-suggestion git-scm-commit-privacy',
+            role: 'alert',
+            'aria-label': t('commit.privacyTitle'),
+          },
+          dom('p', { className: 'git-scm-commit-privacy-title' }, t('commit.privacyTitle')),
+          dom('p', {}, t('commit.privacyHint')),
+          slice.privacyError.detail
+            ? dom('pre', { className: 'git-scm-pre' }, slice.privacyError.detail)
+            : null,
+          dom(
+            'div',
+            { className: 'git-scm-commit-actions', style: { marginTop: '6px' } },
+            dom(
+              'button',
+              {
+                type: 'button',
+                className: 'git-scm-button git-scm-button--primary',
+                disabled: busy || !draftReady,
+                onClick: () => {
+                  props.store.commit(repoId, { allowPrivacyBypass: true })
+                },
+              },
+              t('commit.privacyCommitAnyway'),
+            ),
+            dom(
+              'button',
+              {
+                type: 'button',
+                className: 'git-scm-button',
+                disabled: busy,
+                onClick: () => {
+                  props.store.dismissRepositoryError(repoId)
+                },
+              },
+              t('action.cancel'),
+            ),
           ),
         )
       : null,

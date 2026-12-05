@@ -13,10 +13,9 @@ const suiteNodeModules = path.join(suiteDir, 'node_modules');
 const suiteName = '@local/dsh-better-experience';
 const previewConsumers = new Set(['@local/dsh-better-plan', '@local/dsh-better-view']);
 
-// Only the 3 external npm registry plugins — all @local/* hosts are now self-bundled!
+// Only the 2 external npm registry plugins — all @local/* hosts are now self-bundled!
 const NPM_DEPENDENCIES = {
   'dsh-better-sidebar': '^0.33.0',
-  'dsh-capability-panel': '^1.4.2',
   'dsh-context': '^0.87.2',
 };
 
@@ -154,11 +153,6 @@ const outDoc = new YAML.Document([
         config: { maxDiffBytes: 262144 },
       },
       {
-        id: 'exp-capability-panel',
-        name: 'dsh-capability-panel',
-        disabled: guardForModule('dsh-capability-panel', 'exp-capability-panel'),
-      },
-      {
         id: 'exp-context',
         name: 'dsh-context',
         disabled: guardForModule('dsh-context', 'exp-context'),
@@ -187,7 +181,7 @@ const outDoc = new YAML.Document([
 
 outDoc.commentBefore = [
   ` @local/dsh-better-experience aggregate bundle patch (v${suitePkg.version})`,
-  ' Mounts all 12 included experience modules plus the suite status overview & composer hub,',
+  ' Mounts all 11 included experience modules plus the suite status overview & composer hub,',
   ' with automatic double-mount guards when any module (current or legacy ID) is already active standalone.',
 ].join('\n');
 

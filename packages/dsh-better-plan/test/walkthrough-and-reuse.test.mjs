@@ -347,7 +347,17 @@ test('built client registers multiple:false plan tab and Walkthrough sidebar tab
   assert.equal(registeredPlanTab?.multiple, false);
   assert.equal(registeredWtTab?.id, 'better-plan:walkthrough');
   assert.equal(registeredWtTab?.single, true);
+  assert.equal(registeredWtTab?.order, 60);
+  assert.equal(typeof registeredWtTab?.component, 'function', 'Better Sidebar registerTab requires a `component` function (never `render`)');
+  assert.equal(registeredWtTab?.render, undefined, 'Stale `render` property must not be passed to Better Sidebar registerTab');
+  assert.equal(typeof registeredWtTab?.icon, 'function');
 
-  const wtHtml = renderToStaticMarkup(registeredWtTab.render({ sessionId: '' }));
+  const iconHtml = renderToStaticMarkup(registeredWtTab.icon(14));
+  assert.match(iconHtml, /<svg[^>]*width="14"[^>]*height="14"/);
+
+  // Render exactly the way dsh-better-sidebar mounts custom tabs: React.createElement(tabDef.component, { scope })
+  const wtHtml = renderToStaticMarkup(
+    React.createElement(registeredWtTab.component, { scope: { sessionId: '' } }),
+  );
   assert.match(wtHtml, /No work trajectory yet/);
 });

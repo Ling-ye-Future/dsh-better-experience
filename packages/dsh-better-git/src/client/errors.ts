@@ -259,6 +259,8 @@ export function errorCodeKey(code: GitScmErrorCode): GitScmLocaleKey {
       return 'error.commitUnreachable'
     case 'git-scm/commit-not-found':
       return 'error.commitNotFound'
+    case 'git-scm/privacy-findings':
+      return 'error.privacyFindings'
     case 'git-scm/internal':
       return 'error.internal'
   }

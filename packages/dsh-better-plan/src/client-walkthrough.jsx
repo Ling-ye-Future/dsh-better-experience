@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { postHostJson } from '@local/dsh-better-shared/client';
+import { isDocumentVisible, postHostJson, subscribeDocumentVisibility } from '@local/dsh-better-shared/client';
 import { PluginErrorBoundary, readPreviewFailureLabels } from '@local/dsh-better-shared/error-boundary';
 
 export const WALKTHROUGH_TAB_ID = 'better-plan:walkthrough';
+const AUTO_REFRESH_COOLDOWN_MS = 3000;
 
 function formatDuration(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return '';
@@ -122,10 +123,14 @@ function useWalkthroughData(ctx, sessionId) {
   const [loading, setLoading] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [selectedId, setSelectedId] = useState('');
+  const inFlightRef = useRef(false);
+  const lastRefreshAtRef = useRef(0);
 
-  const refresh = useCallback(async () => {
-    if (!sessionId || typeof fetch !== 'function') return;
-    setLoading(true);
+  const refresh = useCallback(async ({ silent = false } = {}) => {
+    if (!sessionId || typeof fetch !== 'function' || inFlightRef.current) return;
+    inFlightRef.current = true;
+    lastRefreshAtRef.current = Date.now();
+    if (!silent) setLoading(true);
     try {
       const payload = await postHostJson(ctx, 'better-plan/api/state', { sessionId });
       if (payload?.ok) {
@@ -137,13 +142,30 @@ function useWalkthroughData(ctx, sessionId) {
     } catch {
       // Keep previous list on transient network error.
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (!silent) setLoading(false);
     }
   }, [ctx, sessionId]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!sessionId) return undefined;
+    const maybeSilentRefresh = () => {
+      if (!isDocumentVisible() || inFlightRef.current) return;
+      if (Date.now() - lastRefreshAtRef.current < AUTO_REFRESH_COOLDOWN_MS) return;
+      void refresh({ silent: true });
+    };
+    const offVisibility = subscribeDocumentVisibility(maybeSilentRefresh);
+    const hasWindowFocus = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    if (hasWindowFocus) window.addEventListener('focus', maybeSilentRefresh);
+    return () => {
+      offVisibility();
+      if (hasWindowFocus) window.removeEventListener('focus', maybeSilentRefresh);
+    };
+  }, [sessionId, refresh]);
 
   return { items, loading, enabled, selectedId, setSelectedId, refresh };
 }
@@ -171,11 +193,11 @@ function WalkthroughBody({ enabled, active, onOpenFilePath, onOpenLink, workspac
         <WalkthroughFileChips files={active.files} onOpenFile={onOpenFilePath} t={t} />
         <WalkthroughCommands commands={active.commands} t={t} />
       </div>
-      {PlanDocument && (
+      {PlanDocument && Boolean(active.summaryMarkdown?.trim()) && (
         <PlanDocument
           key={active.id}
           articleRef={articleRef}
-          markdown={active.summaryMarkdown}
+          markdown={active.summaryMarkdown ?? ''}
           visible
           openFile={onOpenLink}
           scrollToFragment={() => false}
@@ -192,20 +214,29 @@ function WalkthroughBody({ enabled, active, onOpenFilePath, onOpenLink, workspac
   );
 }
 
-function useWalkthroughActions(betterSidebar, sessionId, active) {
+function useWalkthroughActions(betterSidebar, sessionId, active, createFileOpener) {
   const [copied, setCopied] = useState(false);
 
-  const openFilePath = useCallback((relPath) => {
-    if (relPath && sessionId && typeof betterSidebar?.openFile === 'function') {
-      betterSidebar.openFile({ sessionId }, relPath);
+  const openWorkspaceLink = useMemo(() => {
+    if (!sessionId || typeof betterSidebar?.openFile !== 'function') {
+      return () => { /* Better Sidebar openFile unavailable. */ };
     }
-  }, [betterSidebar, sessionId]);
+    if (typeof createFileOpener === 'function') {
+      const opener = createFileOpener(betterSidebar, sessionId);
+      return link => { if (link?.path) opener?.(link); };
+    }
+    return (link) => {
+      if (!link?.path) return;
+      const opts = link.line === undefined
+        ? undefined
+        : (link.lineEnd === undefined ? { line: link.line } : { line: link.line, lineEnd: link.lineEnd });
+      betterSidebar.openFile({ sessionId }, link.path, undefined, opts);
+    };
+  }, [betterSidebar, sessionId, createFileOpener]);
 
-  const openWorkspaceLink = useCallback((link) => {
-    if (!link?.path || !sessionId || typeof betterSidebar?.openFile !== 'function') return;
-    const opts = link.line !== undefined ? { line: link.line, lineEnd: link.lineEnd } : undefined;
-    betterSidebar.openFile({ sessionId }, link.path, opts);
-  }, [betterSidebar, sessionId]);
+  const openFilePath = useCallback((relPath) => {
+    if (relPath) openWorkspaceLink({ path: relPath });
+  }, [openWorkspaceLink]);
 
   const onCopy = useCallback(() => {
     const md = buildWalkthroughExportMarkdown(active);
@@ -226,14 +257,18 @@ export function WalkthroughTabView({
   workspaceCwd,
   PlanDocument,
   installPlanStyles,
+  createFileOpener,
   labels,
   t,
 }) {
   installPlanStyles?.();
+  useEffect(() => {
+    installPlanStyles?.();
+  }, [installPlanStyles]);
   const data = useWalkthroughData(ctx, sessionId);
   const articleRef = useRef(null);
   const active = useMemo(() => resolveActiveEntry(data.items, data.selectedId), [data.items, data.selectedId]);
-  const actions = useWalkthroughActions(betterSidebar, sessionId, active);
+  const actions = useWalkthroughActions(betterSidebar, sessionId, active, createFileOpener);
 
   return (
     <section className="dbp-preview dbp-wt-view" aria-label={t('wtTabTitle')}>
@@ -241,7 +276,7 @@ export function WalkthroughTabView({
         items={data.items}
         selectedId={active?.id ?? ''}
         onSelect={data.setSelectedId}
-        onRefresh={data.refresh}
+        onRefresh={() => { void data.refresh(); }}
         onCopy={actions.onCopy}
         copied={actions.copied}
         loading={data.loading}
@@ -262,9 +297,9 @@ export function WalkthroughTabView({
   );
 }
 
-function WalkthroughIcon() {
+function WalkthroughIcon({ size = 16 }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d="M3 4h10M3 8h7M3 12h5m4.5-1.5 1.25 1.25L15 9.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
@@ -280,35 +315,38 @@ export function registerWalkthroughTab(scope, betterSidebar, deps) {
     mermaidLabels: deps.buildMermaidLabels(t),
     previewLabels: deps.buildPreviewLabels(t),
   };
+  const WalkthroughTabComponent = (tabProps) => {
+    const sessionId = tabProps?.scope?.sessionId ?? tabProps?.sessionId ?? '';
+    const cwd = deps.sessionCwdOf(scope, sessionId);
+    return (
+      <PluginErrorBoundary
+        resetKey={sessionId}
+        surfaceId="better-plan:walkthrough"
+        labels={readPreviewFailureLabels(t)}
+      >
+        <WalkthroughTabView
+          ctx={scope}
+          sessionId={sessionId}
+          betterSidebar={betterSidebar}
+          workspaceCwd={cwd}
+          PlanDocument={deps.PlanDocument}
+          installPlanStyles={deps.installPlanStyles}
+          createFileOpener={deps.createWorkspaceFileOpener}
+          labels={labels}
+          t={t}
+        />
+      </PluginErrorBoundary>
+    );
+  };
   const dispose = betterSidebar.registerTab({
     id: WALKTHROUGH_TAB_ID,
     kind: WALKTHROUGH_TAB_ID,
     title: () => t('wtTabTitle'),
     description: () => t('wtTabDesc'),
-    icon: WalkthroughIcon,
+    icon: size => <WalkthroughIcon size={size} />,
     single: true,
-    render: (tabProps) => {
-      const sessionId = tabProps?.sessionId ?? tabProps?.scope?.sessionId ?? '';
-      const cwd = deps.sessionCwdOf(scope, sessionId);
-      return (
-        <PluginErrorBoundary
-          resetKey={sessionId}
-          surfaceId="better-plan:walkthrough"
-          labels={readPreviewFailureLabels(t)}
-        >
-          <WalkthroughTabView
-            ctx={scope}
-            sessionId={sessionId}
-            betterSidebar={betterSidebar}
-            workspaceCwd={cwd}
-            PlanDocument={deps.PlanDocument}
-            installPlanStyles={deps.installPlanStyles}
-            labels={labels}
-            t={t}
-          />
-        </PluginErrorBoundary>
-      );
-    },
+    order: 60,
+    component: WalkthroughTabComponent,
   });
   return () => {
     if (typeof dispose === 'function') dispose();

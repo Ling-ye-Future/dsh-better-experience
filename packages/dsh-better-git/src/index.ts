@@ -42,6 +42,8 @@ export type Config = GitScmConfig
 export const Config = z.object({
   maxDiffBytes: z.number().default(DEFAULT_MAX_DIFF_BYTES),
   deadlineMs: z.number().default(DEFAULT_DEADLINE_MS),
+  privacyCheckBeforeCommit: z.boolean().default(true).volatile()
+    .description('Scan staged additions for embedded credentials or local machine paths before committing.'),
   commitIdentities: z.array(z.object({
     id: z.string().required(),
     name: z.string().required(),

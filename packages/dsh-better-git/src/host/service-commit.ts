@@ -4,6 +4,7 @@ import { GitScmError } from './errors.js'
 import { cancelledError, pathspecArgs, runGit } from './git.js'
 import { assertCommitIdentity, assertIdentityId, assertIdentityRevision, editIdentityList, gitCommitIdentityEnvironment, identityConflict, identityRevision, parseGitAuthorIdentity, readSavedIdentities } from './identity.js'
 import { assertRepoId } from './paths.js'
+import { formatPrivacyFindings, scanStagedDiffForPrivacy } from './privacy.js'
 import { readRepositorySnapshot } from './status.js'
 import { sameChanges } from './service-diff-helpers.js'
 import { firstLine } from './service-history-helpers.js'
@@ -126,6 +127,13 @@ export async function runCommitWithIdentity(this: OperationContext, request: Git
   })
 }
 
+function isPrivacyCheckEnabled(config: OperationContext['config']): boolean {
+  const raw = config.privacyCheckBeforeCommit
+  if (raw === undefined) return true
+  if (typeof raw === 'boolean') return raw
+  return raw.get() !== false
+}
+
 export async function runCommitIndex(this: OperationContext, request: GitCommitRequest,
   signal: AbortSignal | undefined,
   selection?: GitIdentitySelection,
@@ -134,6 +142,7 @@ export async function runCommitIndex(this: OperationContext, request: GitCommitR
   const sessionId = requireString(body, 'sessionId')
   const repoId = assertRepoId(body['repoId'])
   const message = typeof body['message'] === 'string' ? body['message'].trim() : ''
+  const allowPrivacyBypass = body['allowPrivacyBypass'] === true
   if (message === '') {
     throw new GitScmError('git-scm/empty-message', 'the commit message must not be empty')
   }
@@ -146,6 +155,29 @@ export async function runCommitIndex(this: OperationContext, request: GitCommitR
     const before = await readRepositorySnapshot(this.executable, this.services, repository, signal)
     if (!before.hasStagedChanges && before.counts.conflicted === 0) {
       throw new GitScmError('git-scm/nothing-staged', 'the index has nothing staged to commit')
+    }
+
+    if (isPrivacyCheckEnabled(this.config) && !allowPrivacyBypass) {
+      const stagedDiff = await runGit(this.executable, this.services, {
+        cwd: repository.root,
+        args: ['diff', '--cached', '--unified=0', '--no-color'],
+        readOnly: true,
+        tolerateNonZero: true,
+        sensitive: true,
+        stdoutBytes: 512_000,
+        ...(signal === undefined ? {} : { signal }),
+        ...(this.deadlineMs === undefined ? {} : { deadlineMs: this.deadlineMs }),
+      })
+      if (stagedDiff.exitCode === 0 && stagedDiff.stdout !== '') {
+        const findings = scanStagedDiffForPrivacy(stagedDiff.stdout)
+        if (findings.length > 0) {
+          throw new GitScmError(
+            'git-scm/privacy-findings',
+            'staged changes contain possible credentials or local machine paths',
+            formatPrivacyFindings(findings),
+          )
+        }
+      }
     }
 
     let identity: GitSavedIdentity | undefined

@@ -6,17 +6,17 @@
 
 选用 `dsh-better-experience-<版本>.tgz`，版本以本包清单为准。清单声明 DSH `>=0.2.2-rc.5 <0.3.0-0`，不是对整个范围的验收结论。初装、升级与修复的方法见[仓库安装指南（源码仓库）](../../README.md#安装)。
 
-归档内嵌本仓库的 9 个独立包。Better Sidebar、Capability Panel 和 Context 是从配置的 npm 源解析的 3 个外部模块；其他未缓存的 npm 依赖也须能从该源获取。拿到套件归档不等于可以完全离线安装。
+归档内嵌本仓库的 9 个独立包。Better Sidebar 和 Context 是从配置的 npm 源解析的 2 个外部模块；其他未缓存的 npm 依赖也须能从该源获取。拿到套件归档不等于可以完全离线安装。
 
 ## 第一次使用
 
-1. 打开「设置 → 体验增强套件」，查看各模块的生效状态。这里统计下表的 12 个模块，不代表所有功能都已获得运行所需的权限。可以用 `showSettingsOverview` 隐藏总览。
+1. 打开「设置 → 体验增强套件」，查看各模块的生效状态。这里统计下表的 11 个模块，不代表所有功能都已获得运行所需的权限。可以用 `showSettingsOverview` 隐藏总览。
 2. 在会话输入框右侧点击 `P&G`：同时开关计划与访谈。展开相邻菜单可分别切换 Plan、Grill、Boost、督导，或进入自动化工作台。`showComposerHub` 可隐藏此入口，不会卸载对应模块。
 
 | 分类 | 模块及用途 |
 | --- | --- |
 | 规划与澄清 | [Plan](../dsh-better-plan/README.md) 集成 `/grill-me` 决策树澄清访谈与待审计划的侧栏预览/批注；[Presets](../dsh-better-presets/README.md) 提供「分级规划」会话预设。 |
-| 自动化与工具 | [Automation](../dsh-better-automation/README.md) 管理探讨、巡检和督导；[Toolkit](../dsh-better-toolkit/README.md) 提供快照、只读审查和 Boost；Capability Panel 汇总可用能力。 |
+| 自动化与工具 | [Automation](../dsh-better-automation/README.md) 管理探讨、巡检和督导；[Toolkit](../dsh-better-toolkit/README.md) 提供快照、只读审查和 Boost。 |
 | 文档与工作区 | Better Sidebar 提供侧栏；[View](../dsh-better-view/README.md) 预览工作区文档；[LaTeX](../dsh-better-latex/README.md) 提供三栏 LaTeX 编译、编辑与 SyncTeX PDF 预览；[Git](../dsh-better-git/README.md) 操作 Git 仓库；[SSH](../dsh-better-ssh/README.md) 访问授权的远端文件。 |
 | 上下文与通知 | Context 增强上下文体验；[Notice](../dsh-better-notice/README.md) 发送后台桌面通知。 |
 

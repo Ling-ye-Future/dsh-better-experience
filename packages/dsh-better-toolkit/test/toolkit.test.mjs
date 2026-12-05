@@ -192,6 +192,8 @@ test('collectReviewContext gathers uncommitted + commit diffs and builds read-on
     const prompt = buildReviewPrompt(uncommitted);
     assert.match(prompt, /strictly read-only/);
     assert.match(prompt, /\[P0\]/);
+    assert.match(prompt, /privacy\/credential or local-path leak/);
+    assert.match(prompt, /patch-style workarounds or duplicated blocks/);
     assert.match(prompt, /check edge cases/);
 
     const commitCtx = await collectReviewContext(tmpDir, 'commit HEAD');

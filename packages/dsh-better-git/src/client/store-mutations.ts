@@ -75,7 +75,7 @@ export function createChangeActions(context: ChangeActionsContext): Pick<GitScmS
         },
       )
     },
-    commit(repoId) {
+    commit(repoId, options) {
       const title = (context.state.drafts[repoId] ?? '').trim()
       const body = (context.state.draftBodies[repoId] ?? '').trim()
       const message = body ? title + '\n\n' + body : (context.state.drafts[repoId] ?? '')
@@ -90,12 +90,24 @@ export function createChangeActions(context: ChangeActionsContext): Pick<GitScmS
         setError(repoId, identityConflictError())
         return
       }
+      const allowPrivacyBypass = options?.allowPrivacyBypass === true
       mutate(
         repoId,
         (signal) => choice === undefined
-          ? callGitScm<GitMutationValue>(fetcher, GIT_SCM_ROUTES.commit, requestBody(sessionId, { repoId, message }), signal)
-          : callGitScm<GitMutationValue>(fetcher, GIT_SCM_ROUTES.commitWithIdentity,
-            { sessionId, repoId, message, identityId: choice.identityId, libraryRevision: choice.libraryRevision }, signal),
+          ? callGitScm<GitMutationValue>(
+              fetcher,
+              GIT_SCM_ROUTES.commit,
+              requestBody(sessionId, allowPrivacyBypass ? { repoId, message, allowPrivacyBypass: true } : { repoId, message }),
+              signal,
+            )
+          : callGitScm<GitMutationValue>(
+              fetcher,
+              GIT_SCM_ROUTES.commitWithIdentity,
+              allowPrivacyBypass
+                ? { sessionId, repoId, message, allowPrivacyBypass: true, identityId: choice.identityId, libraryRevision: choice.libraryRevision }
+                : { sessionId, repoId, message, identityId: choice.identityId, libraryRevision: choice.libraryRevision },
+              signal,
+            ),
         // Preserve message and identity choice on any failure. Never retry with default identity.
         (value) => {
           if (!value.applied) return
