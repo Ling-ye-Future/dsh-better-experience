@@ -16,7 +16,8 @@ import { buildPreviewLabels } from './ui-preview-labels.js';
 import { UiPreviewBlock, useParsedUiPreview } from './ui-preview-ui.jsx';
 import { registerChatFences } from './client-chat-fence.jsx';
 import { registerGrillCapsule } from './client-grill.jsx';
-import { PlanRevisionBar, usePlanRevisions } from './client-plan-revisions.jsx';
+import { usePlanRevisions } from './client-plan-revisions.jsx';
+import { installPlanTabDeduplicator, startTrailLiveBridge } from './client-trail-store.js';
 import { registerWalkthroughTab } from './client-walkthrough.jsx';
 import {
   loadFlowChunk,
@@ -600,9 +601,10 @@ function PlanBody(props) {
   const { ctx, t, betterSidebar, seatSessionId, workspaceCwd, sessionList, sessionStatus, getAnnotationDraft } = props;
   const { address, document, state, target, tab } = usePlan(props);
   const sessionId = fileSession(target, seatSessionId);
+  const trailSessionId = sessionId ?? (target?.kind === 'review' && target.sessionId === seatSessionId ? seatSessionId : undefined);
   const previewRef = useRef(null);
   const articleRef = useRef(null);
-  const rev = usePlanRevisions({ ctx, sessionId, target, document, sessionStatus, visible: tab.visible });
+  const rev = usePlanRevisions({ ctx, sessionId: trailSessionId, target, document, sessionStatus, visible: tab.visible });
   const displayMarkdown = rev.effectiveMarkdown ?? document?.markdown;
   const displayTarget = rev.effectiveTarget ?? target;
   const { showReceipt, onSent } = useReceiptBanner(tab.visible, address, displayMarkdown);
@@ -615,24 +617,18 @@ function PlanBody(props) {
     targetId => scrollPreviewToFragment(previewRef.current, articleRef.current, targetId),
     [],
   );
-  const activeSessionId = tab.visible && state === 'ready' && rev.isViewingLatest ? sessionId : undefined;
+  const activeSessionId = tab.visible && state === 'ready' ? sessionId : undefined;
+  const documentKey = displayTarget?.kind === 'plan' && displayTarget.callId
+    ? `${address}:${displayTarget.callId}`
+    : address;
 
   return <section className="dbp-preview" ref={previewRef} tabIndex={0} aria-label={document?.title || t('document')}>
     <ManagedStyle styleId={planStyleId} cssText={fullPlanCss} />
     {state === 'ready' ? <>
-      <PlanRevisionBar
-        revisions={rev.revisions}
-        activeRev={rev.activeRev}
-        latestRev={rev.latestRev}
-        isViewingLatest={rev.isViewingLatest}
-        onSelect={rev.selectRevision}
-        onJumpLatest={rev.jumpToLatest}
-        t={t}
-      />
       <PlanAnnotationBinding articleRef={articleRef} previewRef={previewRef} getAnnotationDraft={getAnnotationDraft}
         t={t} showReceipt={showReceipt} onSent={onSent} sessionId={activeSessionId}
         target={displayTarget} markdown={displayMarkdown} sessionStatus={sessionStatus} />
-      <PlanDocument key={`${address}:${rev.activeRev ?? 'native'}`} articleRef={articleRef} markdown={displayMarkdown} visible={tab.visible}
+      <PlanDocument key={documentKey} articleRef={articleRef} markdown={displayMarkdown} visible={tab.visible}
         openFile={openFile} scrollToFragment={scrollToFragment} workspaceCwd={effectiveCwd}
         codeLabels={codeLabels} mermaidLabels={mermaidLabels} previewLabels={previewLabels} tableLabel={t('table')}
         footnotesLabel={t('footnotes')} fileErrorLabel={t('fileUnavailable')} />
@@ -727,6 +723,8 @@ export function apply(ctx) {
       buildMermaidLabels,
       buildPreviewLabels,
     }), 'better-plan: walkthrough sidebar tab');
+    scope.effect(() => startTrailLiveBridge(scope, betterSidebar), 'better-plan: live trail sse bridge');
+    scope.effect(() => installPlanTabDeduplicator(scope), 'better-plan: single plan tab deduplicator');
 
     scope.effect(() => {
       let waiting = true;

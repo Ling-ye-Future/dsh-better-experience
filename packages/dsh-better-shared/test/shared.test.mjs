@@ -12,6 +12,7 @@ import {
   detectGateToolInEvent,
   effectiveProjectionActive,
   executeSessionCommand,
+  parseToolCallArgs,
   readVolatile,
   resolveSessionAgent,
 } from '../src/host.js';
@@ -91,7 +92,12 @@ test('resolveWorkspaceLink handles Windows extended-length prefixes, doc-relativ
   );
 });
 
-test('detectGateToolInEvent detects both direct tool calls and PTC run_code embedded calls', () => {
+test('parseToolCallArgs & detectGateToolInEvent handle DSH 0.2.x serialized arguments JSON and legacy args objects', () => {
+  assert.deepEqual(
+    parseToolCallArgs({ type: 'tool/call', data: { name: 'edit', arguments: JSON.stringify({ file_path: 'src/a.js' }) } }),
+    { file_path: 'src/a.js' },
+  );
+  assert.deepEqual(parseToolCallArgs({ type: 'tool/call', data: { name: 'edit', arguments: '{malformed' } }), {});
   assert.equal(detectGateToolInEvent({ type: 'tool/call', data: { name: 'ask_user_question' } }), 'ask_user_question');
   assert.equal(
     detectGateToolInEvent({
@@ -99,6 +105,13 @@ test('detectGateToolInEvent detects both direct tool calls and PTC run_code embe
       data: { name: 'run_code', args: { code: 'const ans = await tools.ask_user_question({ questions: [] });' } },
     }),
     'ask_user_question',
+  );
+  assert.equal(
+    detectGateToolInEvent({
+      type: 'tool/call',
+      data: { name: 'run_code', arguments: JSON.stringify({ code: 'return await tools.exit_plan_mode({ plan: "# Plan" });' }) },
+    }),
+    'exit_plan_mode',
   );
   assert.equal(
     detectGateToolInEvent({

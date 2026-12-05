@@ -179,6 +179,33 @@ const PTC_ASK_QUESTION_RE = /\b(?:ask_user_question|ask_question)\s*\(/;
 const PTC_EXIT_PLAN_RE = /\bexit_plan_mode\s*\(/;
 
 /**
+ * Parse tool-call arguments from a DSH `tool/call` event across both DSH 0.2.x
+ * serialized `data.arguments` JSON strings and object `data.args` / `data.input` shapes.
+ * @param {any} event
+ * @returns {Record<string, any>}
+ */
+export function parseToolCallArgs(event) {
+  const data = event?.data;
+  if (!data || typeof data !== 'object') return {};
+  for (const candidate of [data.arguments, data.args, data.input]) {
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      return candidate;
+    }
+    if (typeof candidate === 'string' && candidate.trim()) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      } catch {
+        // Ignore malformed or partial JSON strings.
+      }
+    }
+  }
+  return {};
+}
+
+/**
  * Detect interactive gate tool invocations both when called directly (`tool/call`)
  * and when invoked inside PTC `run_code` (`await tools.ask_user_question(...)`).
  * Returns `'ask_user_question' | 'exit_plan_mode' | null`.
@@ -193,7 +220,8 @@ export function detectGateToolInEvent(event) {
     return 'exit_plan_mode';
   }
   if (toolName === 'run_code') {
-    const code = String(event.data?.args?.code ?? event.data?.input?.code ?? '');
+    const args = parseToolCallArgs(event);
+    const code = String(args.code ?? '');
     if (PTC_ASK_QUESTION_RE.test(code)) return 'ask_user_question';
     if (PTC_EXIT_PLAN_RE.test(code)) return 'exit_plan_mode';
   }

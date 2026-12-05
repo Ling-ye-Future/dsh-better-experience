@@ -116,6 +116,7 @@
     "wtRefreshing": "Refreshing…",
     "wtLinkedPlan": "Plan: {title} (v{rev})",
     "wtToolCalls": "{count} tool calls",
+    "wtSavedFile": "Saved {file}",
     "wtFilesHeading": "Changed files ({count})",
     "wtCommandsHeading": "Commands & checks ({count})",
     "wtEmptyTitle": "No work trajectory yet",

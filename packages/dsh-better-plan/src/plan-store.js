@@ -6,6 +6,45 @@ import { readService } from '@local/dsh-better-shared/host';
 const MAX_PLAN_REVISIONS = 20;
 const MAX_WALKTHROUGHS = 30;
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const SAFE_MD_FILE_RE = /^[A-Za-z0-9._-]{1,128}\.md$/;
+
+/**
+ * Render a walkthrough entry into a human-readable standalone Markdown document.
+ * @param {any} entry
+ */
+export function formatWalkthroughMarkdown(entry) {
+  const title = String(entry?.title || `Turn #${entry?.turn ?? 1} Work Summary`).trim();
+  const lines = [`# ${title}`, ''];
+  const meta = [];
+  if (Number.isSafeInteger(entry?.turn)) meta.push(`- **Turn**: #${entry.turn}`);
+  if (typeof entry?.createdAt === 'string' && entry.createdAt) meta.push(`- **Recorded**: ${entry.createdAt}`);
+  if (Number.isFinite(entry?.durationMs) && entry.durationMs > 0) {
+    meta.push(`- **Duration**: ${(entry.durationMs / 1000).toFixed(1)}s`);
+  }
+  if (entry?.planRef?.title) {
+    meta.push(`- **Linked Plan**: ${entry.planRef.title} (v${entry.planRef.rev ?? 1})`);
+  }
+  if (meta.length > 0) lines.push(...meta, '');
+  if (Array.isArray(entry?.files) && entry.files.length > 0) {
+    lines.push('## Changed Files');
+    for (const f of entry.files) {
+      lines.push(`- \`[${f.action}]\` \`${f.path}\``);
+    }
+    lines.push('');
+  }
+  if (Array.isArray(entry?.commands) && entry.commands.length > 0) {
+    lines.push('## Commands & Verification');
+    for (const c of entry.commands) {
+      lines.push(`- ${c.ok === false ? 'FAILED' : 'OK'}: \`${c.command}\``);
+    }
+    lines.push('');
+  }
+  const body = typeof entry?.summaryMarkdown === 'string' ? entry.summaryMarkdown.trim() : '';
+  if (body) {
+    lines.push('## Summary', '', body, '');
+  }
+  return `${lines.join('\n').trimEnd()}\n`;
+}
 
 /**
  * Resolve DSH home directory dynamically from env or user home.
@@ -58,26 +97,54 @@ function resolveRecordPath(rootDir, sessionId) {
 }
 
 /**
- * Trim planCycles so total revisions stay bounded without losing active cycle.
+ * @param {string} rootDir
+ * @param {string} sessionId
+ */
+function resolveSessionMarkdownDir(rootDir, sessionId) {
+  const safeId = normalizeSafeSessionId(sessionId);
+  if (!safeId) return null;
+  const dirPath = path.resolve(rootDir, safeId);
+  const resolvedRoot = path.resolve(rootDir);
+  if (path.dirname(dirPath) !== resolvedRoot) return null;
+  return dirPath;
+}
+
+/**
+ * Assign deterministic safe Markdown filenames to walkthrough entries.
+ * @param {any[]} walkthroughs
+ */
+function assignWalkthroughFilenames(walkthroughs) {
+  /** @type {Set<string>} */
+  const used = new Set();
+  return walkthroughs.map((entry, idx) => {
+    const existing = typeof entry?.markdownFile === 'string' ? entry.markdownFile.trim() : '';
+    if (existing && SAFE_MD_FILE_RE.test(existing) && !used.has(existing)) {
+      used.add(existing);
+      return entry;
+    }
+    const turnNum = Number.isSafeInteger(entry?.turn) && entry.turn > 0 ? entry.turn : idx + 1;
+    let candidate = `turn-${turnNum}.md`;
+    let suffix = 2;
+    while (used.has(candidate)) {
+      candidate = `turn-${turnNum}-${suffix}.md`;
+      suffix += 1;
+    }
+    used.add(candidate);
+    return { ...entry, markdownFile: candidate };
+  });
+}
+
+/**
+ * Keep only the latest plan revision per cycle (discarding superseded drafts) and cap total cycles.
  * @param {any[]} cycles
  */
 function trimPlanCycles(cycles) {
   const list = Array.isArray(cycles) ? cycles : [];
-  let total = list.reduce((acc, c) => acc + (Array.isArray(c?.revisions) ? c.revisions.length : 0), 0);
-  const out = list.map(c => ({ ...c, revisions: Array.isArray(c?.revisions) ? c.revisions.slice() : [] }));
-  while (total > MAX_PLAN_REVISIONS && out.length > 0) {
-    const oldest = out[0];
-    if (oldest.revisions.length > 1) {
-      oldest.revisions.shift();
-      total -= 1;
-    } else if (out.length > 1) {
-      total -= oldest.revisions.length;
-      out.shift();
-    } else {
-      break;
-    }
-  }
-  return out;
+  const out = list.map(c => ({
+    ...c,
+    revisions: Array.isArray(c?.revisions) && c.revisions.length > 0 ? c.revisions.slice(-1) : [],
+  }));
+  return out.length > MAX_PLAN_REVISIONS ? out.slice(-MAX_PLAN_REVISIONS) : out;
 }
 
 /**
@@ -89,7 +156,9 @@ function normalizeRecord(raw, sessionId) {
   const base = createEmptySessionRecord(sessionId);
   if (!raw || typeof raw !== 'object') return base;
   const cycles = Array.isArray(raw.planCycles) ? trimPlanCycles(raw.planCycles) : [];
-  const walkthroughs = Array.isArray(raw.walkthroughs) ? raw.walkthroughs.slice(-MAX_WALKTHROUGHS) : [];
+  const walkthroughs = Array.isArray(raw.walkthroughs)
+    ? assignWalkthroughFilenames(raw.walkthroughs.slice(-MAX_WALKTHROUGHS))
+    : [];
   return {
     version: 1,
     sessionId,
@@ -160,6 +229,42 @@ export function createPlanStore(options = {}) {
   }
 
   /** @param {string} sessionId @param {ReturnType<typeof createEmptySessionRecord>} record */
+  async function persistWalkthroughFiles(sessionId, record) {
+    const mdDir = resolveSessionMarkdownDir(rootDir, sessionId);
+    if (!mdDir) return;
+    const list = Array.isArray(record.walkthroughs) ? record.walkthroughs : [];
+    if (list.length === 0) {
+      await rm(mdDir, { recursive: true, force: true }).catch(() => undefined);
+      return;
+    }
+    await mkdir(mdDir, { recursive: true });
+    /** @type {Set<string>} */
+    const activeFiles = new Set(['walkthrough.md']);
+    for (const entry of list) {
+      const fileName = typeof entry?.markdownFile === 'string' && SAFE_MD_FILE_RE.test(entry.markdownFile)
+        ? entry.markdownFile
+        : null;
+      if (!fileName) continue;
+      activeFiles.add(fileName);
+      await writeFile(path.join(mdDir, fileName), formatWalkthroughMarkdown(entry), 'utf8');
+    }
+    const latest = list.at(-1);
+    if (latest) {
+      await writeFile(path.join(mdDir, 'walkthrough.md'), formatWalkthroughMarkdown(latest), 'utf8');
+    }
+    try {
+      const existing = await readdir(mdDir);
+      for (const name of existing) {
+        if (name.endsWith('.md') && !activeFiles.has(name)) {
+          await rm(path.join(mdDir, name), { force: true }).catch(() => undefined);
+        }
+      }
+    } catch {
+      // Ignore transient directory listing failure.
+    }
+  }
+
+  /** @param {string} sessionId @param {ReturnType<typeof createEmptySessionRecord>} record */
   async function persistAtomic(sessionId, record) {
     const filePath = resolveRecordPath(rootDir, sessionId);
     if (!filePath) return;
@@ -167,6 +272,7 @@ export function createPlanStore(options = {}) {
     const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     await writeFile(tmpPath, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
     await rename(tmpPath, filePath);
+    await persistWalkthroughFiles(sessionId, record);
   }
 
   /** @param {string} sessionId @param {ReturnType<typeof createEmptySessionRecord>} record */
@@ -190,9 +296,11 @@ export function createPlanStore(options = {}) {
     writeQueue.delete(safeId);
     if (pending) await pending.catch(() => undefined);
     const filePath = resolveRecordPath(rootDir, safeId);
+    const mdDir = resolveSessionMarkdownDir(rootDir, safeId);
     if (!filePath) return false;
     try {
       await rm(filePath, { force: true });
+      if (mdDir) await rm(mdDir, { recursive: true, force: true });
       return true;
     } catch {
       return false;
@@ -208,12 +316,15 @@ export function createPlanStore(options = {}) {
     } catch {
       return [];
     }
+    /** @type {Set<string>} */
+    const candidateIds = new Set();
+    for (const entry of names) {
+      const sid = entry.endsWith('.json') ? entry.slice(0, -5) : entry;
+      if (normalizeSafeSessionId(sid)) candidateIds.add(sid);
+    }
     /** @type {string[]} */
     const removed = [];
-    for (const file of names) {
-      if (!file.endsWith('.json')) continue;
-      const sid = file.slice(0, -5);
-      if (!normalizeSafeSessionId(sid)) continue;
+    for (const sid of candidateIds) {
       if (await isSessionDeletedOrArchived(ctx, sid)) {
         await remove(sid);
         removed.push(sid);

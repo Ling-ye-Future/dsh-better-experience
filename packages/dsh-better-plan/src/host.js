@@ -1,5 +1,5 @@
 import z from '@deepseek-ai/schemastery';
-import { readVolatile } from '@local/dsh-better-shared/host';
+import { readService, readVolatile } from '@local/dsh-better-shared/host';
 import {
   GRILL_PROJECTION_KEY,
   GRILL_SECTION_NAME,
@@ -11,8 +11,8 @@ import {
   registerGrillHostServices,
 } from './grill-host.js';
 import { applyPlanGuidance } from './plan-guidance.js';
-import { createPlanStore, isSessionDeletedOrArchived, normalizeSafeSessionId, resolvePlanStoreDir } from './plan-store.js';
-import { registerPlanTrailRoutes } from './plan-trail-routes.js';
+import { createPlanStore, formatWalkthroughMarkdown, isSessionDeletedOrArchived, normalizeSafeSessionId, resolvePlanStoreDir } from './plan-store.js';
+import { createTrailSseHub, registerPlanTrailRoutes } from './plan-trail-routes.js';
 import { WALKTHROUGH_SECTION_NAME, applyWalkthroughGuidance, buildManualWalkthroughPrompt } from './walkthrough-guidance.js';
 import { appendPlanRevision, closeActivePlanCycle, createWorkTrailTracker, extractMarkdownTitle, isSubstantiveTurn } from './work-trail.js';
 
@@ -27,9 +27,11 @@ export {
   closeActivePlanCycle,
   createGrillProjectionDefinition,
   createPlanStore,
+  createTrailSseHub,
   createWorkTrailTracker,
   effectiveProjectionActive,
   extractMarkdownTitle,
+  formatWalkthroughMarkdown,
   grillProjectionDefinition,
   isSessionDeletedOrArchived,
   isSubstantiveTurn,
@@ -46,6 +48,8 @@ export const Config = z.object({
     .description('Reuse the active plan preview in place across revisions with an inline v1/v2 version switcher.'),
   enableWalkthrough: z.boolean().default(true).volatile()
     .description('Automatically capture substantive turn work trajectories (Walkthrough), inject summary guidance, and enable /walkthrough.'),
+  autoOpenWalkthrough: z.boolean().default(true).volatile()
+    .description('Automatically open and focus the Walkthrough sidebar tab when a substantive turn finishes.'),
   enableGrill: z.boolean().default(true).volatile()
     .description('Enable /grill-me decision-tree interview mode and composer P&G capsule controls.'),
   autoExitWithPlan: z.boolean().default(true).volatile()
@@ -65,11 +69,13 @@ function createConfigReaders(rawConfig) {
   const isGrillEnabled = () => readBool(rawConfig?.enableGrill, true);
   const shouldAutoExitWithPlan = () => readBool(rawConfig?.autoExitWithPlan, true);
   const isWalkthroughEnabled = () => readBool(rawConfig?.enableWalkthrough, true);
+  const shouldAutoOpenWalkthrough = () => readBool(rawConfig?.autoOpenWalkthrough, true);
   const isPlanReuseEnabled = () => readBool(rawConfig?.reusePlanView, true);
   return {
     isPlanGuidanceEnabled: () => readBool(rawConfig?.planGuidance, true),
     getPlanCustomGuidance: () => readStr(rawConfig?.customGuidance),
     isWalkthroughEnabled,
+    shouldAutoOpenWalkthrough,
     isPlanReuseEnabled,
     isGrillEnabled,
     shouldAutoExitWithPlan,
@@ -81,6 +87,7 @@ function createConfigReaders(rawConfig) {
     }),
     getTrailCfg: () => ({
       enableWalkthrough: isWalkthroughEnabled(),
+      autoOpenWalkthrough: shouldAutoOpenWalkthrough(),
       reusePlanView: isPlanReuseEnabled(),
     }),
   };
@@ -166,9 +173,35 @@ export function apply(ctx, rawConfig) {
   if (typeof ctx?.inject !== 'function') return;
   const readers = createConfigReaders(rawConfig);
   const store = createPlanStore({ storeDir: rawConfig?.__storeDirForTests });
+  /** @type {ReturnType<typeof createTrailSseHub> | null} */
+  let sseHub = null;
   const tracker = createWorkTrailTracker({
     store,
     isWalkthroughEnabled: readers.isWalkthroughEnabled,
+    isPlanMode(session) {
+      const projections = readService(ctx, 'sessionProjections');
+      const snap = projections?.snapshot?.(session, ['plan']);
+      return Boolean(snap?.values?.plan?.active);
+    },
+    onPlanRevision({ sessionId, cycleId, revision, planCycles }) {
+      sseHub?.publish({
+        type: 'plan/revision',
+        sessionId,
+        cycleId,
+        revision,
+        planCycles,
+        config: readers.getTrailCfg(),
+      });
+    },
+    onWalkthroughCreated({ sessionId, entry, walkthroughs }) {
+      sseHub?.publish({
+        type: 'walkthrough/created',
+        sessionId,
+        entry,
+        walkthroughs,
+        config: readers.getTrailCfg(),
+      });
+    },
   });
 
   registerGrillHostServices(ctx, {
@@ -176,8 +209,9 @@ export function apply(ctx, rawConfig) {
     shouldAutoExitWithPlan: readers.shouldAutoExitWithPlan,
     getCfg: readers.getGrillCfg,
   });
-  registerPlanTrailRoutes(ctx, {
+  sseHub = registerPlanTrailRoutes(ctx, {
     store,
+    tracker,
     getTrailCfg: readers.getTrailCfg,
   });
   registerSessionLifecycleHooks(ctx, store, tracker);

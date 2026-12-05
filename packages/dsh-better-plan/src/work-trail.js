@@ -1,14 +1,16 @@
 import path from 'node:path';
-import { detectGateToolInEvent } from '@local/dsh-better-shared/host';
+import { detectGateToolInEvent, parseToolCallArgs } from '@local/dsh-better-shared/host';
 import { extractPtcExitPlanMarkdown } from './plan-ptc-extract.js';
 
 const WRITE_TOOLS = new Set(['write_file', 'write', 'create_file']);
 const EDIT_TOOLS = new Set(['edit_file', 'edit', 'apply_patch', 'multi_edit', 'replace_in_file']);
 const DELETE_TOOLS = new Set(['delete_file', 'remove_file', 'rm']);
-const CMD_TOOLS = new Set(['bash', 'pwsh', 'run_command', 'shell', 'exec', 'terminal']);
-const PTC_WRITE_RE = /tools\.(?:write_file|write|create_file)\s*\(\s*\{[^}]*?(?:path|file|FilePath)\s*:\s*['"`]([^'"`]+)['"`]/g;
-const PTC_EDIT_RE = /tools\.(?:edit_file|edit|apply_patch)\s*\(\s*\{[^}]*?(?:path|file|FilePath)\s*:\s*['"`]([^'"`]+)['"`]/g;
-const PTC_CMD_RE = /tools\.(?:bash|pwsh|run_command|shell)\s*\(\s*\{[^}]*?(?:command|cmd|CommandLine)\s*:\s*['"`]([^'"`]+)['"`]/g;
+const CMD_TOOLS = new Set(['bash', 'pwsh', 'exec_command', 'run_command', 'shell', 'exec', 'terminal']);
+const READ_ONLY_TERMINAL_TOOLS = new Set(['terminal_read', 'terminal_list', 'terminal_inspect']);
+const PATCH_FILE_RE = /^\*\*\*\s+(Add|Update|Delete)\s+File:\s+(.+?)\s*$/gm;
+const PTC_WRITE_RE = /tools\.(?:write_file|write|create_file)\s*\(\s*\{[^}]*?(?:file_path|path|file|filePath|FilePath)\s*:\s*['"`]([^'"`]+)['"`]/g;
+const PTC_EDIT_RE = /tools\.(?:edit_file|edit|replace_in_file|multi_edit)\s*\(\s*\{[^}]*?(?:file_path|path|file|filePath|FilePath)\s*:\s*['"`]([^'"`]+)['"`]/g;
+const PTC_CMD_RE = /tools\.(?:bash|pwsh|exec_command|run_command|shell)\s*\(\s*\{[^}]*?(?:command|cmd|CommandLine|script)\s*:\s*['"`]([^'"`]+)['"`]/g;
 
 /**
  * Extract Markdown H1 title from plan or summary text.
@@ -63,13 +65,35 @@ function normalizeTrailPath(rawPath, cwd = '') {
 }
 
 /**
+ * Extract file mutations from an `apply_patch` payload text.
+ * @param {unknown} rawPatch
+ * @param {string} cwd
+ */
+function extractApplyPatchFiles(rawPatch, cwd) {
+  if (typeof rawPatch !== 'string' || !rawPatch) return [];
+  /** @type {{ action: string, path: string }[]} */
+  const out = [];
+  for (const m of rawPatch.matchAll(PATCH_FILE_RE)) {
+    const rel = normalizeTrailPath(m[2], cwd);
+    if (!rel) continue;
+    const action = m[1] === 'Add' ? 'NEW' : m[1] === 'Delete' ? 'DELETE' : 'MODIFY';
+    out.push({ action, path: rel });
+  }
+  return out;
+}
+
+/**
  * Extract direct file mutations from a `tool/call` event.
  * @param {string} toolName
  * @param {any} args
  * @param {string} cwd
  */
 function extractDirectFileChanges(toolName, args, cwd) {
-  const target = args?.path ?? args?.file ?? args?.FilePath ?? args?.targetPath;
+  if (toolName === 'apply_patch') {
+    const patchFiles = extractApplyPatchFiles(args?.patch ?? args?.input ?? args?.raw ?? '', cwd);
+    if (patchFiles.length > 0) return patchFiles;
+  }
+  const target = args?.file_path ?? args?.path ?? args?.file ?? args?.filePath ?? args?.FilePath ?? args?.targetPath ?? args?.TargetFile;
   if (typeof target !== 'string' || !target.trim()) return [];
   const rel = normalizeTrailPath(target, cwd);
   if (!rel) return [];
@@ -95,7 +119,18 @@ function extractPtcFileChanges(code, cwd) {
     const rel = normalizeTrailPath(m[1], cwd);
     if (rel) out.push({ action: 'MODIFY', path: rel });
   }
+  if (code.includes('apply_patch')) {
+    out.push(...extractApplyPatchFiles(code, cwd));
+  }
   return out;
+}
+
+/**
+ * @param {string} toolName
+ */
+function isCommandTool(toolName) {
+  if (CMD_TOOLS.has(toolName)) return true;
+  return toolName.startsWith('terminal_') && !READ_ONLY_TERMINAL_TOOLS.has(toolName);
 }
 
 /**
@@ -104,8 +139,8 @@ function extractPtcFileChanges(code, cwd) {
  * @param {any} args
  */
 function extractCommandText(toolName, args) {
-  if (CMD_TOOLS.has(toolName)) {
-    const raw = args?.command ?? args?.cmd ?? args?.CommandLine ?? '';
+  if (isCommandTool(toolName)) {
+    const raw = args?.command ?? args?.cmd ?? args?.CommandLine ?? args?.script ?? '';
     return typeof raw === 'string' ? raw.trim().slice(0, 180) : '';
   }
   if (toolName === 'run_code') {
@@ -118,16 +153,22 @@ function extractCommandText(toolName, args) {
 }
 
 /**
- * Extract assistant plain text from `message/append` or `response/message` events.
+ * Extract assistant plain text from `assistant/message` (DSH 0.2.x) or legacy message events.
  * @param {any} event
  */
 function extractAssistantText(event) {
   const msg = event?.data?.message ?? event?.data;
-  if (!msg || msg.role !== 'assistant') return '';
-  if (typeof msg.text === 'string') return msg.text.trim();
+  if (!msg || typeof msg !== 'object') return '';
+  if (event?.type !== 'assistant/message' && msg.role !== 'assistant') return '';
+  if (typeof msg.text === 'string' && msg.text.trim()) return msg.text.trim();
+  if (typeof msg.content === 'string' && msg.content.trim()) return msg.content.trim();
   if (!Array.isArray(msg.content)) return '';
   return msg.content
-    .map((/** @type {any} */ c) => (typeof c?.text === 'string' ? c.text : ''))
+    .map((/** @type {any} */ c) => {
+      if (!c || typeof c !== 'object') return '';
+      if (c.type && c.type !== 'text') return '';
+      return typeof c.text === 'string' ? c.text : '';
+    })
     .filter(Boolean)
     .join('\n')
     .trim();
@@ -135,18 +176,36 @@ function extractAssistantText(event) {
 
 /**
  * Extract plan markdown directly submitted to `exit_plan_mode`.
- * Handles both the direct tool/call shape and the PTC `run_code` shape.
+ * Handles both the direct tool/call shape and the PTC `run_code` shape,
+ * including DSH 0.2.x serialized `data.arguments` JSON strings.
  * @param {any} event
  */
 function extractExitPlanMarkdown(event) {
   const name = String(event?.data?.name ?? event?.data?.toolName ?? '');
-  const args = event?.data?.args ?? event?.data?.input ?? {};
-  if (name === 'exit_plan_mode' && typeof args?.plan === 'string' && args.plan.trim()) {
-    return args.plan.trim();
+  const args = parseToolCallArgs(event);
+  if (name === 'exit_plan_mode' && typeof args.plan === 'string' && args.plan.trim()) {
+    return args.plan;
   }
   if (name === 'run_code') {
-    if (typeof args?.plan === 'string' && args.plan.trim()) return args.plan.trim();
-    return extractPtcExitPlanMarkdown(String(args?.code ?? ''));
+    if (typeof args.plan === 'string' && args.plan.trim()) return args.plan;
+    return extractPtcExitPlanMarkdown(String(args.code ?? ''));
+  }
+  return '';
+}
+
+/**
+ * Resolve callId from a `tool/result` event across DSH 0.2.x and legacy shapes.
+ * @param {any} data
+ */
+function resolveResultCallId(data) {
+  for (const candidate of [
+    data?.callId,
+    data?.id,
+    data?.message?.source?.callId,
+    data?.message?.toolCallId,
+    data?.toolCallId,
+  ]) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
   }
   return '';
 }
@@ -171,7 +230,8 @@ function recordFiles(fileMap, items) {
  */
 export function isSubstantiveTurn(draft) {
   if (!draft) return false;
-  return draft.files.size > 0 || draft.commands.length > 0 || Boolean(draft.linkedPlanRef);
+  if (draft.inPlanMode || draft.hadExitPlanMode) return false;
+  return draft.files.size > 0 || draft.commands.length > 0 || Boolean(draft.linkedPlanRef) || Boolean(draft.forceWalkthrough);
 }
 
 /**
@@ -194,32 +254,47 @@ function buildFallbackSummaryMarkdown(record) {
 }
 
 /**
- * Record a new plan revision into the active plan cycle (reusing the same cycle until Plan Mode exits).
+ * Record the latest plan in the active cycle, discarding any previous draft in place
+ * while preserving exact raw Markdown (no trimming) and upgrading non-authoritative callIds.
  * @param {any} storeRecord
- * @param {{ callId: string, markdown: string, createdAt?: string }} input
+ * @param {{ callId: string, markdown: string, authoritative?: boolean, createdAt?: string }} input
  */
-export function appendPlanRevision(storeRecord, { callId, markdown, createdAt = new Date().toISOString() }) {
-  const cleanMd = typeof markdown === 'string' ? markdown.trim() : '';
-  if (!cleanMd) return null;
+export function appendPlanRevision(storeRecord, {
+  callId,
+  markdown,
+  authoritative = false,
+  createdAt = new Date().toISOString(),
+}) {
+  const rawMd = typeof markdown === 'string' ? markdown : '';
+  const trimmedMd = rawMd.trim();
+  if (!trimmedMd) return null;
   const cycles = Array.isArray(storeRecord.planCycles) ? storeRecord.planCycles : [];
   let active = cycles.at(-1);
   if (!active || active.status !== 'active') {
     active = { cycleId: `cycle-${cycles.length + 1}`, status: 'active', revisions: [] };
     cycles.push(active);
   }
-  const existing = callId ? active.revisions.find((/** @type {any} */ r) => r.callId === callId) : null;
-  if (existing) {
-    existing.markdown = cleanMd;
-    existing.title = extractMarkdownTitle(cleanMd, existing.title);
+  const latest = Array.isArray(active.revisions) ? active.revisions.at(-1) : null;
+  const sameCall = Boolean(callId && latest && latest.callId === callId);
+  const sameContent = Boolean(latest && typeof latest.markdown === 'string' && latest.markdown.trim() === trimmedMd);
+  if (latest && (sameCall || sameContent)) {
+    const nextCallId = authoritative && callId ? callId : (latest.callId || callId);
+    const nextMd = authoritative || sameCall ? rawMd : latest.markdown;
+    const nextTitle = extractMarkdownTitle(nextMd, latest.title);
+    const changed = nextCallId !== latest.callId || nextMd !== latest.markdown || nextTitle !== latest.title;
+    const updated = { ...latest, callId: nextCallId, markdown: nextMd, title: nextTitle };
+    active.revisions = [updated];
     storeRecord.planCycles = cycles;
-    return { cycleId: active.cycleId, revision: existing };
+    return { cycleId: active.cycleId, revision: updated, changed };
   }
-  const rev = active.revisions.length + 1;
-  const title = extractMarkdownTitle(cleanMd, `Plan v${rev}`);
-  const entry = { rev, callId: callId || `rev-${rev}`, title, markdown: cleanMd, createdAt };
-  active.revisions.push(entry);
+  const prevRev = Number.isSafeInteger(latest?.rev) && latest.rev > 0 ? latest.rev : 0;
+  const rev = prevRev + 1;
+  const title = extractMarkdownTitle(rawMd, `Plan v${rev}`);
+  const entry = { rev, callId: callId || `rev-${rev}`, title, markdown: rawMd, createdAt };
+  // Discard previous revisions directly: keep only the latest plan document in the active cycle.
+  active.revisions = [entry];
   storeRecord.planCycles = cycles;
-  return { cycleId: active.cycleId, revision: entry };
+  return { cycleId: active.cycleId, revision: entry, changed: true };
 }
 
 /**
@@ -236,18 +311,36 @@ export function closeActivePlanCycle(storeRecord) {
 
 /**
  * Create a live session event tracker for Plan revisions and Walkthrough trails.
- * @param {{ store: ReturnType<import('./plan-store.js').createPlanStore>, isWalkthroughEnabled?: () => boolean }} deps
+ * @param {{
+ *   store: ReturnType<import('./plan-store.js').createPlanStore>,
+ *   isWalkthroughEnabled?: () => boolean,
+ *   isPlanMode?: (session: any) => boolean,
+ *   onPlanRevision?: (payload: { sessionId: string, cycleId: string, revision: any, planCycles: any[] }) => void,
+ *   onWalkthroughCreated?: (payload: { sessionId: string, entry: any, walkthroughs: any[] }) => void,
+ * }} deps
  */
-export function createWorkTrailTracker({ store, isWalkthroughEnabled = () => true }) {
+export function createWorkTrailTracker({
+  store,
+  isWalkthroughEnabled = () => true,
+  isPlanMode,
+  onPlanRevision,
+  onWalkthroughCreated,
+}) {
   /** @type {Map<string, any>} */
   const activeTurns = new Map();
   /** @type {Map<string, { cycleId: string, rev: number, title: string }>} */
   const pendingPlanRef = new Map();
+  /** @type {Set<string>} */
+  const planModeSessions = new Set();
+  /** @type {Set<string>} */
+  const forcedWalkthroughSessions = new Set();
 
-  /** @param {string} sid @param {number} turn */
-  function ensureTurn(sid, turn) {
+  /** @param {string} sid @param {number} turn @param {any} [session] */
+  function ensureTurn(sid, turn, session) {
     let draft = activeTurns.get(sid);
     if (!draft) {
+      const inPlanMode = planModeSessions.has(sid) || Boolean(session && isPlanMode?.(session));
+      const forceWalkthrough = forcedWalkthroughSessions.delete(sid);
       draft = {
         turn: Number.isSafeInteger(turn) && turn > 0 ? turn : 1,
         startedAt: Date.now(),
@@ -257,20 +350,47 @@ export function createWorkTrailTracker({ store, isWalkthroughEnabled = () => tru
         toolCount: 0,
         assistantText: '',
         linkedPlanRef: pendingPlanRef.get(sid) ?? null,
+        inPlanMode,
+        hadExitPlanMode: false,
+        forceWalkthrough,
       };
       activeTurns.set(sid, draft);
+    } else if (session && !draft.inPlanMode && isPlanMode?.(session)) {
+      draft.inPlanMode = true;
     }
     return draft;
+  }
+
+  /** @param {string} sid @param {{ callId?: string, markdown: string, authoritative?: boolean }} input */
+  async function recordPlanDocument(sid, { callId = '', markdown, authoritative = false }) {
+    const rawMd = typeof markdown === 'string' ? markdown : '';
+    if (!sid || !rawMd.trim()) return null;
+    const rec = await store.load(sid);
+    if (!rec) return null;
+    const result = appendPlanRevision(rec, { callId, markdown: rawMd, authoritative });
+    if (!result) return null;
+    if (result.changed) {
+      await store.save(sid, rec);
+      onPlanRevision?.({
+        sessionId: sid,
+        cycleId: result.cycleId,
+        revision: result.revision,
+        planCycles: rec.planCycles,
+      });
+    }
+    return { ...result, planCycles: rec.planCycles };
   }
 
   /** @param {string} sid @param {any} event @param {string} callId */
   async function recordExitPlanIfPresent(sid, event, callId) {
     const md = extractExitPlanMarkdown(event);
     if (!md) return;
-    const rec = await store.load(sid);
-    if (rec && appendPlanRevision(rec, { callId, markdown: md })) {
-      await store.save(sid, rec);
-    }
+    const toolName = String(event?.data?.name ?? event?.data?.toolName ?? '');
+    await recordPlanDocument(sid, {
+      callId,
+      markdown: md,
+      authoritative: toolName === 'exit_plan_mode',
+    });
   }
 
   /** @param {any} draft @param {string} toolName @param {any} args @param {string} callId @param {string} cwd */
@@ -285,17 +405,19 @@ export function createWorkTrailTracker({ store, isWalkthroughEnabled = () => tru
     if (callId) draft.cmdByCallId.set(callId, entry);
   }
 
-  /** @param {string} sid @param {any} event @param {string} cwd */
-  async function handleToolCall(sid, event, cwd) {
-    const draft = ensureTurn(sid, event.data?.turn);
+  /** @param {string} sid @param {any} event @param {string} cwd @param {any} session */
+  async function handleToolCall(sid, event, cwd, session) {
+    const draft = ensureTurn(sid, event.data?.turn, session);
     draft.toolCount += 1;
     const callId = String(event.data?.callId ?? event.data?.id ?? '');
     if (detectGateToolInEvent(event) === 'exit_plan_mode') {
+      draft.hadExitPlanMode = true;
+      planModeSessions.add(sid);
       await recordExitPlanIfPresent(sid, event, callId);
       return;
     }
     const toolName = String(event.data?.name ?? event.data?.toolName ?? '');
-    const args = event.data?.args ?? event.data?.input ?? {};
+    const args = parseToolCallArgs(event);
     recordToolExecution(draft, toolName, args, callId, cwd);
   }
 
@@ -303,10 +425,15 @@ export function createWorkTrailTracker({ store, isWalkthroughEnabled = () => tru
   function handleToolResult(sid, event) {
     const draft = activeTurns.get(sid);
     if (!draft) return;
-    const callId = String(event.data?.callId ?? event.data?.id ?? '');
+    const callId = resolveResultCallId(event.data);
     const cmdEntry = callId ? draft.cmdByCallId.get(callId) : null;
     if (!cmdEntry) return;
-    const failed = event.data?.isError === true || event.data?.ok === false || (Number.isInteger(event.data?.exitCode) && event.data.exitCode !== 0);
+    const failed = event.data?.isError === true
+      || event.data?.message?.isError === true
+      || event.data?.ok === false
+      || event.data?.status === 'error'
+      || Boolean(event.data?.error)
+      || (Number.isInteger(event.data?.exitCode) && event.data.exitCode !== 0);
     if (failed) cmdEntry.ok = false;
   }
 
@@ -338,11 +465,26 @@ export function createWorkTrailTracker({ store, isWalkthroughEnabled = () => tru
     rec.walkthroughs.push(entry);
     pendingPlanRef.delete(sid);
     await store.save(sid, rec);
-    return entry;
+    const persisted = await store.load(sid);
+    const persistedEntry = persisted?.walkthroughs?.at?.(-1) ?? entry;
+    onWalkthroughCreated?.({
+      sessionId: sid,
+      entry: persistedEntry,
+      walkthroughs: persisted ? [...persisted.walkthroughs].reverse() : [persistedEntry],
+    });
+    return persistedEntry;
   }
 
-  /** @param {string} sid */
-  async function handlePlanModeClosed(sid) {
+  /** @param {string} sid @param {any} event */
+  async function handlePlanModeEvent(sid, event) {
+    if (event.data?.active === true) {
+      planModeSessions.add(sid);
+      const draft = activeTurns.get(sid);
+      if (draft) draft.inPlanMode = true;
+      return;
+    }
+    if (event.data?.active !== false) return;
+    planModeSessions.delete(sid);
     const rec = await store.load(sid);
     const closedRef = closeActivePlanCycle(rec);
     if (closedRef && rec) {
@@ -351,10 +493,18 @@ export function createWorkTrailTracker({ store, isWalkthroughEnabled = () => tru
     }
   }
 
-  /** @param {string} sid @param {any} event */
-  function handleAssistantMessage(sid, event) {
+  /** @param {string} sid @param {any} event @param {any} session */
+  function handleAssistantMessage(sid, event, session) {
     const txt = extractAssistantText(event);
-    if (txt) ensureTurn(sid, event.data?.turn).assistantText = txt;
+    if (txt) ensureTurn(sid, event.data?.turn, session).assistantText = txt;
+  }
+
+  /** @param {string} sid */
+  function requestForcedWalkthrough(sid) {
+    if (!sid) return;
+    forcedWalkthroughSessions.add(sid);
+    const draft = activeTurns.get(sid);
+    if (draft) draft.forceWalkthrough = true;
   }
 
   /** @param {string} sid */
@@ -362,6 +512,8 @@ export function createWorkTrailTracker({ store, isWalkthroughEnabled = () => tru
     if (!sid) return;
     activeTurns.delete(sid);
     pendingPlanRef.delete(sid);
+    planModeSessions.delete(sid);
+    forcedWalkthroughSessions.delete(sid);
     await store.remove(sid);
   }
 
@@ -370,16 +522,17 @@ export function createWorkTrailTracker({ store, isWalkthroughEnabled = () => tru
     'session/delete': sid => forgetSession(sid),
     'session/archive': sid => forgetSession(sid),
     'session/remove': sid => forgetSession(sid),
-    'plan/mode': (sid, event) => (event.data?.active === false ? handlePlanModeClosed(sid) : undefined),
-    'turn/start': (sid, event) => {
+    'plan/mode': (sid, event) => handlePlanModeEvent(sid, event),
+    'turn/start': (sid, event, session) => {
       activeTurns.delete(sid);
-      ensureTurn(sid, event.data?.turn);
+      ensureTurn(sid, event.data?.turn, session);
     },
-    'tool/call': (sid, event, session) => handleToolCall(sid, event, String(session?.header?.cwd ?? session?.cwd ?? '')),
+    'tool/call': (sid, event, session) => handleToolCall(sid, event, String(session?.header?.cwd ?? session?.cwd ?? ''), session),
     'tool/result': (sid, event) => handleToolResult(sid, event),
-    'message/append': (sid, event) => handleAssistantMessage(sid, event),
-    'response/message': (sid, event) => handleAssistantMessage(sid, event),
-    'message/assistant': (sid, event) => handleAssistantMessage(sid, event),
+    'assistant/message': (sid, event, session) => handleAssistantMessage(sid, event, session),
+    'message/append': (sid, event, session) => handleAssistantMessage(sid, event, session),
+    'response/message': (sid, event, session) => handleAssistantMessage(sid, event, session),
+    'message/assistant': (sid, event, session) => handleAssistantMessage(sid, event, session),
     'turn/end': (sid, event) => handleTurnEnd(sid, event),
   };
 
@@ -391,5 +544,5 @@ export function createWorkTrailTracker({ store, isWalkthroughEnabled = () => tru
     if (handler) await handler(sid, event, session);
   }
 
-  return { observeSessionEvent, forgetSession };
+  return { observeSessionEvent, forgetSession, recordPlanDocument, requestForcedWalkthrough };
 }

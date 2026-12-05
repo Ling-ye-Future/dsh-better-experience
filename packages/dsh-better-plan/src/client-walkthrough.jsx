@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { isDocumentVisible, postHostJson, subscribeDocumentVisibility } from '@local/dsh-better-shared/client';
 import { PluginErrorBoundary, readPreviewFailureLabels } from '@local/dsh-better-shared/error-boundary';
+import {
+  WALKTHROUGH_TAB_ID,
+  getSessionTrailState,
+  subscribeSessionTrail,
+  updateSessionTrailState,
+} from './client-trail-store.js';
 
-export const WALKTHROUGH_TAB_ID = 'better-plan:walkthrough';
+export { WALKTHROUGH_TAB_ID };
 const AUTO_REFRESH_COOLDOWN_MS = 3000;
 
 function formatDuration(ms) {
@@ -114,17 +120,38 @@ function WalkthroughMetaBar({ entry, t }) {
       )}
       <span className="dbp-wt-pill">{t('wtToolCalls', { count: entry.toolCount ?? 0 })}</span>
       {duration && <span className="dbp-wt-pill">{duration}</span>}
+      {entry.markdownFile && (
+        <span className="dbp-wt-pill">{t('wtSavedFile', { file: entry.markdownFile })}</span>
+      )}
     </div>
   );
 }
 
 function useWalkthroughData(ctx, sessionId) {
-  const [items, setItems] = useState([]);
+  const trailState = useSyncExternalStore(
+    subscribeSessionTrail,
+    () => getSessionTrailState(sessionId),
+    () => getSessionTrailState(sessionId),
+  );
+  const items = trailState.walkthroughs;
+  const enabled = trailState.config.enableWalkthrough !== false;
   const [loading, setLoading] = useState(false);
-  const [enabled, setEnabled] = useState(true);
   const [selectedId, setSelectedId] = useState('');
+  const latestHeadRef = useRef('');
   const inFlightRef = useRef(false);
   const lastRefreshAtRef = useRef(0);
+
+  // Follow newly arriving walkthroughs automatically when user was viewing the latest turn (or empty).
+  useEffect(() => {
+    const headId = items[0]?.id ?? '';
+    const prevHead = latestHeadRef.current;
+    latestHeadRef.current = headId;
+    setSelectedId((prev) => {
+      if (!headId) return '';
+      if (!prev || prev === prevHead || !items.some(it => it.id === prev)) return headId;
+      return prev;
+    });
+  }, [items]);
 
   const refresh = useCallback(async ({ silent = false } = {}) => {
     if (!sessionId || typeof fetch !== 'function' || inFlightRef.current) return;
@@ -134,10 +161,11 @@ function useWalkthroughData(ctx, sessionId) {
     try {
       const payload = await postHostJson(ctx, 'better-plan/api/state', { sessionId });
       if (payload?.ok) {
-        if (typeof payload.config?.enableWalkthrough === 'boolean') setEnabled(payload.config.enableWalkthrough);
-        const list = Array.isArray(payload.walkthroughs) ? payload.walkthroughs : [];
-        setItems(list);
-        setSelectedId(prev => (list.some(it => it.id === prev) ? prev : (list[0]?.id ?? '')));
+        updateSessionTrailState(sessionId, {
+          ...(Array.isArray(payload.planCycles) ? { planCycles: payload.planCycles } : {}),
+          ...(Array.isArray(payload.walkthroughs) ? { walkthroughs: payload.walkthroughs } : {}),
+          ...(payload.config ? { config: payload.config } : {}),
+        });
       }
     } catch {
       // Keep previous list on transient network error.
