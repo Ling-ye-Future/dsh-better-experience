@@ -4,6 +4,7 @@ import { PluginErrorBoundary, readPreviewFailureLabels } from '@local/dsh-better
 import {
   WALKTHROUGH_TAB_ID,
   getSessionTrailState,
+  resolveWalkthroughPlan,
   subscribeSessionTrail,
   updateSessionTrailState,
 } from './client-trail-store.js';
@@ -28,7 +29,7 @@ function buildWalkthroughExportMarkdown(entry) {
     parts.push('## Changed Files', ...entry.files.map(f => `- [${f.action}] \`${f.path}\``));
   }
   if (Array.isArray(entry.commands) && entry.commands.length > 0) {
-    parts.push('## Commands & Verification', ...entry.commands.map(c => `- ${c.ok === false ? 'FAILED' : 'OK'}: \`${c.command}\``));
+    parts.push('## Commands & Verification', ...entry.commands.map(c => `- ${c.ok === null ? 'UNVERIFIED' : c.ok === false ? 'FAILED' : 'OK'}: \`${c.command}\``));
   }
   if (entry.summaryMarkdown) parts.push(entry.summaryMarkdown);
   return parts.join('\n\n');
@@ -66,7 +67,7 @@ function WalkthroughCommands({ commands, t }) {
       <ul className="dbp-wt-cmd-list">
         {commands.map((cmd, idx) => (
           <li key={`${idx}:${cmd.command}`} className="dbp-wt-cmd-item">
-            <span className="dsh-sdot" data-tone={cmd.ok === false ? 'critical' : 'pass'} aria-hidden="true" />
+            <span className="dsh-sdot" data-tone={cmd.ok === null ? undefined : cmd.ok === false ? 'critical' : 'pass'} title={cmd.ok === null ? t('wtCommandUnverified') : undefined} aria-hidden="true" />
             <code>{cmd.command}</code>
           </li>
         ))}
@@ -109,15 +110,19 @@ function WalkthroughToolbar({ items, selectedId, onSelect, onRefresh, onCopy, co
   );
 }
 
-function WalkthroughMetaBar({ entry, t }) {
+function WalkthroughMetaBar({ entry, canOpenPlan, onOpenPlan, planToggleRef, t }) {
   const duration = formatDuration(entry.durationMs);
   return (
     <div className="dbp-wt-meta">
-      {entry.planRef?.title && (
+      {entry.planRef?.title && (canOpenPlan ? (
+        <button ref={planToggleRef} type="button" className="dbp-code-btn" onClick={onOpenPlan}>
+          {t('wtOpenLinkedPlan', { title: entry.planRef.title, rev: entry.planRef.rev })}
+        </button>
+      ) : (
         <span className="dbp-wt-pill" data-tone="plan">
-          {t('wtLinkedPlan', { title: entry.planRef.title, rev: entry.planRef.rev })}
+          {t('wtLinkedPlan', { title: entry.planRef.title, rev: entry.planRef.rev })} · {t('wtPlanUnavailable')}
         </span>
-      )}
+      ))}
       <span className="dbp-wt-pill">{t('wtToolCalls', { count: entry.toolCount ?? 0 })}</span>
       {duration && <span className="dbp-wt-pill">{duration}</span>}
       {entry.markdownFile && (
@@ -154,13 +159,13 @@ function applyTrailRefreshPayload(sessionId, payload) {
   });
 }
 
-function useWalkthroughData(ctx, sessionId) {
+function useWalkthroughData(ctx, sessionId, pinnedEntryId) {
   const trailState = useSyncExternalStore(
     subscribeSessionTrail,
     () => getSessionTrailState(sessionId),
     () => getSessionTrailState(sessionId),
   );
-  const items = trailState.walkthroughs;
+  const { planCycles, walkthroughs: items } = trailState;
   const enabled = trailState.config.enableWalkthrough !== false;
   const [loading, setLoading] = useState(false);
   const [selectedId, setSelectedId] = useState('');
@@ -175,10 +180,11 @@ function useWalkthroughData(ctx, sessionId) {
     latestHeadRef.current = headId;
     setSelectedId((prev) => {
       if (!headId) return '';
+      if (pinnedEntryId && items.some(it => it.id === pinnedEntryId)) return pinnedEntryId;
       if (!prev || prev === prevHead || !items.some(it => it.id === prev)) return headId;
       return prev;
     });
-  }, [items]);
+  }, [items, pinnedEntryId]);
 
   const refresh = useCallback(async ({ silent = false } = {}) => {
     if (!sessionId || typeof fetch !== 'function' || inFlightRef.current) return;
@@ -201,14 +207,15 @@ function useWalkthroughData(ctx, sessionId) {
 
   useWalkthroughAutoRefresh(sessionId, inFlightRef, lastRefreshAtRef, refresh);
 
-  return { items, loading, enabled, selectedId, setSelectedId, refresh };
+  return { planCycles, items, loading, enabled, selectedId, setSelectedId, refresh };
 }
 
 function resolveActiveEntry(items, selectedId) {
   return items.find(it => it.id === selectedId) ?? items[0] ?? null;
 }
 
-function WalkthroughBody({ enabled, active, onOpenFilePath, onOpenLink, workspaceCwd, PlanDocument, articleRef, labels, t }) {
+function WalkthroughBody({ enabled, active, linkedPlan, viewPlan, onOpenPlan, onBack, planToggleRef,
+  onOpenFilePath, onOpenLink, workspaceCwd, PlanDocument, articleRef, labels, t }) {
   if (!enabled) {
     return <div className="dbp-status" role="status"><p>{t('wtDisabled')}</p></div>;
   }
@@ -220,18 +227,29 @@ function WalkthroughBody({ enabled, active, onOpenFilePath, onOpenLink, workspac
       </div>
     );
   }
+  const markdown = viewPlan ? linkedPlan.markdown : active.summaryMarkdown;
   return (
     <div className="dbp-wt-body">
-      <WalkthroughMetaBar entry={active} t={t} />
-      <div className="dbp-wt-facts">
-        <WalkthroughFileChips files={active.files} onOpenFile={onOpenFilePath} t={t} />
-        <WalkthroughCommands commands={active.commands} t={t} />
-      </div>
-      {PlanDocument && Boolean(active.summaryMarkdown?.trim()) && (
+      {viewPlan ? (
+        <div className="dbp-wt-meta">
+          <button type="button" ref={planToggleRef} className="dbp-code-btn" onClick={onBack}>{t('wtBackToReport')}</button>
+          <span className="dbp-wt-pill" data-tone="plan">
+            {t('wtLinkedPlan', { title: linkedPlan.title || active.planRef.title, rev: linkedPlan.rev })}
+          </span>
+        </div>
+      ) : <>
+        <WalkthroughMetaBar entry={active} t={t} canOpenPlan={Boolean(linkedPlan && PlanDocument)}
+          onOpenPlan={onOpenPlan} planToggleRef={planToggleRef} />
+        <div className="dbp-wt-facts">
+          <WalkthroughFileChips files={active.files} onOpenFile={onOpenFilePath} t={t} />
+          <WalkthroughCommands commands={active.commands} t={t} />
+        </div>
+      </>}
+      {PlanDocument && Boolean(markdown?.trim()) && (
         <PlanDocument
-          key={active.id}
+          key={viewPlan ? `${active.id}:plan` : active.id}
           articleRef={articleRef}
-          markdown={active.summaryMarkdown ?? ''}
+          markdown={markdown}
           visible
           openFile={onOpenLink}
           scrollToFragment={() => false}
@@ -326,17 +344,29 @@ export function WalkthroughTabView({
   useEffect(() => {
     installPlanStyles?.();
   }, [installPlanStyles]);
-  const data = useWalkthroughData(ctx, sessionId);
+  const [openedPlan, setOpenedPlan] = useState(null);
+  const pinnedEntryId = openedPlan?.sessionId === sessionId ? openedPlan.entryId : '';
+  const data = useWalkthroughData(ctx, sessionId, pinnedEntryId);
   const articleRef = useRef(null);
-  const active = useMemo(() => resolveActiveEntry(data.items, data.selectedId), [data.items, data.selectedId]);
+  const activeId = pinnedEntryId || data.selectedId;
+  const active = useMemo(() => resolveActiveEntry(data.items, activeId), [data.items, activeId]);
   const actions = useWalkthroughActions(betterSidebar, sessionId, active, createFileOpener);
+  const planToggleRef = useRef(null);
+  const focusPlanToggle = useRef(false);
+  const linkedPlan = resolveWalkthroughPlan(data.planCycles, active?.planRef);
+  const viewPlan = Boolean(linkedPlan && pinnedEntryId === active?.id);
+  useEffect(() => {
+    if (!focusPlanToggle.current) return;
+    focusPlanToggle.current = false;
+    planToggleRef.current?.focus();
+  }, [viewPlan]);
 
   return (
     <section className="dbp-preview dbp-wt-view" aria-label={t('wtTabTitle')}>
       <WalkthroughToolbar
         items={data.items}
         selectedId={active?.id ?? ''}
-        onSelect={data.setSelectedId}
+        onSelect={id => { setOpenedPlan(null); data.setSelectedId(id); }}
         onRefresh={() => { void data.refresh(); }}
         onCopy={actions.onCopy}
         copied={actions.copied}
@@ -346,6 +376,11 @@ export function WalkthroughTabView({
       <WalkthroughBody
         enabled={data.enabled}
         active={active}
+        linkedPlan={linkedPlan}
+        viewPlan={viewPlan}
+        planToggleRef={planToggleRef}
+        onOpenPlan={() => { focusPlanToggle.current = true; setOpenedPlan({ sessionId, entryId: active.id }); }}
+        onBack={() => { focusPlanToggle.current = true; setOpenedPlan(null); }}
         onOpenFilePath={actions.openFilePath}
         onOpenLink={actions.openWorkspaceLink}
         workspaceCwd={workspaceCwd}
@@ -386,6 +421,7 @@ export function registerWalkthroughTab(scope, betterSidebar, deps) {
         labels={readPreviewFailureLabels(t)}
       >
         <WalkthroughTabView
+          key={sessionId}
           ctx={scope}
           sessionId={sessionId}
           betterSidebar={betterSidebar}

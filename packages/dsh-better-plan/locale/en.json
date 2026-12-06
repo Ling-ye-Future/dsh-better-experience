@@ -115,12 +115,16 @@
     "wtRefresh": "Refresh",
     "wtRefreshing": "Refreshing…",
     "wtLinkedPlan": "Plan: {title} (v{rev})",
+    "wtOpenLinkedPlan": "Open linked plan: {title} v{rev}",
+    "wtBackToReport": "Back to Walkthrough",
+    "wtPlanUnavailable": "Plan version unavailable",
+    "wtCommandUnverified": "Successful command completion not verified",
     "wtToolCalls": "{count} tool calls",
     "wtSavedFile": "Saved {file}",
     "wtFilesHeading": "Changed files ({count})",
     "wtCommandsHeading": "Commands & checks ({count})",
     "wtEmptyTitle": "No work trajectory yet",
-    "wtEmptyHint": "Substantive turns (file changes, command runs, or approved plan execution) automatically record a Walkthrough here. You can also run /walkthrough refresh.",
+    "wtEmptyHint": "A walkthrough is recorded after a turn with a confirmed write. Reads, commands, or tests alone do not trigger one. Use /walkthrough refresh to request one manually.",
     "wtDisabled": "Walkthrough capture is disabled in Better Plan settings (enableWalkthrough: false)."
   }
 }

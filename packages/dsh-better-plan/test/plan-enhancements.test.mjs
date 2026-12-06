@@ -32,7 +32,7 @@ const require = createRequire(import.meta.url);
 const enLocale = JSON.parse(await readFile(new URL('../locale/en.json', import.meta.url), 'utf8'));
 const zhLocale = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'));
 
-async function loadBundledModule(relativePath, { externals, onAsync } = {}) {
+async function loadBundledModule(relativePath, { externals, onAsync, EventSource } = {}) {
   const code = await readFile(new URL(relativePath, import.meta.url), 'utf8');
   let registered;
   const asyncRequests = [];
@@ -54,6 +54,7 @@ async function loadBundledModule(relativePath, { externals, onAsync } = {}) {
   };
   runInNewContext(code, {
     window,
+    EventSource,
     globalThis: globalThis,
     URL,
     setTimeout,
@@ -966,6 +967,57 @@ async function withMountedPreview(onAsync, check) {
     assert.equal(container.querySelectorAll('style').length, 0);
   });
 }
+
+test('Walkthrough opens its exact read-only plan and returns to the same report after a live update', async () => {
+  let stream;
+  class TrailStream extends EventTarget {
+    constructor() { super(); stream = this; }
+    emit(data) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) })); }
+    close() {}
+  }
+  const { mod } = await loadBundledModule('../lib/client.js', { externals: clientExternals, EventSource: TrailStream });
+  const mounted = createMockMount();
+  let tab;
+  mounted.betterSidebar.registerTab = def => { tab = def; return () => {}; };
+  mod.apply({ inject: (_deps, fn) => fn(mounted.scope) });
+  const { FakeDoc } = createFakeDomHarness();
+  const doc = new FakeDoc();
+  const emit = payload => stream.emit({ sessionId: 'session-1', ...payload });
+  const planCycles = [
+    { cycleId: 'cycle-1', revisions: [{ rev: 2, callId: 'approved', title: 'Approved', markdown: '# Exact approved content' }] },
+    { cycleId: 'cycle-2', revisions: [{ rev: 2, callId: 'other', title: 'Other', markdown: '# Unrelated current content' }] },
+  ];
+  const original = { id: 'one', turn: 1, title: 'First report', summaryMarkdown: '# First report body', planRef: { cycleId: 'cycle-1', rev: 2, callId: 'approved', title: 'Approved' } };
+  emit({ type: 'plan/revision', planCycles });
+  emit({ type: 'walkthrough/created', entry: original });
+  await withFakeBrowserGlobals(doc, async () => {
+    const container = doc.body.appendChild(doc.createElement('div'));
+    const root = createRoot(container);
+    const button = () => container.querySelector('.dbp-wt-meta button');
+    const body = () => container.querySelector('.dbp-wt-body').textContent;
+    try {
+      await act(async () => root.render(React.createElement(tab.component, { scope: { sessionId: 'session-1' } })));
+      assert.match(body(), /First report body/);
+      assert.match(button().textContent, /Open linked plan/);
+      await act(async () => button().click());
+      assert.match(body(), /Exact approved content/);
+      assert.doesNotMatch(body(), /Unrelated current content|First report body/);
+      assert.equal(doc.activeElement, button());
+      assert.equal(container.querySelector('.dbp-annotations'), null);
+      await act(async () => emit({ type: 'walkthrough/created', entry: { id: 'two', turn: 2, title: 'Later report', summaryMarkdown: '# Later report body' } }));
+      assert.match(body(), /Exact approved content/);
+      await act(async () => button().click());
+      assert.match(body(), /First report body/);
+      assert.equal(doc.activeElement, button());
+      await act(async () => emit({ type: 'plan/revision', planCycles: planCycles.slice(1) }));
+      assert.equal(button(), null);
+      assert.match(body(), /Plan version unavailable/);
+      assert.doesNotMatch(body(), /Unrelated current content/);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
 
 function countStyles(container, marker) {
   return container.querySelectorAll('style').filter(style => style.textContent.includes(marker)).length;

@@ -15,7 +15,7 @@ export const SUITE_MODULES = [
   {
     entryId: 'exp-better-plan',
     packageName: '@local/dsh-better-plan',
-    version: pkgVersion('@local/dsh-better-plan', '0.3.1'),
+    version: pkgVersion('@local/dsh-better-plan', '0.3.2'),
     category: 'planning',
     origin: 'included',
     requiresSidebar: true,

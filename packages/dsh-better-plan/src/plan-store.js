@@ -44,7 +44,7 @@ function appendWalkthroughFactSections(lines, entry) {
   if (Array.isArray(entry?.commands) && entry.commands.length > 0) {
     lines.push('## Commands & Verification');
     for (const c of entry.commands) {
-      lines.push(`- ${c.ok === false ? 'FAILED' : 'OK'}: \`${c.command}\``);
+      lines.push(`- ${c.ok === null ? 'UNVERIFIED' : c.ok === false ? 'FAILED' : 'OK'}: \`${c.command}\``);
     }
     lines.push('');
   }

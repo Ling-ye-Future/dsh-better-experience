@@ -115,12 +115,16 @@
     "wtRefresh": "刷新",
     "wtRefreshing": "刷新中…",
     "wtLinkedPlan": "关联计划：{title} (v{rev})",
+    "wtOpenLinkedPlan": "打开关联计划：{title} v{rev}",
+    "wtBackToReport": "返回工作轨迹",
+    "wtPlanUnavailable": "计划版本不可用",
+    "wtCommandUnverified": "未确认命令已成功完成",
     "wtToolCalls": "{count} 次工具调用",
     "wtSavedFile": "已保存 {file}",
     "wtFilesHeading": "变更文件（{count}）",
     "wtCommandsHeading": "命令与验证（{count}）",
     "wtEmptyTitle": "尚无工作轨迹记录",
-    "wtEmptyHint": "完成产生文件改动、命令执行或已批计划落地的实质轮次后，会自动在此生成工作轨迹报告；也可发送 /walkthrough refresh 手动整理。",
+    "wtEmptyHint": "完成有可证实写入的轮次后，会自动生成工作轨迹。仅阅读、执行命令或测试不触发；也可发送 /walkthrough refresh 手动整理。",
     "wtDisabled": "工作轨迹记录已在 Better Plan 设置中关闭（enableWalkthrough: false）。"
   }
 }

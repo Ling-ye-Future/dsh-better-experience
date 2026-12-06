@@ -5,7 +5,7 @@ const WALKTHROUGH_MARKER = '<!-- dsh-better-plan:walkthrough-guidance -->';
 
 export const DEFAULT_WALKTHROUGH_GUIDANCE = `${WALKTHROUGH_MARKER}
 <walkthrough_guidance>
-When you finish a **substantive work turn** (modifying workspace files, running build/test commands, or implementing an approved plan), conclude with a concise, factual **Work Summary (Walkthrough)** directly in your final response:
+When you finish a **substantive work turn** (confirmed file or other supported durable changes; command-only checks do not qualify), conclude with a concise, factual **Work Summary (Walkthrough)** directly in your final response:
 - **Changes Made**: Summarize key changes with verified workspace-relative file links (e.g., \`[filename](relative/path#L10-L25)\`) and action tags (\`[NEW]\` / \`[MODIFY]\` / \`[DELETE]\`) where helpful.
 - **Verification**: Report the exact commands/tests actually run and their observed outcomes. Never claim unexecuted checks passed.
 - **Remaining Risks / Next Steps**: Note any unverified edge cases or follow-up actions if applicable.
@@ -44,7 +44,7 @@ export function buildManualWalkthroughPrompt(focus, latestTrail) {
   ];
   if (latestTrail) {
     const fileLines = (latestTrail.files ?? []).map((/** @type {any} */ f) => `- [${f.action}] ${f.path}`);
-    const cmdLines = (latestTrail.commands ?? []).map((/** @type {any} */ c) => `- ${c.ok === false ? 'FAILED' : 'OK'}: ${c.command}`);
+    const cmdLines = (latestTrail.commands ?? []).map((/** @type {any} */ c) => `- ${c.ok === null ? 'UNVERIFIED' : c.ok === false ? 'FAILED' : 'OK'}: ${c.command}`);
     if (fileLines.length > 0) parts.push('', 'Observed file changes in latest turn:', ...fileLines);
     if (cmdLines.length > 0) parts.push('', 'Observed commands in latest turn:', ...cmdLines);
   }

@@ -7,10 +7,7 @@ const EDIT_TOOLS = new Set(['edit_file', 'edit', 'apply_patch', 'multi_edit', 'r
 const DELETE_TOOLS = new Set(['delete_file', 'remove_file', 'rm']);
 const CMD_TOOLS = new Set(['bash', 'pwsh', 'exec_command', 'run_command', 'shell', 'exec', 'terminal']);
 const READ_ONLY_TERMINAL_TOOLS = new Set(['terminal_read', 'terminal_list', 'terminal_inspect']);
-const PATCH_FILE_RE = /^\*\*\*\s+(Add|Update|Delete)\s+File:\s+(.+?)\s*$/gm;
-const PTC_WRITE_RE = /tools\.(?:write_file|write|create_file)\s*\(\s*\{[^}]*?(?:file_path|path|file|filePath|FilePath)\s*:\s*['"`]([^'"`]+)['"`]/g;
-const PTC_EDIT_RE = /tools\.(?:edit_file|edit|replace_in_file|multi_edit)\s*\(\s*\{[^}]*?(?:file_path|path|file|filePath|FilePath)\s*:\s*['"`]([^'"`]+)['"`]/g;
-const PTC_CMD_RE = /tools\.(?:bash|pwsh|exec_command|run_command|shell)\s*\(\s*\{[^}]*?(?:command|cmd|CommandLine|script)\s*:\s*['"`]([^'"`]+)['"`]/g;
+const PATCH_FILE_RE = /^\*\*\*\s+(Add|Update|Delete)\s+File:\s+([^\r\n]+)(?:\r?\n\*\*\* Move to: ([^\r\n]+))?/gm;
 
 /**
  * Extract Markdown H1 title from plan or summary text.
@@ -71,13 +68,14 @@ function normalizeTrailPath(rawPath, cwd = '') {
  */
 function extractApplyPatchFiles(rawPatch, cwd) {
   if (typeof rawPatch !== 'string' || !rawPatch) return [];
-  /** @type {{ action: string, path: string }[]} */
+  /** @type {{ action: string, path: string, destination?: string }[]} */
   const out = [];
   for (const m of rawPatch.matchAll(PATCH_FILE_RE)) {
     const rel = normalizeTrailPath(m[2], cwd);
     if (!rel) continue;
     const action = m[1] === 'Add' ? 'NEW' : m[1] === 'Delete' ? 'DELETE' : 'MODIFY';
-    out.push({ action, path: rel });
+    const destination = m[3] && normalizeTrailPath(m[3], cwd);
+    out.push({ action, path: rel, ...(action === 'MODIFY' && destination ? { destination } : {}) });
   }
   return out;
 }
@@ -97,46 +95,81 @@ function pickTargetFileArg(args) {
   return '';
 }
 
-/**
- * Extract direct file mutations from a `tool/call` event.
- * @param {string} toolName
- * @param {any} args
- * @param {string} cwd
- */
-function extractDirectFileChanges(toolName, args, cwd) {
-  if (toolName === 'apply_patch') {
-    const patchFiles = extractApplyPatchFiles(args?.patch ?? args?.input ?? args?.raw ?? '', cwd);
-    if (patchFiles.length > 0) return patchFiles;
+/** Native patch renderer's completed section; null denotes an older/unknown wire shape. */
+function completedPatchLines(data) {
+  const lines = resultText(data).trim().split(/\r?\n/);
+  const header = lines.shift();
+  if (header === 'Success. Updated the following files:') return lines;
+  if (header === 'Success. No operations in patch.') return [];
+  if (/^Patch stopped after \d+ of \d+ operations\.$/.test(header ?? '')) return lines.shift() === 'Completed:' ? lines : [];
+  return null;
+}
+
+function patchFileEffect({ action, path, destination }) {
+  return destination ? [{ action: 'DELETE', path }, { action: 'NEW', path: destination }] : [{ action, path }];
+}
+
+function patchDiffPaths(meta, cwd) {
+  if (!Array.isArray(meta?.diffs)) return null;
+  return new Set(meta.diffs.filter(item => typeof item?.path === 'string').map(item => normalizeTrailPath(item.path, cwd)));
+}
+
+function completedPatchFile(status, filePath, moves, diffPaths) {
+  if (status === 'A') return [{ action: 'NEW', path: filePath }];
+  if (status === 'D') return [{ action: 'DELETE', path: filePath }];
+  const movedFrom = moves.get(filePath);
+  if (movedFrom) return patchFileEffect({ action: 'MODIFY', path: movedFrom, destination: filePath });
+  return !diffPaths || diffPaths.has(filePath) ? [{ action: 'MODIFY', path: filePath }] : [];
+}
+
+function completedPatchFiles(data, args, meta, cwd) {
+  const lines = completedPatchLines(data);
+  if (!lines && typeof meta?.stopped === 'boolean') return [];
+  const requested = extractApplyPatchFiles(args.patch ?? args.input ?? args.raw, cwd);
+  if (!lines) return requested.flatMap(patchFileEffect);
+  const moves = new Map(requested.filter(item => item.destination).map(item => [item.destination, item.path]));
+  const diffPaths = patchDiffPaths(meta, cwd);
+  const files = [];
+  for (const line of lines) {
+    const match = /^([AMD]) (.+)$/.exec(line);
+    if (!match) break;
+    const [, status, rawPath] = match;
+    const filePath = normalizeTrailPath(rawPath, cwd);
+    if (!filePath) continue;
+    files.push(...completedPatchFile(status, filePath, moves, diffPaths));
   }
-  const target = pickTargetFileArg(args);
-  const rel = target ? normalizeTrailPath(target, cwd) : '';
+  return files;
+}
+
+function isNoOpFileResult(toolName, operation, result, meta) {
+  if (meta?.changed === false || result?.changed === false) return true;
+  if (typeof result?.before === 'string' && result.before === result.after) return true;
+  // Native write creates have no diff; native edits and overwrites do.
+  const expectsDiff = toolName === 'edit' || (toolName === 'write' && operation === 'update');
+  return expectsDiff && Array.isArray(meta?.diffs) && meta.diffs.length === 0;
+}
+
+function normalizeFileChange(item, cwd) {
+  const action = item?.action;
+  const path = typeof item?.path === 'string' ? normalizeTrailPath(item.path, cwd) : '';
+  return path && (action === 'NEW' || action === 'MODIFY' || action === 'DELETE') ? [{ action, path }] : [];
+}
+
+/** Extract only confirmed changes, never an invocation or shell stdout. */
+function collectFileChanges(toolName, args, result, data, cwd) {
+  const meta = data?.meta ?? data?.message?.meta;
+  const operation = meta?.operation ?? result?.operation;
+  if (isNoOpFileResult(toolName, operation, result, meta)) return [];
+  const fileChanges = meta?.fileChanges ?? result?.fileChanges;
+  if (Array.isArray(fileChanges)) return fileChanges.flatMap(item => normalizeFileChange(item, cwd));
+  if (toolName === 'apply_patch') return completedPatchFiles(data, args, meta, cwd);
+  const target = pickTargetFileArg(meta) || pickTargetFileArg(result) || pickTargetFileArg(args);
+  const rel = normalizeTrailPath(target, cwd);
   if (!rel) return [];
-  if (WRITE_TOOLS.has(toolName)) return [{ action: 'NEW', path: rel }];
+  if (WRITE_TOOLS.has(toolName)) return [{ action: operation === 'update' ? 'MODIFY' : 'NEW', path: rel }];
   if (EDIT_TOOLS.has(toolName)) return [{ action: 'MODIFY', path: rel }];
   if (DELETE_TOOLS.has(toolName)) return [{ action: 'DELETE', path: rel }];
   return [];
-}
-
-/**
- * Extract file mutations from a PTC `run_code` payload.
- * @param {string} code
- * @param {string} cwd
- */
-function extractPtcFileChanges(code, cwd) {
-  /** @type {{ action: string, path: string }[]} */
-  const out = [];
-  for (const m of code.matchAll(PTC_WRITE_RE)) {
-    const rel = normalizeTrailPath(m[1], cwd);
-    if (rel) out.push({ action: 'NEW', path: rel });
-  }
-  for (const m of code.matchAll(PTC_EDIT_RE)) {
-    const rel = normalizeTrailPath(m[1], cwd);
-    if (rel) out.push({ action: 'MODIFY', path: rel });
-  }
-  if (code.includes('apply_patch')) {
-    out.push(...extractApplyPatchFiles(code, cwd));
-  }
-  return out;
 }
 
 /**
@@ -153,17 +186,45 @@ function isCommandTool(toolName) {
  * @param {any} args
  */
 function extractCommandText(toolName, args) {
-  if (isCommandTool(toolName)) {
-    const raw = args?.command ?? args?.cmd ?? args?.CommandLine ?? args?.script ?? '';
-    return typeof raw === 'string' ? raw.trim().slice(0, 180) : '';
-  }
-  if (toolName === 'run_code') {
-    const code = String(args?.code ?? '');
-    const m = PTC_CMD_RE.exec(code);
-    PTC_CMD_RE.lastIndex = 0;
-    return m ? m[1].trim().slice(0, 180) : '';
-  }
-  return '';
+  if (!isCommandTool(toolName)) return '';
+  const raw = args?.command ?? args?.cmd ?? args?.CommandLine ?? args?.script ?? '';
+  return typeof raw === 'string' ? raw.trim().slice(0, 180) : '';
+}
+
+function resultValue(data) {
+  return data?.result?.value ?? data?.value ?? data?.result ?? data?.message?.result?.value ?? data?.message?.result ?? data;
+}
+
+function toolFailed(data, result) {
+  return data?.isError === true || data?.message?.isError === true || result?.isError === true
+    || data?.ok === false || result?.ok === false || data?.status === 'error' || result?.status === 'error'
+    || Boolean(data?.error || result?.error);
+}
+
+function resultText(data) {
+  const content = data?.message?.content ?? data?.content;
+  return typeof content === 'string' ? content : Array.isArray(content) ? content.map(extractContentBlockText).join('\n') : '';
+}
+
+/** Shell renderers may expose only their bounded status markers, not canonical values. */
+function commandSucceeded(toolName, data, result) {
+  if (toolFailed(data, result) || result?.aborted || result?.timedOut || result?.signal || result?.sandbox?.denied) return false;
+  if (result?.kind === 'background' || result?.kind === 'promoted') return null;
+  const exitCode = result?.exitCode ?? data?.exitCode;
+  if (Number.isInteger(exitCode)) return exitCode === 0;
+  return toolName === 'pwsh' || toolName === 'bash' ? renderedCommandStatus(data, result) : null;
+}
+
+function renderedCommandStatus(data, result) {
+  const text = resultText(data);
+  if (/^started background job |^\[still running after /m.test(text)) return null;
+  if (/^\[(?:exit code: -?[1-9]\d*|timed out after |signal: |aborted|sandbox:)/m.test(text)) return false;
+  return result?.kind === 'foreground' || data?.isError === false || data?.message?.isError === false ? true : null;
+}
+
+function planWasApproved(data, result) {
+  return !toolFailed(data, result) && (result?.approved === true || (result?.approved === undefined
+    && resultText(data).trim() === 'Plan approved — plan mode exited; carry out the plan starting with your next step.'));
 }
 
 /**
@@ -288,8 +349,7 @@ function recordFiles(fileMap, items) {
  */
 export function isSubstantiveTurn(draft) {
   if (!draft) return false;
-  if (draft.inPlanMode || draft.hadExitPlanMode) return false;
-  return draft.files.size > 0 || draft.commands.length > 0 || Boolean(draft.linkedPlanRef) || Boolean(draft.forceWalkthrough);
+  return draft.files.size > 0 || Boolean(draft.forceWalkthrough);
 }
 
 /**
@@ -305,7 +365,7 @@ function buildFallbackSummaryMarkdown(record) {
   if (record.commands.length > 0) {
     lines.push('', '## Verification & Commands');
     for (const c of record.commands) {
-      lines.push(`- ${c.ok === false ? 'FAILED' : 'OK'}: \`${c.command}\``);
+      lines.push(`- ${c.ok === null ? 'UNVERIFIED' : c.ok === false ? 'FAILED' : 'OK'}: \`${c.command}\``);
     }
   }
   return lines.join('\n');
@@ -346,7 +406,8 @@ export function appendPlanRevision(storeRecord, {
   const cycles = Array.isArray(storeRecord.planCycles) ? storeRecord.planCycles : [];
   let active = cycles.at(-1);
   if (!active || active.status !== 'active') {
-    active = { cycleId: `cycle-${cycles.length + 1}`, status: 'active', revisions: [] };
+    const previousNumber = Number(/^cycle-(\d+)$/.exec(active?.cycleId ?? '')?.[1]) || 0;
+    active = { cycleId: `cycle-${Math.max(previousNumber, cycles.length) + 1}`, status: 'active', revisions: [] };
     cycles.push(active);
   }
   const latest = Array.isArray(active.revisions) ? active.revisions.at(-1) : null;
@@ -367,7 +428,7 @@ export function appendPlanRevision(storeRecord, {
 }
 
 /**
- * Mark active plan cycle as completed/approved when Plan Mode exits.
+ * Close the active plan cycle when Plan Mode exits, whether approved or not.
  * @param {any} storeRecord
  */
 export function closeActivePlanCycle(storeRecord) {
@@ -375,7 +436,7 @@ export function closeActivePlanCycle(storeRecord) {
   if (!active || active.status !== 'active') return null;
   active.status = 'closed';
   const latest = active.revisions?.at?.(-1);
-  return latest ? { cycleId: active.cycleId, rev: latest.rev, title: latest.title } : null;
+  return latest ? { cycleId: active.cycleId, rev: latest.rev, title: latest.title, ...(latest.callId ? { callId: latest.callId } : {}) } : null;
 }
 
 /**
@@ -383,7 +444,6 @@ export function closeActivePlanCycle(storeRecord) {
  * @param {{
  *   store: ReturnType<import('./plan-store.js').createPlanStore>,
  *   isWalkthroughEnabled?: () => boolean,
- *   isPlanMode?: (session: any) => boolean,
  *   onPlanRevision?: (payload: { sessionId: string, cycleId: string, revision: any, planCycles: any[] }) => void,
  *   onWalkthroughCreated?: (payload: { sessionId: string, entry: any, walkthroughs: any[] }) => void,
  * }} deps
@@ -391,16 +451,17 @@ export function closeActivePlanCycle(storeRecord) {
 export function createWorkTrailTracker({
   store,
   isWalkthroughEnabled = () => true,
-  isPlanMode,
   onPlanRevision,
   onWalkthroughCreated,
 }) {
   /** @type {Map<string, any>} */
   const activeTurns = new Map();
-  /** @type {Map<string, { cycleId: string, rev: number, title: string }>} */
+  /** @type {Map<string, { cycleId: string, rev: number, title: string, callId?: string }>} */
   const pendingPlanRef = new Map();
-  /** @type {Set<string>} */
-  const planModeSessions = new Set();
+  /** @type {Map<string, {cycleId: string, rev: number}>} */
+  const approvedPlans = new Map();
+  /** @type {Map<string, number>} */
+  const endedTurns = new Map();
   /** @type {Set<string>} */
   const forcedWalkthroughSessions = new Set();
   /** @type {Map<string, Promise<void>>} */
@@ -430,30 +491,28 @@ export function createWorkTrailTracker({
     return next;
   }
 
-  /** @param {string} sid @param {number} turn @param {any} [session] */
-  function ensureTurn(sid, turn, session) {
-    let draft = activeTurns.get(sid);
-    if (!draft) {
-      const inPlanMode = planModeSessions.has(sid) || Boolean(session && isPlanMode?.(session));
-      const forceWalkthrough = forcedWalkthroughSessions.delete(sid);
-      draft = {
-        turn: Number.isSafeInteger(turn) && turn > 0 ? turn : 1,
-        startedAt: Date.now(),
-        files: new Map(),
-        commands: [],
-        cmdByCallId: new Map(),
-        toolCount: 0,
-        assistantText: '',
-        linkedPlanRef: pendingPlanRef.get(sid) ?? null,
-        inPlanMode,
-        hadExitPlanMode: false,
-        forceWalkthrough,
-      };
-      setBoundedMap(activeTurns, sid, draft);
-    } else if (session && !draft.inPlanMode && isPlanMode?.(session)) {
-      draft.inPlanMode = true;
-    }
-    return draft;
+  /** @param {string} sid @param {number} [turn] */
+  function ensureTurn(sid, turn) {
+    const draft = activeTurns.get(sid);
+    const explicit = Number.isSafeInteger(turn) && turn > 0;
+    if (explicit && turn <= (endedTurns.get(sid) ?? 0)) return null;
+    if (draft) return !explicit || draft.turn === turn ? draft : null;
+    const created = {
+      turn: explicit ? turn : (endedTurns.get(sid) ?? 0) + 1,
+      startedAt: Date.now(),
+      files: new Map(),
+      commands: [],
+      calls: new Map(),
+      roots: new Set(),
+      subCalls: new Set(),
+      settled: new Set(),
+      toolCount: 0,
+      assistantText: '',
+      linkedPlanRef: pendingPlanRef.get(sid) ?? null,
+      forceWalkthrough: forcedWalkthroughSessions.delete(sid),
+    };
+    setBoundedMap(activeTurns, sid, created);
+    return created;
   }
 
   /** @param {string} sid @param {{ callId?: string, markdown: string, authoritative?: boolean }} input */
@@ -494,56 +553,81 @@ export function createWorkTrailTracker({
     });
   }
 
-  /** @param {any} draft @param {string} toolName @param {any} args @param {string} callId @param {string} cwd */
-  function recordToolExecution(draft, toolName, args, callId, cwd) {
-    const direct = extractDirectFileChanges(toolName, args, cwd);
-    const ptc = toolName === 'run_code' ? extractPtcFileChanges(String(args?.code ?? ''), cwd) : [];
-    recordFiles(draft.files, [...direct, ...ptc]);
-    const cmd = extractCommandText(toolName, args);
-    if (!cmd || draft.commands.length >= MAX_TURN_ENTRIES) return;
-    const entry = { command: cmd, ok: true };
-    draft.commands.push(entry);
-    if (callId && draft.cmdByCallId.size < MAX_TURN_ENTRIES) {
-      draft.cmdByCallId.set(callId, entry);
+  async function recordToolCompletion(sid, draft, call, data) {
+    const { toolName, args, cwd } = call;
+    const result = resultValue(data);
+    if (toolName === 'exit_plan_mode' && typeof args.plan === 'string' && planWasApproved(data, result)) {
+      const active = (await store.load(sid))?.planCycles?.at(-1);
+      const revision = active?.revisions?.at(-1);
+      if (active?.status === 'active' && revision?.markdown?.trim() === args.plan.trim()) {
+        setBoundedMap(approvedPlans, sid, { cycleId: active.cycleId, rev: revision.rev });
+      }
+    }
+    if (!toolFailed(data, result)) recordFiles(draft.files, collectFileChanges(toolName, args, result, data, cwd));
+    const command = extractCommandText(toolName, args);
+    if (command && draft.commands.length < MAX_TURN_ENTRIES) {
+      draft.commands.push({ command, ok: commandSucceeded(toolName, data, result) });
     }
   }
 
-  /** @param {string} sid @param {any} event @param {string} cwd @param {any} session */
-  async function handleToolCall(sid, event, cwd, session) {
-    const draft = ensureTurn(sid, event.data?.turn, session);
-    draft.toolCount += 1;
-    const callId = String(event.data?.callId ?? event.data?.id ?? '');
-    if (detectGateToolInEvent(event) === 'exit_plan_mode') {
-      draft.hadExitPlanMode = true;
-      addBoundedSet(planModeSessions, sid);
-      await recordExitPlanIfPresent(sid, event, callId);
-      return;
-    }
-    const toolName = String(event.data?.name ?? event.data?.toolName ?? '');
-    const args = parseToolCallArgs(event);
-    recordToolExecution(draft, toolName, args, callId, cwd);
-  }
-
-  /** @param {string} sid @param {any} event */
-  function handleToolResult(sid, event) {
+  function draftForEvent(sid, event) {
     const draft = activeTurns.get(sid);
+    const turn = event.data?.turn;
+    return draft && (!Number.isSafeInteger(turn) || turn === draft.turn) ? draft : null;
+  }
+
+  function workspaceOf(session) {
+    return String(session?.header?.cwd ?? session?.cwd ?? '');
+  }
+
+  async function handleToolCall(sid, event, session) {
+    const draft = ensureTurn(sid, event.data?.turn);
     if (!draft) return;
     const callId = resolveResultCallId(event.data);
-    const cmdEntry = callId ? draft.cmdByCallId.get(callId) : null;
-    if (!cmdEntry) return;
-    const failed = event.data?.isError === true
-      || event.data?.message?.isError === true
-      || event.data?.ok === false
-      || event.data?.status === 'error'
-      || Boolean(event.data?.error)
-      || (Number.isInteger(event.data?.exitCode) && event.data.exitCode !== 0);
-    if (failed) cmdEntry.ok = false;
+    const toolName = String(event.data?.name ?? event.data?.toolName ?? '');
+    if (callId && (draft.calls.has(callId) || draft.settled.has(callId) || draft.roots.has(callId))) return;
+    draft.toolCount += 1;
+    if (callId && toolName === 'run_code') addBoundedSet(draft.roots, callId);
+    if (callId && toolName !== 'run_code') {
+      setBoundedMap(draft.calls, callId, { toolName, args: parseToolCallArgs(event), cwd: workspaceOf(session) });
+    }
+    if (detectGateToolInEvent(event) === 'exit_plan_mode') await recordExitPlanIfPresent(sid, event, callId);
+  }
+
+  function handleToolResult(sid, event) {
+    const draft = draftForEvent(sid, event);
+    const callId = resolveResultCallId(event.data);
+    const call = draft?.calls.get(callId);
+    if (!call) return;
+    draft.calls.delete(callId);
+    addBoundedSet(draft.settled, callId);
+    return recordToolCompletion(sid, draft, call, event.data);
+  }
+
+  async function handlePtcDispatch(sid, event, session) {
+    const draft = draftForEvent(sid, event);
+    const { rootCallId, parentCallId, subCallId, name } = event.data ?? {};
+    if (!draft || typeof subCallId !== 'string' || !subCallId || !draft.roots.has(rootCallId)
+      || (parentCallId !== rootCallId && !draft.subCalls.has(parentCallId))) return;
+    if (event.type === 'tool/ptc-dispatch-start') {
+      addBoundedSet(draft.subCalls, subCallId);
+      return;
+    }
+    if (draft.settled.has(subCallId)) return;
+    addBoundedSet(draft.settled, subCallId);
+    const args = parseToolCallArgs(event);
+    if (name === 'exit_plan_mode' && typeof args.plan === 'string' && args.plan.trim()) {
+      await recordPlanDocumentUnlocked(sid, { callId: parentCallId, markdown: args.plan });
+    }
+    await recordToolCompletion(sid, draft, { toolName: String(name ?? ''), args, cwd: workspaceOf(session) }, event.data);
   }
 
   /** @param {string} sid @param {any} event */
   async function handleTurnEnd(sid, event) {
-    const draft = activeTurns.get(sid);
+    const draft = draftForEvent(sid, event);
+    if (!draft) return null;
     activeTurns.delete(sid);
+    setBoundedMap(endedTurns, sid, draft.turn);
     if (!isWalkthroughEnabled() || !isSubstantiveTurn(draft)) return null;
 
     const rec = await store.load(sid);
@@ -566,8 +650,8 @@ export function createWorkTrailTracker({
       summaryMarkdown: summaryText || buildFallbackSummaryMarkdown({ title, turn, files, commands: draft.commands }),
     };
     rec.walkthroughs.push(entry);
-    pendingPlanRef.delete(sid);
     await store.save(sid, rec);
+    if (files.length > 0) pendingPlanRef.delete(sid);
     const persisted = await store.load(sid);
     const persistedEntry = persisted?.walkthroughs?.at?.(-1) ?? entry;
     onWalkthroughCreated?.({
@@ -580,34 +664,34 @@ export function createWorkTrailTracker({
 
   /** @param {string} sid @param {any} event */
   async function handlePlanModeEvent(sid, event) {
-    if (event.data?.active === true) {
-      addBoundedSet(planModeSessions, sid);
-      const draft = activeTurns.get(sid);
-      if (draft) draft.inPlanMode = true;
-      return;
-    }
     if (event.data?.active !== false) return;
-    planModeSessions.delete(sid);
+    const approved = approvedPlans.get(sid);
+    approvedPlans.delete(sid);
     const rec = await store.load(sid);
     const closedRef = closeActivePlanCycle(rec);
     if (closedRef && rec) {
-      setBoundedMap(pendingPlanRef, sid, closedRef);
       await store.save(sid, rec);
+      if (approved?.cycleId === closedRef.cycleId && approved.rev === closedRef.rev) {
+        setBoundedMap(pendingPlanRef, sid, closedRef);
+        const draft = activeTurns.get(sid);
+        if (draft) draft.linkedPlanRef = closedRef;
+      }
     }
   }
 
-  /** @param {string} sid @param {any} event @param {any} session */
-  function handleAssistantMessage(sid, event, session) {
+  /** @param {string} sid @param {any} event */
+  function handleAssistantMessage(sid, event) {
     const txt = extractAssistantText(event);
-    if (txt) ensureTurn(sid, event.data?.turn, session).assistantText = txt;
+    const draft = txt ? ensureTurn(sid, event.data?.turn) : null;
+    if (draft) draft.assistantText = txt;
   }
 
   /** @param {string} sid */
   function requestForcedWalkthrough(sid) {
     if (!sid) return;
-    addBoundedSet(forcedWalkthroughSessions, sid);
     const draft = activeTurns.get(sid);
     if (draft) draft.forceWalkthrough = true;
+    else addBoundedSet(forcedWalkthroughSessions, sid);
   }
 
   /** @param {string} sid */
@@ -615,7 +699,8 @@ export function createWorkTrailTracker({
     if (!sid) return;
     activeTurns.delete(sid);
     pendingPlanRef.delete(sid);
-    planModeSessions.delete(sid);
+    approvedPlans.delete(sid);
+    endedTurns.delete(sid);
     forcedWalkthroughSessions.delete(sid);
     await store.remove(sid);
   }
@@ -632,16 +717,20 @@ export function createWorkTrailTracker({
     'session/archive': sid => forgetSessionUnlocked(sid),
     'session/remove': sid => forgetSessionUnlocked(sid),
     'plan/mode': (sid, event) => handlePlanModeEvent(sid, event),
-    'turn/start': (sid, event, session) => {
-      activeTurns.delete(sid);
-      ensureTurn(sid, event.data?.turn, session);
+    'turn/start': (sid, event) => {
+      const turn = event.data?.turn;
+      const draft = activeTurns.get(sid);
+      if (draft && Number.isSafeInteger(turn) && turn > draft.turn) activeTurns.delete(sid);
+      ensureTurn(sid, turn);
     },
-    'tool/call': (sid, event, session) => handleToolCall(sid, event, String(session?.header?.cwd ?? session?.cwd ?? ''), session),
+    'tool/call': handleToolCall,
+    'tool/ptc-dispatch-start': handlePtcDispatch,
+    'tool/ptc-dispatch': handlePtcDispatch,
     'tool/result': (sid, event) => handleToolResult(sid, event),
-    'assistant/message': (sid, event, session) => handleAssistantMessage(sid, event, session),
-    'message/append': (sid, event, session) => handleAssistantMessage(sid, event, session),
-    'response/message': (sid, event, session) => handleAssistantMessage(sid, event, session),
-    'message/assistant': (sid, event, session) => handleAssistantMessage(sid, event, session),
+    'assistant/message': handleAssistantMessage,
+    'message/append': handleAssistantMessage,
+    'response/message': handleAssistantMessage,
+    'message/assistant': handleAssistantMessage,
     'turn/end': (sid, event) => handleTurnEnd(sid, event),
   };
 

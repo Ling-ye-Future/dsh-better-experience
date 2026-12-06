@@ -15,6 +15,15 @@ const EMPTY_SESSION_STATE = Object.freeze({
   revision: 0,
 });
 
+/** Resolve the saved plan version, not the currently active plan. */
+export function resolveWalkthroughPlan(cycles, ref) {
+  if (!ref?.cycleId || !Number.isSafeInteger(ref.rev) || !Array.isArray(cycles)) return null;
+  const cycle = cycles.find(item => item?.cycleId === ref.cycleId);
+  if (!Array.isArray(cycle?.revisions)) return null;
+  return cycle.revisions.find(item => item?.rev === ref.rev && (!ref.callId || item.callId === ref.callId)
+    && typeof item.markdown === 'string' && item.markdown.trim()) ?? null;
+}
+
 const sessionStates = new Map();
 const listeners = new Set();
 let globalReusePlanView = true;

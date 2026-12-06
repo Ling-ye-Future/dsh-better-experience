@@ -15,6 +15,7 @@ import {
   createWorkTrailTracker,
   normalizeSafeSessionId,
 } from '../src/host.js';
+import { resolveWalkthroughPlan } from '../src/client-trail-store.js';
 import { DEFAULT_PLAN_GUIDANCE } from '../src/plan-guidance.js';
 import { extractPtcExitPlanMarkdown } from '../src/plan-ptc-extract.js';
 import en from '../locale/en.json' with { type: 'json' };
@@ -68,6 +69,105 @@ test('PTC run_code exit_plan_mode extracts plan markdown (string / array / ident
   assert.equal(afterPtc.planCycles.length, 1);
   assert.deepEqual(afterPtc.planCycles[0].revisions.map(r => [r.rev, r.callId]), [[2, 'ptc-2']]);
 });
+test('PTC completions confirm writes once per turn and carry only an approved plan forward', async (ctxTest) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dsh-ptc-trail-'));
+  ctxTest.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createPlanStore({ storeDir: dir });
+  const tracker = createWorkTrailTracker({ store });
+  const session = { header: { id: 'ptc-trail' } };
+  const send = (type, data) => tracker.observeSessionEvent(session, { type, data });
+  const start = turn => send('turn/start', { turn });
+  const end = turn => send('turn/end', { turn });
+  const call = (callId, name, args) => send('tool/call', { callId, name, args });
+  const ptc = (root, subCallId, name, args, result = {}, type = 'tool/ptc-dispatch', parentCallId = root) => send(type, {
+    rootCallId: root, parentCallId, subCallId, name, arguments: JSON.stringify(args),
+    isError: false, ...result,
+  });
+  const code = { code: 'if (false) await tools.write({ file_path: "ghost.js" }); await tools.edit(params)' };
+  const reports = async () => (await store.load('ptc-trail')).walkthroughs;
+
+  await start(1);
+  await call('plan', 'run_code', { code: 'return await tools.exit_plan_mode({ plan })' });
+  await ptc('plan', 'approved', 'exit_plan_mode', { plan: '# Approved dynamically' }, {
+    content: [{ type: 'text', text: 'Plan approved — plan mode exited; carry out the plan starting with your next step.' }],
+  });
+  await end(1);
+  await send('plan/mode', { active: false });
+  assert.deepEqual(await reports(), []);
+
+  await start(2);
+  await call('attempts', 'run_code', code);
+  await ptc('attempts', 'test-only', 'pwsh', { command: 'npm test' }, { value: { exitCode: 0 } });
+  await ptc('attempts', 'failed', 'edit', { file_path: 'failed.js' }, { isError: true });
+  await ptc('attempts', 'noop', 'edit', { file_path: 'noop.js' }, { value: { before: 'same', after: 'same' } });
+  await ptc('attempts', 'noop-write', 'write', { file_path: 'noop-write.js' }, { meta: { operation: 'update', path: 'noop-write.js', diffs: [] } });
+  await ptc('attempts', 'noop-edit', 'edit', { file_path: 'noop-edit.js' }, { meta: { path: 'noop-edit.js', diffs: [] } });
+  await ptc('attempts', 'unfinished', 'write', { file_path: 'late.js' }, {}, 'tool/ptc-dispatch-start');
+  await call('late-direct', 'write', { file_path: 'late-direct.js' });
+  await end(2);
+  assert.deepEqual(await reports(), []);
+
+  tracker.requestForcedWalkthrough('ptc-trail');
+  await start(3);
+  await end(3);
+  assert.deepEqual((await reports()).map(r => r.turn), [3]);
+
+  await start(4);
+  await call('outer', 'run_code', code);
+  await ptc('attempts', 'unfinished', 'write', { file_path: 'late.js' });
+  await send('tool/result', { callId: 'late-direct', isError: false });
+  await ptc('outer', 'batch', 'run_code', {}, {}, 'tool/ptc-dispatch-start');
+  await ptc('outer', 'saved', 'write', { file_path: 'src/actual.js' }, { meta: { operation: 'update', path: 'src/actual.js', diffs: [{ path: 'src/actual.js', oldText: 'old', newText: 'new' }] } }, 'tool/ptc-dispatch', 'batch');
+  await ptc('outer', 'saved', 'write', { file_path: 'wrong-duplicate.js' });
+  await ptc('outer', 'patch', 'apply_patch', {
+    patch: '*** Add File: src/created.js\n*** Update File: src/noop.js\n*** Delete File: src/skipped.js',
+  }, {
+    meta: { stopped: true, diffs: [] },
+    content: [{ type: 'text', text: 'Patch stopped after 2 of 3 operations.\nCompleted:\nA src/created.js\nM src/noop.js\nNot executed:\n- operation 3 (delete src/skipped.js)' }],
+  });
+  await ptc('outer', 'check', 'pwsh', { command: 'npm test' }, { content: [{ type: 'text', text: '[exit code: 7]' }] });
+  await ptc('outer', 'queued', 'pwsh', { command: 'npm run watch' }, { value: { kind: 'background' } });
+  await ptc('outer', 'lint', 'pwsh', { command: 'npm run lint' }, { value: { kind: 'foreground', exitCode: 0 } });
+  await send('tool/result', { callId: 'outer', isError: true });
+  await end(4);
+  await end(4);
+  const [manual, report] = await reports();
+  assert.equal(manual.turn, 3);
+  assert.equal(report.turn, 4);
+  assert.deepEqual(report.files, [{ action: 'MODIFY', path: 'src/actual.js' }, { action: 'NEW', path: 'src/created.js' }]);
+  assert.deepEqual(report.commands, [
+    { command: 'npm test', ok: false }, { command: 'npm run watch', ok: null }, { command: 'npm run lint', ok: true },
+  ]);
+  assert.deepEqual(report.planRef, { cycleId: 'cycle-1', rev: 1, title: 'Approved dynamically', callId: 'plan' });
+
+  await start(5);
+  await call('unapproved', 'exit_plan_mode', { plan: '# Not approved' });
+  await send('tool/result', { callId: 'unapproved', result: { approved: false } });
+  await send('plan/mode', { active: false });
+  await call('writer', 'pwsh', { command: 'build-fixture' });
+  await send('tool/result', { callId: 'writer', isError: false, meta: { fileChanges: [{ action: 'NEW', path: 'out/file.js' }, { action: 'READ', path: 'ignored.js' }] } });
+  await end(5);
+  await start(6);
+  await end(6);
+  const saved = await reports();
+  assert.deepEqual(saved.map(r => r.turn), [3, 4, 5]);
+  assert.equal(saved[2].planRef, null);
+  assert.deepEqual(saved[2].files, [{ action: 'NEW', path: 'out/file.js' }]);
+});
+
+test('linked plan resolution never substitutes the latest or a different call', () => {
+  const original = { rev: 2, callId: 'old', markdown: '# Old approved plan' };
+  const newer = { rev: 2, callId: 'new', markdown: '# New approved plan' };
+  const cycles = [{ cycleId: 'cycle-1', revisions: [original] }, { cycleId: 'cycle-2', revisions: [newer] }];
+  const ref = { cycleId: 'cycle-1', rev: 2, callId: 'old' };
+  assert.equal(resolveWalkthroughPlan(cycles, ref), original);
+  assert.equal(resolveWalkthroughPlan(cycles, { cycleId: 'cycle-1', rev: 2 }), original);
+  assert.equal(resolveWalkthroughPlan(cycles, { ...ref, rev: 1 }), null);
+  assert.equal(resolveWalkthroughPlan(cycles, { ...ref, callId: 'new' }), null);
+  assert.equal(resolveWalkthroughPlan(cycles.slice(1), ref), null);
+  assert.equal(resolveWalkthroughPlan(cycles, null), null);
+});
+
 test('walkthrough guidance injects only outside Plan Mode and respects enableWalkthrough', () => {
   const normal = { sections: [{ name: 'core', text: 'base' }] };
   assert.equal(applyWalkthroughGuidance(normal, { enabled: false }), false);
@@ -154,6 +254,7 @@ test('work-trail tracks in-place plan revisions (v1/v2), records substantive tur
     type: 'tool/call',
     data: { callId: 'call-plan-2', name: 'exit_plan_mode', args: { plan: '# Auth Upgrade\n\nv2 revised in place' } },
   });
+  await tracker.observeSessionEvent(session, { type: 'tool/result', data: { callId: 'call-plan-2', result: { approved: true } } });
   await tracker.observeSessionEvent(session, { type: 'plan/mode', data: { active: false } });
 
   const afterPlan = await store.load('sess-main');
@@ -174,6 +275,8 @@ test('work-trail tracks in-place plan revisions (v1/v2), records substantive tur
     type: 'tool/call',
     data: { callId: 'c-write', name: 'write_file', args: { path: 'test/auth.test.mjs' } },
   });
+  await tracker.observeSessionEvent(session, { type: 'tool/result', data: { callId: 'c-edit', isError: false } });
+  await tracker.observeSessionEvent(session, { type: 'tool/result', data: { callId: 'c-write', isError: false } });
   await tracker.observeSessionEvent(session, {
     type: 'tool/call',
     data: { callId: 'c-cmd', name: 'run_command', args: { CommandLine: 'npm test' } },
@@ -193,7 +296,7 @@ test('work-trail tracks in-place plan revisions (v1/v2), records substantive tur
   const wt = afterImpl.walkthroughs[0];
   assert.equal(wt.turn, 3);
   assert.equal(wt.title, 'Auth Upgrade Complete');
-  assert.deepEqual(wt.planRef, { cycleId: 'cycle-1', rev: 2, title: 'Auth Upgrade' });
+  assert.deepEqual(wt.planRef, { cycleId: 'cycle-1', rev: 2, title: 'Auth Upgrade', callId: 'call-plan-2' });
   assert.deepEqual(wt.files, [
     { action: 'MODIFY', path: 'src/auth.js' },
     { action: 'NEW', path: 'test/auth.test.mjs' },
@@ -212,7 +315,7 @@ test('work-trail tracks in-place plan revisions (v1/v2), records substantive tur
   assert.deepEqual(await readdir(dir), []);
 });
 
-test('DSH 0.2.x wire shapes (data.arguments JSON, file_path, apply_patch, assistant/message, nested tool/result callId) create Markdown walkthroughs and skip plan mode turns', async (ctxTest) => {
+test('DSH 0.2.x wire shapes (data.arguments JSON, file_path, apply_patch, assistant/message, nested tool/result callId) create Markdown walkthroughs and skip plan-only turns', async (ctxTest) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'dsh-v02-wire-'));
   ctxTest.after(() => rm(dir, { recursive: true, force: true }));
 
@@ -246,9 +349,10 @@ test('DSH 0.2.x wire shapes (data.arguments JSON, file_path, apply_patch, assist
       arguments: JSON.stringify({ plan: '# Real Plan\n\nv2 revised body' }),
     },
   });
+  await tracker.observeSessionEvent(session, { type: 'tool/result', data: { message: { source: { callId: 'call-v2' }, isError: false, content: [{ type: 'text', text: 'Plan approved — plan mode exited; carry out the plan starting with your next step.' }] } } });
   await tracker.observeSessionEvent(session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'normal' } } });
   assert.equal(pushedPlans.length, 2);
-  assert.equal(pushedWalkthroughs.length, 0, 'Plan Mode turns must not create or pop up a Walkthrough');
+  assert.equal(pushedWalkthroughs.length, 0, 'Approval alone must not create or pop up a Walkthrough');
 
   // 2. Exit Plan Mode, then run a real DSH 0.2.x substantive implementation turn.
   await tracker.observeSessionEvent(session, { type: 'plan/mode', data: { active: false } });
@@ -271,6 +375,9 @@ test('DSH 0.2.x wire shapes (data.arguments JSON, file_path, apply_patch, assist
       }),
     },
   });
+  for (const callId of ['call-write', 'call-patch']) {
+    await tracker.observeSessionEvent(session, { type: 'tool/result', data: { message: { source: { callId }, isError: false } } });
+  }
   await tracker.observeSessionEvent(session, {
     type: 'tool/call',
     data: {
@@ -300,7 +407,7 @@ test('DSH 0.2.x wire shapes (data.arguments JSON, file_path, apply_patch, assist
   const wt = pushedWalkthroughs[0].entry;
   assert.equal(wt.title, 'Real Feature Delivered');
   assert.equal(wt.markdownFile, 'turn-2.md');
-  assert.deepEqual(wt.planRef, { cycleId: 'cycle-1', rev: 2, title: 'Real Plan' });
+  assert.deepEqual(wt.planRef, { cycleId: 'cycle-1', rev: 2, title: 'Real Plan', callId: 'call-v2' });
   assert.deepEqual(wt.files, [
     { action: 'NEW', path: 'src/new-feature.js' },
     { action: 'MODIFY', path: 'src/app.js' },
@@ -380,6 +487,7 @@ test('host exposes /walkthrough command, /better-plan/api/state route, and delet
   for (const fn of listeners.get('session/event') ?? []) {
     await fn(mockSession, { type: 'turn/start', data: { turn: 1 } });
     await fn(mockSession, { type: 'tool/call', data: { callId: 'c1', name: 'edit_file', args: { path: 'README.md' } } });
+    await fn(mockSession, { type: 'tool/result', data: { callId: 'c1', isError: false } });
     await fn(mockSession, { type: 'turn/end', data: { turn: 1 } });
   }
   await new Promise(resolve => setTimeout(resolve, 30));
@@ -577,6 +685,11 @@ test('built client registers Walkthrough tab, auto-opens it via SSE, and dedupli
   assert.equal(eventSources.length, 1);
   assert.match(eventSources[0].url, /\/better-plan\/api\/stream\?sessionId=s-1$/);
   eventSources[0].emit('message', {
+    type: 'plan/revision',
+    sessionId: 's-1',
+    planCycles: [{ cycleId: 'cycle-1', revisions: [{ rev: 2, callId: 'call-2', markdown: '# Approved version' }] }],
+  });
+  eventSources[0].emit('message', {
     type: 'walkthrough/created',
     sessionId: 's-1',
     config: { enableWalkthrough: true, autoOpenWalkthrough: true, reusePlanView: true },
@@ -584,6 +697,7 @@ test('built client registers Walkthrough tab, auto-opens it via SSE, and dedupli
       id: 'turn-2-1',
       turn: 2,
       title: 'Live Pushed Summary',
+      planRef: { cycleId: 'cycle-1', rev: 2, callId: 'call-2', title: 'Approved version' },
       markdownFile: 'turn-2.md',
       files: [{ action: 'MODIFY', path: 'src/app.js' }],
       commands: [{ command: 'npm test', ok: true }],
@@ -602,6 +716,7 @@ test('built client registers Walkthrough tab, auto-opens it via SSE, and dedupli
   );
   assert.match(wtHtml, /Live Pushed Summary/);
   assert.match(wtHtml, /Saved turn-2\.md/);
+  assert.match(wtHtml, /<button[^>]*>Open linked plan: Approved version v2<\/button>/);
 
   // 2. When a revised plan tab (call-2) opens alongside call-1, the deduplicator closes old tab-plan-1
   // while leaving subagent plan tabs untouched.

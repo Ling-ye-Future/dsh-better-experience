@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-better-plan",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "Antigravity-inspired /grill-me interviewing, P&G composer controls, in-place plan revision reuse, Walkthrough work trajectory reports, and Better Sidebar plan previews with Flow Diagrams, Mermaid, math, syntax highlighting, safe workspace links, and inline review comments.",
   "type": "module",

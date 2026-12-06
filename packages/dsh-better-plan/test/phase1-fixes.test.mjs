@@ -110,6 +110,7 @@ test('work-trail serializes rapid concurrent session events, caps mid-turn files
         arguments: JSON.stringify({ plan: '# Serialized Plan\n\nStep 1' }),
       },
     }),
+    tracker.observeSessionEvent(session, { type: 'tool/result', data: { callId: 'c-plan-1', result: { approved: true } } }),
     tracker.observeSessionEvent(session, { type: 'turn/end', data: { turn: 1 } }),
     tracker.observeSessionEvent(session, { type: 'plan/mode', data: { active: false } }),
     tracker.observeSessionEvent(session, { type: 'turn/start', data: { turn: 2 } }),
@@ -117,6 +118,7 @@ test('work-trail serializes rapid concurrent session events, caps mid-turn files
       type: 'tool/call',
       data: { callId: 'c-edit-1', name: 'edit_file', args: { path: 'src/app.js' } },
     }),
+    tracker.observeSessionEvent(session, { type: 'tool/result', data: { callId: 'c-edit-1', isError: false } }),
     tracker.observeSessionEvent(session, { type: 'turn/end', data: { turn: 2 } }),
   ]);
 
@@ -128,6 +130,7 @@ test('work-trail serializes rapid concurrent session events, caps mid-turn files
     cycleId: 'cycle-1',
     rev: 1,
     title: 'Serialized Plan',
+    callId: 'c-plan-1',
   });
 
   // Cap mid-turn files & commands at 200 entries
@@ -142,6 +145,8 @@ test('work-trail serializes rapid concurrent session events, caps mid-turn files
       type: 'tool/call',
       data: { callId: `c-${i}`, name: 'run_command', args: { command: `echo ${i}` } },
     });
+    await tracker.observeSessionEvent(capSession, { type: 'tool/result', data: { callId: `f-${i}`, isError: false } });
+    await tracker.observeSessionEvent(capSession, { type: 'tool/result', data: { callId: `c-${i}`, exitCode: 0 } });
   }
   await tracker.observeSessionEvent(capSession, { type: 'turn/end', data: { turn: 1 } });
   const capped = await store.load('sess-cap');

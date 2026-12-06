@@ -1,5 +1,5 @@
 import z from '@deepseek-ai/schemastery';
-import { readService, readVolatile } from '@local/dsh-better-shared/host';
+import { readVolatile } from '@local/dsh-better-shared/host';
 import {
   GRILL_PROJECTION_KEY,
   GRILL_SECTION_NAME,
@@ -178,11 +178,6 @@ export function apply(ctx, rawConfig) {
   const tracker = createWorkTrailTracker({
     store,
     isWalkthroughEnabled: readers.isWalkthroughEnabled,
-    isPlanMode(session) {
-      const projections = readService(ctx, 'sessionProjections');
-      const snap = projections?.snapshot?.(session, ['plan']);
-      return Boolean(snap?.values?.plan?.active);
-    },
     onPlanRevision({ sessionId, cycleId, revision, planCycles }) {
       sseHub?.publish({
         type: 'plan/revision',
