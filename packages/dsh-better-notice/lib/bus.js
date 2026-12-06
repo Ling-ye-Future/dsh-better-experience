@@ -28,6 +28,9 @@ export const DEFAULT_BUFFER_TTL_MS = 10 * 60 * 1000
 /** Default SSE keep-alive comment interval while clients are attached. */
 export const DEFAULT_HEARTBEAT_MS = 25 * 1000
 
+/** Default maximum concurrent SSE clients tracked by one NoticeHub. */
+export const DEFAULT_MAX_CLIENTS = 128
+
 /**
  * Serialize one notification as a single SSE frame.
  *
@@ -59,12 +62,13 @@ export function formatEvent(event) {
  */
 export class NoticeHub {
   #buffer = []
-  #clients = new Set()
+  #clients = new Map()
   #seq = 0
   #now
   #bufferSize
   #ttlMs
   #heartbeatMs
+  #maxClients
   #heartbeatTimer = undefined
   #disposed = false
 
@@ -73,6 +77,7 @@ export class NoticeHub {
     this.#bufferSize = options.bufferSize ?? DEFAULT_BUFFER_SIZE
     this.#ttlMs = options.ttlMs ?? DEFAULT_BUFFER_TTL_MS
     this.#heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
+    this.#maxClients = options.maxClients ?? DEFAULT_MAX_CLIENTS
   }
 
   /** Start or stop the periodic SSE keep-alive comment timer to match attached clients. */
@@ -86,11 +91,15 @@ export class NoticeHub {
     }
     if (this.#heartbeatTimer !== undefined) return
     this.#heartbeatTimer = setInterval(() => {
-      for (const client of [...this.#clients]) {
+      for (const [client, cleanup] of [...this.#clients]) {
+        if (client.writableEnded || client.destroyed) {
+          cleanup()
+          continue
+        }
         try {
           client.write(': heartbeat\n\n')
         } catch {
-          this.#clients.delete(client)
+          cleanup()
         }
       }
       if (this.#clients.size === 0) this.#syncHeartbeat()
@@ -136,13 +145,16 @@ export class NoticeHub {
     this.#buffer.push(stored)
     this.#sweep()
     const frame = formatEvent(stored)
-    for (const client of [...this.#clients]) {
+    for (const [client, cleanup] of [...this.#clients]) {
+      if (client.writableEnded || client.destroyed) {
+        cleanup()
+        continue
+      }
       try {
         client.write(frame)
       } catch {
-        // A failed write means the socket is already gone; the client's own
-        // 'close' handler removes it, so dropping the write is enough.
-        this.#clients.delete(client)
+        // Unified cleanup removes listeners, drops from #clients, and stops idle timers.
+        cleanup()
       }
     }
     if (this.#clients.size === 0) this.#syncHeartbeat()
@@ -163,6 +175,13 @@ export class NoticeHub {
       res.writeHead(503).end()
       return () => false
     }
+    while (this.#maxClients > 0 && this.#clients.size >= this.#maxClients) {
+      const oldest = this.#clients.entries().next().value
+      if (!oldest) break
+      const [oldRes, oldCleanup] = oldest
+      oldCleanup()
+      try { oldRes.end?.() } catch { /* already gone */ }
+    }
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache, no-transform',
@@ -170,34 +189,45 @@ export class NoticeHub {
       // Defensive: the webserver already excludes text/event-stream from gzip.
       'x-accel-buffering': 'no',
     })
-    this.#clients.add(res)
     let released = false
-    const onClose = () => {
+    const cleanup = () => {
       if (released) return
       released = true
       this.#clients.delete(res)
-      if (typeof res.off === 'function') res.off('close', onClose)
-      else if (typeof res.removeListener === 'function') res.removeListener('close', onClose)
+      if (typeof res.off === 'function') {
+        res.off('close', cleanup)
+        res.off('error', cleanup)
+      } else if (typeof res.removeListener === 'function') {
+        res.removeListener('close', cleanup)
+        res.removeListener('error', cleanup)
+      }
       this.#syncHeartbeat()
     }
-    res.on('close', onClose)
+    this.#clients.set(res, cleanup)
+    res.on?.('close', cleanup)
+    res.on?.('error', cleanup)
     this.#syncHeartbeat()
     // Retry hint, then anything the client missed.
-    res.write('retry: 3000\n\n')
-    const rawLastEventId = String(lastEventId ?? '').trim()
-    const since = rawLastEventId === '' ? undefined : Number(rawLastEventId)
-    // A connection without an acknowledged event id is a fresh subscription:
-    // old notifications were already seen (or belong to a previous renderer)
-    // and must not be replayed. Browser-managed reconnects send Last-Event-ID
-    // automatically, so only those explicit acknowledgements receive missed
-    // buffered events.
-    if (Number.isSafeInteger(since) && since >= 0) {
-      for (const entry of this.#buffer) {
-        if (Number.parseInt(entry.id, 10) > since) res.write(formatEvent(entry))
+    try {
+      res.write('retry: 3000\n\n')
+      const rawLastEventId = String(lastEventId ?? '').trim()
+      const since = rawLastEventId === '' ? undefined : Number(rawLastEventId)
+      // A connection without an acknowledged event id is a fresh subscription:
+      // old notifications were already seen (or belong to a previous renderer)
+      // and must not be replayed. Browser-managed reconnects send Last-Event-ID
+      // automatically, so only those explicit acknowledgements receive missed
+      // buffered events.
+      if (Number.isSafeInteger(since) && since >= 0) {
+        for (const entry of this.#buffer) {
+          if (Number.parseInt(entry.id, 10) > since) res.write(formatEvent(entry))
+        }
       }
+    } catch {
+      cleanup()
+      return () => false
     }
     return () => {
-      onClose()
+      cleanup()
       return true
     }
   }
@@ -210,7 +240,8 @@ export class NoticeHub {
       clearInterval(this.#heartbeatTimer)
       this.#heartbeatTimer = undefined
     }
-    for (const client of [...this.#clients]) {
+    for (const [client, cleanup] of [...this.#clients]) {
+      cleanup()
       try { client.end() } catch { /* already gone */ }
     }
     this.#clients.clear()

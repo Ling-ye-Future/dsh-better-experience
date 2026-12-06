@@ -82,6 +82,21 @@ function extractApplyPatchFiles(rawPatch, cwd) {
   return out;
 }
 
+const FILE_TARGET_KEYS = ['file_path', 'path', 'file', 'filePath', 'FilePath', 'targetPath', 'TargetFile'];
+
+/**
+ * Pick the first non-empty file path string from a tool argument object.
+ * @param {any} args
+ */
+function pickTargetFileArg(args) {
+  if (!args || typeof args !== 'object') return '';
+  for (const key of FILE_TARGET_KEYS) {
+    const val = args[key];
+    if (typeof val === 'string' && val.trim()) return val;
+  }
+  return '';
+}
+
 /**
  * Extract direct file mutations from a `tool/call` event.
  * @param {string} toolName
@@ -93,9 +108,8 @@ function extractDirectFileChanges(toolName, args, cwd) {
     const patchFiles = extractApplyPatchFiles(args?.patch ?? args?.input ?? args?.raw ?? '', cwd);
     if (patchFiles.length > 0) return patchFiles;
   }
-  const target = args?.file_path ?? args?.path ?? args?.file ?? args?.filePath ?? args?.FilePath ?? args?.targetPath ?? args?.TargetFile;
-  if (typeof target !== 'string' || !target.trim()) return [];
-  const rel = normalizeTrailPath(target, cwd);
+  const target = pickTargetFileArg(args);
+  const rel = target ? normalizeTrailPath(target, cwd) : '';
   if (!rel) return [];
   if (WRITE_TOOLS.has(toolName)) return [{ action: 'NEW', path: rel }];
   if (EDIT_TOOLS.has(toolName)) return [{ action: 'MODIFY', path: rel }];
@@ -153,6 +167,16 @@ function extractCommandText(toolName, args) {
 }
 
 /**
+ * Extract text value from one structured assistant content block.
+ * @param {any} block
+ */
+function extractContentBlockText(block) {
+  if (!block || typeof block !== 'object') return '';
+  if (block.type && block.type !== 'text') return '';
+  return typeof block.text === 'string' ? block.text : '';
+}
+
+/**
  * Extract assistant plain text from `assistant/message` (DSH 0.2.x) or legacy message events.
  * @param {any} event
  */
@@ -163,15 +187,7 @@ function extractAssistantText(event) {
   if (typeof msg.text === 'string' && msg.text.trim()) return msg.text.trim();
   if (typeof msg.content === 'string' && msg.content.trim()) return msg.content.trim();
   if (!Array.isArray(msg.content)) return '';
-  return msg.content
-    .map((/** @type {any} */ c) => {
-      if (!c || typeof c !== 'object') return '';
-      if (c.type && c.type !== 'text') return '';
-      return typeof c.text === 'string' ? c.text : '';
-    })
-    .filter(Boolean)
-    .join('\n')
-    .trim();
+  return msg.content.map(extractContentBlockText).filter(Boolean).join('\n').trim();
 }
 
 /**
@@ -210,15 +226,57 @@ function resolveResultCallId(data) {
   return '';
 }
 
+const MAX_TRACKED_SESSIONS = 128;
+const MAX_TURN_ENTRIES = 200;
+
 /**
- * Upsert file entry in a turn draft without duplicating paths.
+ * Insert into a Map while keeping its size bounded by evicting oldest keys.
+ * @template K, V
+ * @param {Map<K, V>} map
+ * @param {K} key
+ * @param {V} value
+ * @param {number} [maxEntries]
+ */
+function setBoundedMap(map, key, value, maxEntries = MAX_TRACKED_SESSIONS) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/**
+ * Insert into a Set while keeping its size bounded by evicting oldest keys.
+ * @template T
+ * @param {Set<T>} set
+ * @param {T} value
+ * @param {number} [maxEntries]
+ */
+function addBoundedSet(set, value, maxEntries = MAX_TRACKED_SESSIONS) {
+  if (set.has(value)) set.delete(value);
+  set.add(value);
+  while (set.size > maxEntries) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+/**
+ * Upsert file entry in a turn draft without duplicating paths or exceeding turn cap.
  * @param {Map<string, { action: string, path: string }>} fileMap
  * @param {{ action: string, path: string }[]} items
  */
 function recordFiles(fileMap, items) {
   for (const item of items) {
     const existing = fileMap.get(item.path);
-    if (!existing || item.action === 'DELETE') {
+    if (existing) {
+      if (item.action === 'DELETE') fileMap.set(item.path, item);
+      continue;
+    }
+    if (fileMap.size < MAX_TURN_ENTRIES) {
       fileMap.set(item.path, item);
     }
   }
@@ -254,6 +312,23 @@ function buildFallbackSummaryMarkdown(record) {
 }
 
 /**
+ * Update an existing revision in place when callId or content matches.
+ * @param {any} latest
+ * @param {{ callId: string, rawMd: string, trimmedMd: string, authoritative: boolean }} input
+ */
+function tryMergeIntoLatestRevision(latest, { callId, rawMd, trimmedMd, authoritative }) {
+  if (!latest) return null;
+  const sameCall = Boolean(callId && latest.callId === callId);
+  const sameContent = typeof latest.markdown === 'string' && latest.markdown.trim() === trimmedMd;
+  if (!sameCall && !sameContent) return null;
+  const nextCallId = authoritative && callId ? callId : (latest.callId || callId);
+  const nextMd = authoritative || sameCall ? rawMd : latest.markdown;
+  const nextTitle = extractMarkdownTitle(nextMd, latest.title);
+  const changed = nextCallId !== latest.callId || nextMd !== latest.markdown || nextTitle !== latest.title;
+  return { revision: { ...latest, callId: nextCallId, markdown: nextMd, title: nextTitle }, changed };
+}
+
+/**
  * Record the latest plan in the active cycle, discarding any previous draft in place
  * while preserving exact raw Markdown (no trimming) and upgrading non-authoritative callIds.
  * @param {any} storeRecord
@@ -275,17 +350,11 @@ export function appendPlanRevision(storeRecord, {
     cycles.push(active);
   }
   const latest = Array.isArray(active.revisions) ? active.revisions.at(-1) : null;
-  const sameCall = Boolean(callId && latest && latest.callId === callId);
-  const sameContent = Boolean(latest && typeof latest.markdown === 'string' && latest.markdown.trim() === trimmedMd);
-  if (latest && (sameCall || sameContent)) {
-    const nextCallId = authoritative && callId ? callId : (latest.callId || callId);
-    const nextMd = authoritative || sameCall ? rawMd : latest.markdown;
-    const nextTitle = extractMarkdownTitle(nextMd, latest.title);
-    const changed = nextCallId !== latest.callId || nextMd !== latest.markdown || nextTitle !== latest.title;
-    const updated = { ...latest, callId: nextCallId, markdown: nextMd, title: nextTitle };
-    active.revisions = [updated];
+  const merged = tryMergeIntoLatestRevision(latest, { callId, rawMd, trimmedMd, authoritative });
+  if (merged) {
+    active.revisions = [merged.revision];
     storeRecord.planCycles = cycles;
-    return { cycleId: active.cycleId, revision: updated, changed };
+    return { cycleId: active.cycleId, revision: merged.revision, changed: merged.changed };
   }
   const prevRev = Number.isSafeInteger(latest?.rev) && latest.rev > 0 ? latest.rev : 0;
   const rev = prevRev + 1;
@@ -334,6 +403,32 @@ export function createWorkTrailTracker({
   const planModeSessions = new Set();
   /** @type {Set<string>} */
   const forcedWalkthroughSessions = new Set();
+  /** @type {Map<string, Promise<void>>} */
+  const localLocks = new Map();
+
+  /**
+   * Serialize async per-session mutations so rapid events cannot interleave load/save.
+   * @template T
+   * @param {string} sid
+   * @param {() => Promise<T> | T} fn
+   * @returns {Promise<T>}
+   */
+  function runSerialized(sid, fn) {
+    if (typeof store?.withSessionLock === 'function') {
+      return store.withSessionLock(sid, fn);
+    }
+    const prev = localLocks.get(sid) ?? Promise.resolve();
+    /** @type {Promise<T>} */
+    let next;
+    next = prev
+      .catch(() => undefined)
+      .then(fn)
+      .finally(() => {
+        if (localLocks.get(sid) === next) localLocks.delete(sid);
+      });
+    localLocks.set(sid, /** @type {Promise<any>} */ (next));
+    return next;
+  }
 
   /** @param {string} sid @param {number} turn @param {any} [session] */
   function ensureTurn(sid, turn, session) {
@@ -354,7 +449,7 @@ export function createWorkTrailTracker({
         hadExitPlanMode: false,
         forceWalkthrough,
       };
-      activeTurns.set(sid, draft);
+      setBoundedMap(activeTurns, sid, draft);
     } else if (session && !draft.inPlanMode && isPlanMode?.(session)) {
       draft.inPlanMode = true;
     }
@@ -362,7 +457,7 @@ export function createWorkTrailTracker({
   }
 
   /** @param {string} sid @param {{ callId?: string, markdown: string, authoritative?: boolean }} input */
-  async function recordPlanDocument(sid, { callId = '', markdown, authoritative = false }) {
+  async function recordPlanDocumentUnlocked(sid, { callId = '', markdown, authoritative = false }) {
     const rawMd = typeof markdown === 'string' ? markdown : '';
     if (!sid || !rawMd.trim()) return null;
     const rec = await store.load(sid);
@@ -381,12 +476,18 @@ export function createWorkTrailTracker({
     return { ...result, planCycles: rec.planCycles };
   }
 
+  /** @param {string} sid @param {{ callId?: string, markdown: string, authoritative?: boolean }} input */
+  function recordPlanDocument(sid, input) {
+    if (!sid) return Promise.resolve(null);
+    return runSerialized(sid, () => recordPlanDocumentUnlocked(sid, input));
+  }
+
   /** @param {string} sid @param {any} event @param {string} callId */
   async function recordExitPlanIfPresent(sid, event, callId) {
     const md = extractExitPlanMarkdown(event);
     if (!md) return;
     const toolName = String(event?.data?.name ?? event?.data?.toolName ?? '');
-    await recordPlanDocument(sid, {
+    await recordPlanDocumentUnlocked(sid, {
       callId,
       markdown: md,
       authoritative: toolName === 'exit_plan_mode',
@@ -399,10 +500,12 @@ export function createWorkTrailTracker({
     const ptc = toolName === 'run_code' ? extractPtcFileChanges(String(args?.code ?? ''), cwd) : [];
     recordFiles(draft.files, [...direct, ...ptc]);
     const cmd = extractCommandText(toolName, args);
-    if (!cmd) return;
+    if (!cmd || draft.commands.length >= MAX_TURN_ENTRIES) return;
     const entry = { command: cmd, ok: true };
     draft.commands.push(entry);
-    if (callId) draft.cmdByCallId.set(callId, entry);
+    if (callId && draft.cmdByCallId.size < MAX_TURN_ENTRIES) {
+      draft.cmdByCallId.set(callId, entry);
+    }
   }
 
   /** @param {string} sid @param {any} event @param {string} cwd @param {any} session */
@@ -412,7 +515,7 @@ export function createWorkTrailTracker({
     const callId = String(event.data?.callId ?? event.data?.id ?? '');
     if (detectGateToolInEvent(event) === 'exit_plan_mode') {
       draft.hadExitPlanMode = true;
-      planModeSessions.add(sid);
+      addBoundedSet(planModeSessions, sid);
       await recordExitPlanIfPresent(sid, event, callId);
       return;
     }
@@ -478,7 +581,7 @@ export function createWorkTrailTracker({
   /** @param {string} sid @param {any} event */
   async function handlePlanModeEvent(sid, event) {
     if (event.data?.active === true) {
-      planModeSessions.add(sid);
+      addBoundedSet(planModeSessions, sid);
       const draft = activeTurns.get(sid);
       if (draft) draft.inPlanMode = true;
       return;
@@ -488,7 +591,7 @@ export function createWorkTrailTracker({
     const rec = await store.load(sid);
     const closedRef = closeActivePlanCycle(rec);
     if (closedRef && rec) {
-      pendingPlanRef.set(sid, closedRef);
+      setBoundedMap(pendingPlanRef, sid, closedRef);
       await store.save(sid, rec);
     }
   }
@@ -502,13 +605,13 @@ export function createWorkTrailTracker({
   /** @param {string} sid */
   function requestForcedWalkthrough(sid) {
     if (!sid) return;
-    forcedWalkthroughSessions.add(sid);
+    addBoundedSet(forcedWalkthroughSessions, sid);
     const draft = activeTurns.get(sid);
     if (draft) draft.forceWalkthrough = true;
   }
 
   /** @param {string} sid */
-  async function forgetSession(sid) {
+  async function forgetSessionUnlocked(sid) {
     if (!sid) return;
     activeTurns.delete(sid);
     pendingPlanRef.delete(sid);
@@ -517,11 +620,17 @@ export function createWorkTrailTracker({
     await store.remove(sid);
   }
 
+  /** @param {string} sid */
+  function forgetSession(sid) {
+    if (!sid) return Promise.resolve();
+    return runSerialized(sid, () => forgetSessionUnlocked(sid));
+  }
+
   /** @type {Record<string, (sid: string, event: any, session: any) => any>} */
   const eventHandlers = {
-    'session/delete': sid => forgetSession(sid),
-    'session/archive': sid => forgetSession(sid),
-    'session/remove': sid => forgetSession(sid),
+    'session/delete': sid => forgetSessionUnlocked(sid),
+    'session/archive': sid => forgetSessionUnlocked(sid),
+    'session/remove': sid => forgetSessionUnlocked(sid),
     'plan/mode': (sid, event) => handlePlanModeEvent(sid, event),
     'turn/start': (sid, event, session) => {
       activeTurns.delete(sid);
@@ -541,7 +650,8 @@ export function createWorkTrailTracker({
     if (!event || typeof event.type !== 'string' || isSubagentSession(session)) return;
     const sid = resolveEventSessionId(session, event);
     const handler = sid ? eventHandlers[event.type] : undefined;
-    if (handler) await handler(sid, event, session);
+    if (!handler) return;
+    await runSerialized(sid, () => handler(sid, event, session));
   }
 
   return { observeSessionEvent, forgetSession, recordPlanDocument, requestForcedWalkthrough };

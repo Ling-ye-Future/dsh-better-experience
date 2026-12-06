@@ -243,6 +243,7 @@ export function registerHostRoutes(ctx, {
               sessionId, cwd, input: body, seat: body.seat,
               targetChannel: body.targetChannel, targetDebateId: body.targetDebateId,
             }, webScope);
+            started.completion?.catch?.(() => {});
             const recentDebates = await listSessionDebateRecords(cwd, sessionId, { limit: 15, ...storageOpts });
             return sendJson(res, 200, { ok: true, debateId: started.debateId, activeDebate: started.record,
               recentDebates: summarizeDebateList(recentDebates, debateEngine) });
@@ -263,6 +264,7 @@ export function registerHostRoutes(ctx, {
               runImmediately: body.runImmediately,
               enableEvidence: body.enableEvidence !== false,
             });
+            started.completion?.catch?.(() => {});
             const recentDebates = (cwd || sessionId)
               ? await listSessionDebateRecords(cwd, sessionId, { limit: 15, ...storageOpts })
               : [started.record];
@@ -297,6 +299,7 @@ export function registerHostRoutes(ctx, {
               mentions: body.mentions,
               extraTurns: body.extraTurns,
             });
+            out.completion?.catch?.(() => {});
             return sendJson(res, 200, {
               ok: true,
               message: out.message,
@@ -312,6 +315,7 @@ export function registerHostRoutes(ctx, {
               extraTurns: body.extraTurns,
               isPatrolTick: Boolean(body.isPatrolTick),
             });
+            out.completion?.catch?.(() => {});
             const recentDebates = (cwd || sessionId)
               ? await listSessionDebateRecords(cwd, sessionId, { limit: 15, ...storageOpts })
               : [];
@@ -417,6 +421,7 @@ export function registerHostRoutes(ctx, {
               userNote: body.userNote || '',
               ...bundle,
             });
+            out.completion?.catch?.(() => {});
             return sendJson(res, 200, { ok: true, debateId: out.debateId, activeDebate: out.record });
           }
 
@@ -483,35 +488,13 @@ export function registerHostRoutes(ctx, {
           sessionId = '';
         }
 
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache, no-transform',
-          connection: 'keep-alive',
+        sseHub.attach(req, res, {
+          sessionId: sessionId || '*',
+          initialFrames: [`data: ${JSON.stringify({ type: 'connected', sessionId })}\n\n`],
         });
-        res.write(`data: ${JSON.stringify({ type: 'connected', sessionId })}\n\n`);
-
-        const unsubscribe = sseHub.subscribe(sessionId, res);
         if (sessionId && hasPendingColdDiscovery(sessionId)) {
           scheduleClusterRefresh(sessionId);
         }
-        let closed = false;
-        const cleanup = () => {
-          if (closed) return;
-          closed = true;
-          clearInterval(timer);
-          unsubscribe();
-        };
-        const timer = setInterval(() => {
-          try {
-            res.write(': heartbeat\n\n');
-          } catch {
-            cleanup();
-          }
-        }, 15_000);
-        timer.unref?.();
-
-        req.on?.('close', cleanup);
-        res.on?.('close', cleanup);
       },
     });
 

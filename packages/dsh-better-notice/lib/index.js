@@ -46,8 +46,29 @@ export const TASK_BOARD_SERVICE_NAME = 'taskBoard'
 export const ASK_TOOL_NAME = 'ask_user_question'
 const PTC_ASK_RE = /\b(?:ask_user_question|ask_question)\s*\(/
 
+function extractPtcCode(event) {
+  const data = event?.data
+  if (!data || typeof data !== 'object') return ''
+  for (const candidate of [data.arguments, data.args, data.input]) {
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      if (typeof candidate.code === 'string') return candidate.code
+    } else if (typeof candidate === 'string' && candidate.trim() !== '') {
+      try {
+        const parsed = JSON.parse(candidate)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.code === 'string') {
+          return parsed.code
+        }
+      } catch {
+        // Ignore malformed or partial JSON strings.
+      }
+    }
+  }
+  return ''
+}
+
 /**
  * Whether a `tool/call` event invokes `ask_user_question` directly or via PTC `run_code`.
+ * Supports DSH 0.2.x serialized `data.arguments` JSON strings as well as object `args`/`input`.
  * @param event - session event.
  * @returns true when the model is asking the user a question.
  */
@@ -56,8 +77,7 @@ export function isAskToolCall(event) {
   const name = event.data?.name ?? event.data?.toolName
   if (name === ASK_TOOL_NAME || name === 'ask_question') return true
   if (name === 'run_code') {
-    const code = String(event.data?.args?.code ?? event.data?.input?.code ?? '')
-    return PTC_ASK_RE.test(code)
+    return PTC_ASK_RE.test(extractPtcCode(event))
   }
   return false
 }

@@ -97,18 +97,7 @@ function resolveLatestActiveRevision(cycles) {
   return last.revisions.at(-1) ?? null;
 }
 
-export function usePlanRevisions({ ctx, sessionId, target, document, sessionStatus, visible }) {
-  const isSubagent = Boolean(target?.childSessionId);
-  const targetIdentity = resolveTargetIdentity(target);
-  const pendingPlan = usePendingPlanReview(sessionStatus, isSubagent ? '' : sessionId);
-  const triggerKey = `${pendingPlan?.key ?? ''}:${pendingPlan?.callId ?? ''}:${targetIdentity}`;
-  const { cycles, reuseEnabled } = usePlanCyclesState(ctx, isSubagent ? '' : sessionId, triggerKey, visible);
-
-  // Sync authoritative raw Markdown (untrimmed) & callId to Host store so SSE and Walkthrough stay aligned.
-  const syncCallId = pendingPlan?.callId || targetIdentity;
-  const syncMarkdown = pendingPlan?.markdown
-    ?? (typeof document?.markdown === 'string' && document.markdown.trim() ? document.markdown : '');
-
+function useSyncAuthoritativePlan({ ctx, visible, sessionId, isSubagent, syncCallId, syncMarkdown }) {
   useEffect(() => {
     if (!visible || !sessionId || isSubagent || !syncMarkdown || typeof fetch !== 'function') return;
     const sig = `${sessionId}::${syncCallId}::${syncMarkdown.length}::${syncMarkdown.slice(0, 64)}::${syncMarkdown.slice(-32)}`;
@@ -127,37 +116,53 @@ export function usePlanRevisions({ ctx, sessionId, target, document, sessionStat
       recordedPlanSignatures.delete(sig);
     });
   }, [ctx, visible, sessionId, isSubagent, syncCallId, syncMarkdown]);
+}
+
+function resolveEffectivePlanView({ isSubagent, reuseEnabled, pendingPlan, latestActive, document, target }) {
+  if (isSubagent || !reuseEnabled) {
+    return { effectiveMarkdown: document?.markdown, effectiveTarget: target };
+  }
+  if (pendingPlan && target?.kind === 'plan' && target.callId === pendingPlan.callId) {
+    return { effectiveMarkdown: pendingPlan.markdown, effectiveTarget: target };
+  }
+  if (!latestActive?.markdown) {
+    return { effectiveMarkdown: document?.markdown, effectiveTarget: target };
+  }
+  if (pendingPlan && pendingPlan.markdown.trim() === latestActive.markdown.trim()) {
+    return {
+      effectiveMarkdown: pendingPlan.markdown,
+      effectiveTarget: bindTargetCallId(target, pendingPlan.callId),
+    };
+  }
+  const nativeMd = typeof document?.markdown === 'string' ? document.markdown : '';
+  if (nativeMd && nativeMd.trim() === latestActive.markdown.trim()) {
+    return { effectiveMarkdown: nativeMd, effectiveTarget: target };
+  }
+  return {
+    effectiveMarkdown: latestActive.markdown,
+    effectiveTarget: bindTargetCallId(target, latestActive.callId),
+  };
+}
+
+export function usePlanRevisions({ ctx, sessionId, target, document, sessionStatus, visible }) {
+  const isSubagent = Boolean(target?.childSessionId);
+  const targetIdentity = resolveTargetIdentity(target);
+  const pendingPlan = usePendingPlanReview(sessionStatus, isSubagent ? '' : sessionId);
+  const triggerKey = `${pendingPlan?.key ?? ''}:${pendingPlan?.callId ?? ''}:${targetIdentity}`;
+  const { cycles, reuseEnabled } = usePlanCyclesState(ctx, isSubagent ? '' : sessionId, triggerKey, visible);
+
+  const syncCallId = pendingPlan?.callId || targetIdentity;
+  const syncMarkdown = pendingPlan?.markdown
+    ?? (typeof document?.markdown === 'string' && document.markdown.trim() ? document.markdown : '');
+
+  useSyncAuthoritativePlan({ ctx, visible, sessionId, isSubagent, syncCallId, syncMarkdown });
 
   const latestActive = useMemo(() => resolveLatestActiveRevision(cycles), [cycles]);
 
-  const { effectiveMarkdown, effectiveTarget } = useMemo(() => {
-    if (isSubagent || !reuseEnabled) {
-      return { effectiveMarkdown: document?.markdown, effectiveTarget: target };
-    }
-    // 1. When this tab already addresses the live pending review, keep exact verbatim markdown & callId.
-    if (pendingPlan && target?.kind === 'plan' && target.callId === pendingPlan.callId) {
-      return { effectiveMarkdown: pendingPlan.markdown, effectiveTarget: target };
-    }
-    // 2. When an active revision cycle has pushed/recorded a newer plan for this session,
-    //    replace the reused tab in-place (preferring live pendingPlan verbatim so annotations stay bound).
-    if (latestActive?.markdown) {
-      if (pendingPlan && pendingPlan.markdown.trim() === latestActive.markdown.trim()) {
-        return {
-          effectiveMarkdown: pendingPlan.markdown,
-          effectiveTarget: bindTargetCallId(target, pendingPlan.callId),
-        };
-      }
-      const nativeMd = typeof document?.markdown === 'string' ? document.markdown : '';
-      if (nativeMd && nativeMd.trim() === latestActive.markdown.trim()) {
-        return { effectiveMarkdown: nativeMd, effectiveTarget: target };
-      }
-      return {
-        effectiveMarkdown: latestActive.markdown,
-        effectiveTarget: bindTargetCallId(target, latestActive.callId),
-      };
-    }
-    return { effectiveMarkdown: document?.markdown, effectiveTarget: target };
-  }, [isSubagent, reuseEnabled, pendingPlan, latestActive, document?.markdown, target]);
+  const { effectiveMarkdown, effectiveTarget } = useMemo(
+    () => resolveEffectivePlanView({ isSubagent, reuseEnabled, pendingPlan, latestActive, document, target }),
+    [isSubagent, reuseEnabled, pendingPlan, latestActive, document, target],
+  );
 
   return {
     effectiveMarkdown,

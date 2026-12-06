@@ -386,4 +386,120 @@ test('Phase 1 source-level invariants preserve Dark Paper and performance bounda
 
   // Search panel: selectionSet debounced through scheduleCount
   assert.match(searchSrc, /else if \(update\.docChanged \|\| update\.selectionSet\)\s*\{\s*scheduleCount\(\);/);
+
+  // PDF zoom performance invariants:
+  // 1. No whole-stack transform preview on .dbl-pdf-pages (avoids giant GPU layer & anchor jump)
+  assert.doesNotMatch(pdfSrc, /transform:\s*`scale\(\$\{previewRatio\}\)`/);
+  // 2. CSS variable --dbl-scale live zoom & TextLayer --scale-factor inheritance
+  assert.match(pdfSrc, /style\.setProperty\('--dbl-scale'/);
+  assert.match(cssSrc, /--dbl-page-w/);
+  assert.match(cssSrc, /--scale-factor:\s*var\(--dbl-scale/);
+  assert.match(cssSrc, /contain:\s*layout style paint/);
+  // 3. Toolbar +/- buttons route through preview debounce
+  assert.match(pdfSrc, /onClick=\{\(\) => zoomBy\(-1,\s*\{\s*preview:\s*true\s*\}\)\}/);
+  assert.match(pdfSrc, /onClick=\{\(\) => zoomBy\(1,\s*\{\s*preview:\s*true\s*\}\)\}/);
+  // 4. Priority render scheduler & TextLayer zero-rebuild update() path
+  assert.match(pdfSrc, /createPdfRenderScheduler\(/);
+  assert.match(pdfSrc, /textLayerTaskRef\.current\.update\(\{\s*viewport\s*\}\)/);
+});
+
+test('smooth pinch zoom detection/math and single-channel priority PDF render scheduler', async () => {
+  const source = await readFile(path.join(pkgRoot, 'src', 'client', 'pdf-zoom.ts'), 'utf8');
+  const { code } = await transform(source, { loader: 'ts', format: 'esm' });
+  const mod = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+  const {
+    MIN_PDF_SCALE,
+    MAX_PDF_SCALE,
+    SCALE_COMMIT_DEBOUNCE_MS,
+    isSmoothPinchWheelEvent,
+    computePdfPinchScale,
+    createPdfRenderScheduler,
+  } = mod;
+
+  assert.equal(MIN_PDF_SCALE, 0.4);
+  assert.equal(MAX_PDF_SCALE, 3.5);
+  assert.ok(SCALE_COMMIT_DEBOUNCE_MS >= 180);
+
+  // Smooth pinch vs discrete mouse wheel distinction
+  assert.equal(isSmoothPinchWheelEvent({ ctrlKey: true, metaKey: false, deltaY: -4, deltaMode: 0 }), true);
+  assert.equal(isSmoothPinchWheelEvent({ ctrlKey: true, metaKey: false, deltaY: 120, deltaMode: 0 }), false);
+  assert.equal(isSmoothPinchWheelEvent({ ctrlKey: true, metaKey: false, deltaY: -3, deltaMode: 1 }), false);
+  assert.equal(isSmoothPinchWheelEvent({ ctrlKey: false, metaKey: false, deltaY: -4, deltaMode: 0 }), false);
+
+  // Smooth exponential pinch scaling & bounds
+  const zoomedIn = computePdfPinchScale(1.0, -10);
+  assert.ok(zoomedIn > 1.0 && zoomedIn < 1.12, `expected smooth pinch zoom-in, got ${zoomedIn}`);
+  const zoomedOut = computePdfPinchScale(1.0, 10);
+  assert.ok(zoomedOut < 1.0 && zoomedOut > 0.88, `expected smooth pinch zoom-out, got ${zoomedOut}`);
+  assert.equal(computePdfPinchScale(3.49, -200), MAX_PDF_SCALE);
+  assert.equal(computePdfPinchScale(0.41, 200), MIN_PDF_SCALE);
+
+  // Priority scheduler: strict concurrency=1, renders closest page to currentPage first, pause aborts & resumes
+  let activeCount = 0;
+  let maxConcurrency = 0;
+  const order = [];
+  const gates = new Map();
+  let pausedAborted = false;
+
+  const scheduler = createPdfRenderScheduler({ yieldFrame: async () => {} });
+  scheduler.setCurrentPage(5);
+  scheduler.pause();
+
+  const enqueueGate = (pageNumber, onAbort) => scheduler.enqueue({
+    pageNumber,
+    run: (signal) => new Promise((resolve) => {
+      activeCount += 1;
+      maxConcurrency = Math.max(maxConcurrency, activeCount);
+      order.push(pageNumber);
+      const finish = () => {
+        activeCount -= 1;
+        resolve();
+      };
+      if (signal.aborted) {
+        onAbort?.();
+        finish();
+        return;
+      }
+      signal.addEventListener('abort', () => {
+        onAbort?.();
+        finish();
+      }, { once: true });
+      gates.set(pageNumber, finish);
+    }),
+  });
+
+  enqueueGate(2);
+  enqueueGate(7);
+  enqueueGate(5, () => { pausedAborted = true; });
+  enqueueGate(4);
+  enqueueGate(6);
+  assert.equal(scheduler.pendingCount(), 5);
+
+  scheduler.resume();
+  await new Promise(r => setTimeout(r, 10));
+  // Page 5 (currentPage) must start FIRST
+  assert.deepEqual(order, [5]);
+  assert.equal(maxConcurrency, 1);
+
+  // Pause mid-render must abort page 5 immediately and re-queue it
+  scheduler.pause();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(pausedAborted, true);
+  assert.equal(activeCount, 0);
+
+  // Move currentPage to 6 before resuming -> page 6 must run next, then 5/7, etc.
+  scheduler.setCurrentPage(6);
+  scheduler.resume();
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(r => setTimeout(r, 5));
+    const current = order[order.length - 1];
+    gates.get(current)?.();
+    gates.delete(current);
+  }
+  await new Promise(r => setTimeout(r, 10));
+
+  assert.equal(maxConcurrency, 1);
+  // After initial aborted 5, resumed order must start with 6, then 7 or 5 (dist 1, prefers >= currentPage so 7 then 5), then 4, then 2
+  assert.deepEqual(order.slice(1), [6, 7, 5, 4, 2]);
+  scheduler.dispose();
 });

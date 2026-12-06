@@ -1788,3 +1788,357 @@ test('workflow preview eliminates sidebar width-threshold flicker across bridge 
     }
   }
 });
+
+test('host /better-view/api/doc-meta rejects untrusted fallbackCwd when session is missing or unmapped', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'better-view-docmeta-'));
+  try {
+    const skillDir = path.join(tmpDir, '.agents', 'skills', 'demo');
+    await mkdir(path.join(skillDir, 'scripts'), { recursive: true });
+    await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: demo\n---\n# Demo\n');
+    await writeFile(path.join(skillDir, 'scripts', 'run.mjs'), 'export {};\n');
+
+    let registeredRoute;
+    const sessionMap = new Map([['mapped-session', { header: { cwd: tmpDir } }]]);
+    applyHost({
+      inject(deps, cb) {
+        if (deps.includes('commands')) return;
+        cb({
+          connection: { admit: () => ({ peer: {} }) },
+          sessions: { get: id => sessionMap.get(id) },
+          webServer: {
+            register(route) {
+              registeredRoute = route;
+              return () => {};
+            },
+          },
+          effect: fn => fn(),
+        });
+      },
+    }, {});
+
+    const postDocMeta = async (bodyObj) => {
+      let status = 0;
+      let rawBody = '';
+      const req = {
+        method: 'POST',
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(JSON.stringify(bodyObj), 'utf8');
+        },
+      };
+      const res = {
+        writeHead(code) { status = code; },
+        end(str) { rawBody = str; },
+      };
+      await registeredRoute.handler(req, res);
+      return { status, json: JSON.parse(rawBody) };
+    };
+
+    // Unmapped sessionId with attacker-supplied fallback cwd must return empty companions.
+    const unmapped = await postDocMeta({
+      sessionId: 'unknown-session',
+      path: '.agents/skills/demo/SKILL.md',
+      cwd: tmpDir,
+      kind: 'skill',
+    });
+    assert.equal(unmapped.status, 200);
+    assert.deepEqual(unmapped.json.companions, []);
+
+    // Missing sessionId with attacker-supplied fallback cwd must also return empty companions.
+    const missing = await postDocMeta({
+      path: '.agents/skills/demo/SKILL.md',
+      cwd: tmpDir,
+      kind: 'skill',
+    });
+    assert.equal(missing.status, 200);
+    assert.deepEqual(missing.json.companions, []);
+
+    // Valid Host-mapped session resolves workspace cwd from session service only (ignoring caller cwd).
+    const valid = await postDocMeta({
+      sessionId: 'mapped-session',
+      path: '.agents/skills/demo/SKILL.md',
+      cwd: '/untrusted/other/path',
+      kind: 'skill',
+    });
+    assert.equal(valid.status, 200);
+    assert.deepEqual(valid.json.companions, [
+      { dir: 'scripts', count: 1, files: ['run.mjs'] },
+    ]);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('HTML viewer enforces layered offline CSP, comment/script-safe head injection, and naturalHeight clamping', async () => {
+  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  let entry;
+  let activeWin = { __ModuleLoader__: { load(e) { entry = e; } } };
+  const req = (id) => {
+    if (id === 'react') return React;
+    if (id === 'react/jsx-runtime') return JsxRuntime;
+    if (id === 'react-dom') return ReactDOM;
+    throw new Error('Unexpected import: ' + id);
+  };
+  vm.runInNewContext(clientCode, {
+    get window() { return activeWin ?? globalThis.window; },
+    get document() { return globalThis.document; },
+    get ResizeObserver() { return globalThis.ResizeObserver; },
+    globalThis,
+    URL,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    console,
+  });
+  activeWin = null;
+  const mod = entry.factory(req);
+
+  // 1. Offline CSP meta tag injected on single line (zero newlines), preserving 1:1 line numbers.
+  const baseHtml = [
+    '<!DOCTYPE html>',
+    '<html>',
+    '<head>',
+    '  <title>Offline Flow</title>',
+    '</head>',
+    '<body>',
+    '  <img src="https://evil.example/pixel.png" />',
+    '  <script>const line8 = true;</script>',
+    '</body>',
+    '</html>',
+  ].join('\n');
+  const augOffline = mod.buildAugmentedHtmlDocument(baseHtml, { channelId: 'csp-1' });
+  assert.equal(augOffline.split('\n').length, baseHtml.split('\n').length, 'CSP injection must add zero newlines');
+  assert.equal(augOffline.split('\n')[7], '  <script>const line8 = true;</script>');
+  const cspMatch = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(augOffline);
+  assert.ok(cspMatch, 'Expected offline CSP meta tag');
+  const csp = cspMatch[1];
+  for (const directive of [
+    "default-src 'none'",
+    "script-src 'unsafe-inline'",
+    "style-src 'unsafe-inline'",
+    'img-src data: blob:;',
+    'font-src data: blob:',
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+  ]) {
+    assert.ok(csp.includes(directive), `CSP missing "${directive}": ${csp}`);
+  }
+  assert.doesNotMatch(csp, /evil\.example/i);
+
+  // 2. Rewritten local images allowlist only their exact local origin (loopback or dsh-app:).
+  const localImgHtml = '<!DOCTYPE html><html><head></head><body><img src="./assets/a.png"><img src="https://evil.example/b.png"></body></html>';
+  const augWebLocal = mod.buildAugmentedHtmlDocument(localImgHtml, {
+    channelId: 'csp-web',
+    filePath: '/workspace/app/docs/page.html',
+    scope: { sessionId: 's1', cwd: '/workspace/app' },
+    betterSidebar: { hostRouteUrl: p => `http://127.0.0.1:4399/${p}` },
+  });
+  const webCsp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(augWebLocal)?.[1] ?? '';
+  assert.ok(webCsp.includes('img-src data: blob: http://127.0.0.1:4399;'), `Unexpected web img-src: ${webCsp}`);
+  assert.ok(webCsp.includes("connect-src 'none'"));
+  assert.doesNotMatch(webCsp, /evil\.example/);
+
+  const augDesktopLocal = mod.buildAugmentedHtmlDocument(localImgHtml, {
+    channelId: 'csp-desk',
+    filePath: '/workspace/app/docs/page.html',
+    scope: { sessionId: 's1', cwd: '/workspace/app' },
+    pageHref: 'dsh-app://app/index.html',
+  });
+  const deskCsp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(augDesktopLocal)?.[1] ?? '';
+  assert.ok(deskCsp.includes('img-src data: blob: dsh-app:;'), `Unexpected desktop img-src: ${deskCsp}`);
+
+  // 3. Comment-safe and <script>-safe <head> / <html> injection.
+  const commentHeadHtml = '<!-- <head>fake</head> --><!DOCTYPE html><html><head><title>Real</title></head><body>ok</body></html>';
+  const augComment = mod.buildAugmentedHtmlDocument(commentHeadHtml, { channelId: 'csp-cmt' });
+  assert.equal(augComment.startsWith('<!-- <head>fake</head> --><!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy"'), true);
+
+  const scriptHeadHtml = '<!DOCTYPE html><html><body><script>const tag = "<head>";</script><p>ok</p></body></html>';
+  const augScript = mod.buildAugmentedHtmlDocument(scriptHeadHtml, { channelId: 'csp-scr' });
+  assert.equal(augScript.startsWith('<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy"'), true);
+  assert.ok(augScript.includes('const tag = "<head>";'));
+
+  const fragmentScriptHtml = '<script>const fake = "<html><head>";</script><p>frag</p>';
+  const augFrag = mod.buildAugmentedHtmlDocument(fragmentScriptHtml, { channelId: 'csp-frag' });
+  assert.equal(augFrag.startsWith('<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"'), true);
+  assert.ok(augFrag.endsWith('<body><script>const fake = "<html><head>";</script><p>frag</p></body></html>'));
+
+  // 4. naturalHeight & naturalWidth clamping against OOM DoS via postMessage.
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react-dom/test-utils');
+  let detectedChannel = '';
+  let msgHandler = null;
+  class ClampNode extends EventTarget {
+    constructor(nodeType, doc) {
+      super();
+      this.nodeType = nodeType;
+      this.ownerDocument = doc;
+      this.childNodes = [];
+      this.parentNode = null;
+    }
+    get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+    get firstChild() { return this.childNodes[0] ?? null; }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.childNodes.indexOf(this);
+      return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null;
+    }
+    appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.childNodes.push(c); return c; }
+    insertBefore(c, ref) {
+      if (!ref) return this.appendChild(c);
+      if (c.parentNode) c.parentNode.removeChild(c);
+      const i = this.childNodes.indexOf(ref);
+      c.parentNode = this;
+      this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, c);
+      return c;
+    }
+    removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) this.childNodes.splice(i, 1); c.parentNode = null; return c; }
+    contains(n) {
+      for (let cur = n; cur; cur = cur.parentNode) if (cur === this) return true;
+      return false;
+    }
+  }
+  class ClampEl extends ClampNode {
+    constructor(tag, doc) {
+      super(1, doc);
+      this.tagName = tag.toUpperCase();
+      this.nodeName = this.tagName;
+      this.localName = tag.toLowerCase();
+      this.attrs = new Map();
+      this.style = {};
+      this.dataset = {};
+      this.contentWindow = { postMessage(p) { if (p?.channel) detectedChannel = p.channel; } };
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    set className(v) { this.setAttribute('class', v); }
+    get className() { return this.getAttribute('class') ?? ''; }
+    set textContent(v) {
+      this.childNodes = v ? [Object.assign(new ClampNode(3, this.ownerDocument), { nodeValue: String(v) })] : [];
+      if (this.childNodes[0]) this.childNodes[0].parentNode = this;
+    }
+    get textContent() { return this.childNodes.map(c => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join(''); }
+    get clientWidth() { return 800; }
+    get clientHeight() { return 500; }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.childNodes) {
+          if (c.nodeType === 1) {
+            if (sel === c.localName || (sel.startsWith('.') && c.className.split(/\s+/).includes(sel.slice(1)))) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+  }
+  const doc = new EventTarget();
+  doc.nodeType = 9;
+  doc.defaultView = new EventTarget();
+  doc.defaultView.document = doc;
+  doc.defaultView.Node = ClampNode;
+  doc.defaultView.Element = ClampEl;
+  doc.defaultView.HTMLElement = ClampEl;
+  doc.defaultView.HTMLIFrameElement = class HTMLIFrameElement extends ClampEl {};
+  doc.defaultView.addEventListener = (type, fn) => { if (type === 'message') msgHandler = fn; };
+  doc.defaultView.removeEventListener = () => {};
+  doc.defaultView.getComputedStyle = () => ({ paddingLeft: '0px', paddingRight: '0px', paddingTop: '0px', paddingBottom: '0px' });
+  doc.defaultView.requestAnimationFrame = (cb) => { cb(); return 1; };
+  doc.defaultView.cancelAnimationFrame = () => {};
+  doc.head = new ClampEl('head', doc);
+  doc.body = new ClampEl('body', doc);
+  doc.head.parentNode = doc;
+  doc.body.parentNode = doc;
+  doc.childNodes = [doc.head, doc.body];
+  doc.createElement = tag => new ClampEl(tag, doc);
+  doc.createElementNS = (_ns, tag) => new ClampEl(tag, doc);
+  doc.createTextNode = v => Object.assign(new ClampNode(3, doc), { nodeValue: String(v) });
+
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    ResizeObserver: globalThis.ResizeObserver,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = doc.defaultView;
+  globalThis.document = doc;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  try {
+    const mount = doc.body.appendChild(doc.createElement('div'));
+    const root = createRoot(mount);
+    await act(async () => {
+      root.render(React.createElement(mod.BetterHtmlViewer, {
+        scope: { sessionId: 's1', cwd: '/workspace/app' },
+        path: 'huge.html',
+        content: '<!DOCTYPE html><html><head></head><body><p>huge</p></body></html>',
+        toolbar: 'host',
+      }));
+    });
+    const iframe = mount.querySelector('iframe');
+    assert.ok(iframe && detectedChannel);
+    await act(async () => {
+      msgHandler?.({
+        source: iframe.contentWindow,
+        origin: 'null',
+        data: { type: 'dbv-html-metrics', channel: detectedChannel, naturalWidth: 999_999, naturalHeight: 999_999 },
+      });
+    });
+    assert.equal(iframe.style.height, `${mod.MAX_HTML_HEIGHT}px`);
+    assert.equal(iframe.style.width, '2400px');
+    await act(async () => { root.unmount(); });
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+});
+
+test('DocAnchor blocks rejected file/drive links and computeRelativeWorkspacePath respects platform case and / root', async () => {
+  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  let captured;
+  vm.runInNewContext(clientCode, {
+    window: { __ModuleLoader__: { load(spec) { captured = spec; } } },
+    console,
+    URL,
+    URLSearchParams,
+  });
+  const mod = captured.factory((modName) => {
+    if (modName === 'react') return React;
+    if (modName === 'react-dom') return ReactDOM;
+    if (modName === 'react/jsx-runtime') return JsxRuntime;
+    throw new Error(`Unexpected module require: ${modName}`);
+  });
+
+  // 1. Rejected file:// and drive-path URLs never fall through to <a href="...">
+  const md = [
+    '[outside-file](file:///etc/passwd)',
+    '[outside-drive](C:/Windows/win.ini)',
+    '[safe-ext](https://example.com/docs)',
+  ].join('\n\n');
+  const rendered = renderToStaticMarkup(React.createElement(mod.BetterDocViewer, {
+    scope: { sessionId: 's1', cwd: '/workspace/project' },
+    path: '/workspace/project/README.md',
+    content: md,
+    toolbar: 'host',
+  }));
+  assert.doesNotMatch(rendered, /href="file:\/\//i);
+  assert.doesNotMatch(rendered, /href="C:\//i);
+  assert.match(rendered, /<span>outside-file<\/span>/);
+  assert.match(rendered, /<span>outside-drive<\/span>/);
+  assert.match(rendered, /href="https:\/\/example\.com\/docs"/);
+
+  // 2. computeRelativeWorkspacePath: Windows drive/UNC case-insensitive, POSIX case-sensitive, / root clean
+  assert.equal(mod.computeRelativeWorkspacePath('c:/Repo/App/src/index.js', 'C:\\Repo\\App'), 'src/index.js');
+  assert.equal(mod.computeRelativeWorkspacePath('//SERVER/Share/Repo/README.md', '\\\\server\\share\\repo'), 'README.md');
+  assert.equal(mod.computeRelativeWorkspacePath('/Workspace/App/src/index.js', '/Workspace/App'), 'src/index.js');
+  assert.equal(mod.computeRelativeWorkspacePath('/workspace/app/src/index.js', '/Workspace/App'), '/workspace/app/src/index.js');
+  assert.equal(mod.computeRelativeWorkspacePath('/srv/docs/guide.md', '/'), 'srv/docs/guide.md');
+  assert.equal(mod.computeRelativeWorkspacePath('//server/share/a.md', '/'), '//server/share/a.md');
+});

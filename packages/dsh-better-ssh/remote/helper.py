@@ -11,6 +11,7 @@ import re
 import secrets
 import stat
 import sys
+import time
 
 PRIVATE = '.dsh-better-ssh'
 PAGE = 256 * 1024
@@ -24,6 +25,11 @@ LIST_LIMIT = 1024
 # splitting arbitrary SSH chunks never splits an encoded code point.
 WIRE_BUDGET = 1900 * 1024
 RECORD_LIMIT = 80 * 1024
+MAX_RECORD_ITEMS = 200
+MAX_TRASH_ITEMS = 100
+RECORD_TTL_SECONDS = 30 * 24 * 60 * 60
+TRASH_TTL_SECONDS = 30 * 24 * 60 * 60
+JOURNAL_TTL_SECONDS = 60 * 60
 IS_LINUX = sys.platform.startswith('linux')
 if IS_LINUX:
     import fcntl
@@ -479,6 +485,119 @@ def save_record(fd, key, record):
             pass
 
 
+def remove_entry_nofollow(parent_fd, name, depth=0):
+    if depth > 128:
+        return
+    st = lstat(parent_fd, name)
+    if st is None:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        child_fd = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+        try:
+            with os.scandir(child_fd) as scan:
+                names = [entry.name for entry in scan]
+            for child_name in names:
+                remove_entry_nofollow(child_fd, child_name, depth + 1)
+        finally:
+            os.close(child_fd)
+        os.rmdir(name, dir_fd=parent_fd)
+    else:
+        os.unlink(name, dir_fd=parent_fd)
+
+
+def prune_private_dir(private_fd, active_key=None, *,
+                      max_records=MAX_RECORD_ITEMS, max_trash=MAX_TRASH_ITEMS,
+                      record_ttl=RECORD_TTL_SECONDS, trash_ttl=TRASH_TTL_SECONDS,
+                      journal_ttl=JOURNAL_TTL_SECONDS, now_ns=None):
+    now = time.time_ns() if now_ns is None else now_ns
+    record_cutoff = now - int(record_ttl * 1_000_000_000) if record_ttl is not None else None
+    trash_cutoff = now - int(trash_ttl * 1_000_000_000) if trash_ttl is not None else None
+    journal_cutoff = now - int(journal_ttl * 1_000_000_000) if journal_ttl is not None else None
+
+    records = []
+    trashes = []
+    journals = []
+    pinned_keys = set()
+    if active_key:
+        pinned_keys.add(active_key)
+
+    with os.scandir(private_fd) as scan:
+        names = [entry.name for entry in scan]
+
+    for name in names:
+        if name.startswith('upload-'):
+            pinned_keys.add(name[7:])
+            continue
+        if name.startswith('download-'):
+            pinned_keys.add(name[9:])
+            continue
+        if name.startswith('delete-'):
+            pinned_keys.add(name[7:])
+            continue
+        st = lstat(private_fd, name)
+        if st is None:
+            continue
+        mtime_ns = st.st_mtime_ns
+        if name.startswith('trash-'):
+            trashes.append((mtime_ns, name, name[6:]))
+        elif name.startswith('record-'):
+            records.append((mtime_ns, name, name[7:]))
+        elif name.startswith('journal-'):
+            journals.append((mtime_ns, name))
+
+    removed = 0
+
+    if journal_cutoff is not None:
+        for mtime_ns, name in journals:
+            if mtime_ns < journal_cutoff:
+                try:
+                    os.unlink(name, dir_fd=private_fd)
+                    removed += 1
+                except OSError:
+                    pass
+
+    trashes.sort(key=lambda item: (item[0], item[1]))
+    trash_remaining = len(trashes)
+    for mtime_ns, name, key in trashes:
+        expired = trash_cutoff is not None and mtime_ns < trash_cutoff
+        over_cap = max_trash is not None and trash_remaining > max_trash
+        if key != active_key and (expired or over_cap):
+            try:
+                remove_entry_nofollow(private_fd, name)
+                trash_remaining -= 1
+                removed += 1
+                continue
+            except OSError:
+                pass
+        pinned_keys.add(key)
+
+    records.sort(key=lambda item: (item[0], item[1]))
+    record_remaining = len(records)
+    for mtime_ns, name, key in records:
+        expired = record_cutoff is not None and mtime_ns < record_cutoff
+        over_cap = max_records is not None and record_remaining > max_records
+        if not (expired or over_cap):
+            break
+        if key in pinned_keys:
+            continue
+        try:
+            rec = read_record(private_fd, key)
+            if rec is not None and rec.get('status') == 'pending':
+                continue
+        except (Problem, OSError):
+            continue
+        try:
+            os.unlink(name, dir_fd=private_fd)
+            record_remaining -= 1
+            removed += 1
+        except OSError:
+            pass
+
+    if removed:
+        os.fsync(private_fd)
+    return removed
+
+
 class Transaction:
     def __init__(self, fd, key, record):
         self.fd, self.key, self.record = fd, key, record
@@ -571,6 +690,7 @@ class Engine:
             require(identity(staged) == current.get('stageIdentity'), 'unknown_outcome')
             if action == 'prepareDownload':
                 require(version(staged) == current.get('stageVersion'), 'unknown_outcome')
+            self._maybe_prune(private, key)
             return result
         if action == 'commitUpload':
             # Return a durable commit receipt even after the consumed stage was discarded.
@@ -579,10 +699,22 @@ class Engine:
                 if phase and phase['status'] == 'pending':
                     raise Problem('unknown_outcome')
                 require('discardStage' not in current and phase and phase['status'] == 'done', 'conflict')
-            return tx.run(action, lambda: self.commit(tx, private, 'upload-' + key))
+            result = tx.run(action, lambda: self.commit(tx, private, 'upload-' + key))
+            self._maybe_prune(private, key)
+            return result
         if action == 'discardStage':
-            return tx.run(action, lambda: self.discard(tx, private, family, key))
-        return tx.run(action, lambda: self.change(tx, private, action))
+            result = tx.run(action, lambda: self.discard(tx, private, family, key))
+            self._maybe_prune(private, key)
+            return result
+        result = tx.run(action, lambda: self.change(tx, private, action))
+        self._maybe_prune(private, key)
+        return result
+
+    def _maybe_prune(self, private, active_key):
+        try:
+            prune_private_dir(private, active_key=active_key)
+        except Exception:
+            pass
 
     def change(self, tx, private, action):
         q = self.request
@@ -775,42 +907,135 @@ def main(request):
         os.close(slash)
 
 
+def _ensure_private_subdir(parent_fd, name, euid):
+    made = False
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent_fd)
+        made = True
+    except FileExistsError:
+        pass
+    dir_fd = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+    try:
+        st = os.fstat(dir_fd)
+        if st.st_uid != euid:
+            os.close(dir_fd)
+            return None
+        if made and stat.S_IMODE(st.st_mode) == 0o2700:
+            os.fchmod(dir_fd, 0o700)
+            st = os.fstat(dir_fd)
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.close(dir_fd)
+            return None
+        return dir_fd
+    except Exception:
+        os.close(dir_fd)
+        raise
+
+
+def _open_helper_cache_dir(euid):
+    xdg = os.environ.get('XDG_RUNTIME_DIR', '')
+    if xdg.startswith('/'):
+        try:
+            base_fd = os.open(xdg, DIR_FLAGS)
+            try:
+                st = os.fstat(base_fd)
+                if st.st_uid == euid and not (st.st_mode & 0o022):
+                    sub = _ensure_private_subdir(base_fd, 'dsh-better-ssh', euid)
+                    if sub is not None:
+                        return sub
+            finally:
+                os.close(base_fd)
+        except OSError:
+            pass
+
+    home = os.environ.get('HOME', '')
+    if home.startswith('/'):
+        try:
+            home_fd = os.open(home, DIR_FLAGS)
+            try:
+                hst = os.fstat(home_fd)
+                if hst.st_uid in (0, euid) and not (hst.st_mode & 0o022):
+                    try:
+                        os.mkdir('.cache', 0o700, dir_fd=home_fd)
+                    except FileExistsError:
+                        pass
+                    cache_fd = os.open('.cache', DIR_FLAGS, dir_fd=home_fd)
+                    try:
+                        cst = os.fstat(cache_fd)
+                        if cst.st_uid == euid and not (cst.st_mode & 0o022):
+                            sub = _ensure_private_subdir(cache_fd, 'dsh-better-ssh', euid)
+                            if sub is not None:
+                                return sub
+                    finally:
+                        os.close(cache_fd)
+            finally:
+                os.close(home_fd)
+        except OSError:
+            pass
+
+    try:
+        tmp_fd = os.open('/tmp', DIR_FLAGS)
+        try:
+            tst = os.fstat(tmp_fd)
+            if not (tst.st_mode & 0o022) or (tst.st_mode & stat.S_ISVTX):
+                sub = _ensure_private_subdir(tmp_fd, 'dsh-better-ssh-' + str(euid), euid)
+                if sub is not None:
+                    return sub
+        finally:
+            os.close(tmp_fd)
+    except OSError:
+        pass
+    return None
+
+
 def cache_self(raw_self):
     if not IS_LINUX:
         return False
-    cache_path = '/tmp/.dsh-better-ssh-helper-' + hashlib.sha256(raw_self).hexdigest()[:16] + '.py'
+    euid = os.geteuid()
+    helper_hash = hashlib.sha256(raw_self).hexdigest()
+    fname = 'helper-' + helper_hash[:16] + '.py'
+    dir_fd = _open_helper_cache_dir(euid)
+    if dir_fd is None:
+        return False
     try:
-        tmp_stat = os.lstat('/tmp')
-        if not stat.S_ISDIR(tmp_stat.st_mode) or (tmp_stat.st_mode & 0o022 and not tmp_stat.st_mode & stat.S_ISVTX):
-            return False
-        try:
-            existing = os.lstat(cache_path)
-        except FileNotFoundError:
-            existing = None
+        existing = lstat(dir_fd, fname)
         if existing is not None:
-            if (stat.S_ISREG(existing.st_mode) and existing.st_uid == os.geteuid()
-                    and stat.S_IMODE(existing.st_mode) == 0o600 and existing.st_size == len(raw_self)):
-                return True
-            if existing.st_uid != os.geteuid() or not stat.S_ISREG(existing.st_mode):
+            if (stat.S_ISREG(existing.st_mode) and existing.st_uid == euid
+                    and stat.S_IMODE(existing.st_mode) == 0o600
+                    and existing.st_nlink == 1 and existing.st_size == len(raw_self)):
+                try:
+                    check_fd = os.open(fname, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+                    try:
+                        data = read_up_to(check_fd, len(raw_self) + 1)
+                    finally:
+                        os.close(check_fd)
+                    if hashlib.sha256(data).hexdigest() == helper_hash:
+                        return True
+                except OSError:
+                    pass
+            if existing.st_uid != euid or not stat.S_ISREG(existing.st_mode):
                 return False
-        temp_path = cache_path + '.' + secrets.token_hex(8)
-        fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        temp_name = fname + '.' + secrets.token_hex(8)
+        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
         try:
             try:
                 write_all(fd, raw_self)
             finally:
                 os.close(fd)
-            os.replace(temp_path, cache_path)
+            os.replace(temp_name, fname, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         finally:
             try:
-                os.unlink(temp_path)
+                os.unlink(temp_name, dir_fd=dir_fd)
             except FileNotFoundError:
                 pass
-        verified = os.lstat(cache_path)
-        return (stat.S_ISREG(verified.st_mode) and verified.st_uid == os.geteuid()
-                and stat.S_IMODE(verified.st_mode) == 0o600 and verified.st_size == len(raw_self))
+        verified = lstat(dir_fd, fname)
+        return (verified is not None and stat.S_ISREG(verified.st_mode)
+                and verified.st_uid == euid and stat.S_IMODE(verified.st_mode) == 0o600
+                and verified.st_nlink == 1 and verified.st_size == len(raw_self))
     except Exception:
         return False
+    finally:
+        os.close(dir_fd)
 
 
 def cli():

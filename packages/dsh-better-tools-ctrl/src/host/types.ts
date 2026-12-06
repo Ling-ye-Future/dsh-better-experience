@@ -8,6 +8,8 @@ export interface IncomingRequestLike {
   on?(event: 'data', listener: (chunk: unknown) => void): void;
   on?(event: 'end', listener: () => void): void;
   on?(event: 'error', listener: (error: unknown) => void): void;
+  pause?(): void;
+  [Symbol.asyncIterator]?(): AsyncIterator<unknown>;
 }
 
 export interface ServerResponseLike {
@@ -97,6 +99,8 @@ export interface SystemPromptServiceLike {
 export interface AgentLike {
   readonly id?: string;
   readonly parentId?: string;
+  readonly disposed?: boolean;
+  readonly closed?: boolean;
   readonly session?: {
     readonly header?: {
       readonly cwd?: string;
@@ -105,10 +109,17 @@ export interface AgentLike {
     };
   };
   readonly ctx?: {
-    get(name: 'tools'): ScopedToolsRegistryLike | undefined;
-    get(name: 'skills'): ScopedSkillsRegistryLike | undefined;
-    get(name: 'systemPrompt'): SystemPromptServiceLike | undefined;
-    get(name: string): unknown;
+    readonly scope?: {
+      readonly active?: boolean;
+    };
+    readonly fiber?: {
+      readonly disposed?: boolean;
+    };
+    get(name: 'tools', strict?: boolean): ScopedToolsRegistryLike | undefined;
+    get(name: 'skills', strict?: boolean): ScopedSkillsRegistryLike | undefined;
+    get(name: 'systemPrompt', strict?: boolean): SystemPromptServiceLike | undefined;
+    get(name: string, strict?: boolean): unknown;
+    effect?(factory: () => (() => void) | void, label?: string): (() => void) | void;
   };
 }
 
@@ -158,6 +169,7 @@ export interface HostServicesLike {
   get(name: 'webServer', strict?: boolean): WebServerLike | undefined;
   get(name: 'connection', strict?: boolean): ConnectionServiceLike | undefined;
   get(name: 'dshHomePath', strict?: boolean): ((...segments: string[]) => string) | string | undefined;
+  get(name: 'logger', strict?: boolean): { warn?(...args: unknown[]): void } | ((name?: string) => { warn?(...args: unknown[]): void }) | undefined;
   get(name: string, strict?: boolean): unknown;
   on(
     event: 'agent/created',
@@ -171,6 +183,18 @@ export interface HostServicesLike {
       context: { readonly agent?: AgentLike },
       next: () => Promise<SystemPromptAssembly>,
     ) => Promise<SystemPromptAssembly>,
+  ): (() => void) | void;
+  on(
+    event:
+      | 'agent/disposed'
+      | 'agent/dispose'
+      | 'agent/closed'
+      | 'agent/removed'
+      | 'session/delete'
+      | 'session/archive'
+      | 'session/remove'
+      | 'session/closed',
+    listener: (payload: unknown) => void | Promise<void>,
   ): (() => void) | void;
   effect(factory: () => (() => void) | void, label?: string): void;
   inject?(

@@ -5,6 +5,7 @@ import z from '@deepseek-ai/schemastery';
 import {
   buildLlmUserMessage,
   checkAdmission,
+  isPathInsideRoot,
   readJsonBody,
   readService,
   readVolatile,
@@ -71,11 +72,6 @@ export async function buildFlowDiagramPrompt(userRequest) {
   return parts.join('\n');
 }
 
-function isInsideRoot(rootReal, targetReal) {
-  const rel = path.relative(rootReal, targetReal);
-  return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 export async function inspectCompanionDirs(cwd, docPath) {
   if (typeof cwd !== 'string' || !cwd.trim() || typeof docPath !== 'string' || !docPath.trim()) {
     return [];
@@ -89,17 +85,17 @@ export async function inspectCompanionDirs(cwd, docPath) {
   } catch {
     return [];
   }
-  if (!isInsideRoot(rootReal, targetFileReal)) return [];
+  if (!isPathInsideRoot(rootReal, targetFileReal)) return [];
 
   const docDir = path.dirname(targetFileReal);
-  if (docDir !== rootReal && !isInsideRoot(rootReal, docDir)) return [];
+  if (!isPathInsideRoot(rootReal, docDir)) return [];
 
   const companions = [];
   for (const dirName of COMPANION_DIRS) {
     try {
       const subPath = path.join(docDir, dirName);
       const subReal = await realpath(subPath);
-      if (!isInsideRoot(rootReal, subReal)) continue;
+      if (!isPathInsideRoot(rootReal, subReal)) continue;
       const entries = await readdir(subReal, { withFileTypes: true });
       const files = entries
         .filter(entry => entry.isFile())
@@ -176,12 +172,11 @@ export function apply(ctx, rawConfig) {
         }
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
         try {
-          const { sessionId, path: docPath, cwd: fallbackCwd, kind } = await readJsonBody(req, 16_384);
+          const { sessionId, path: docPath, kind } = await readJsonBody(req, 16_384);
           const sessionCwd = await resolveSessionCwd(webScope, sessionId);
-          const effectiveCwd = sessionCwd || (typeof fallbackCwd === 'string' ? fallbackCwd : '');
           const shouldScanCompanions = kind === undefined || kind === 'skill' || kind === 'workflow';
-          const companions = shouldScanCompanions && effectiveCwd && docPath
-            ? await inspectCompanionDirs(effectiveCwd, docPath)
+          const companions = shouldScanCompanions && sessionCwd && docPath
+            ? await inspectCompanionDirs(sessionCwd, docPath)
             : [];
           return sendJson(res, 200, {
             ok: true,

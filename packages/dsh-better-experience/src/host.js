@@ -513,10 +513,28 @@ export function apply(ctx, rawConfig) {
           return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
         }
         try {
+          let forceRefresh = false;
+          try {
+            const parsedUrl = new URL(req.url || '/better-experience/api/status', 'http://localhost');
+            const forceParam = parsedUrl.searchParams.get('force');
+            if (forceParam === '1' || forceParam === 'true') {
+              forceRefresh = true;
+            }
+          } catch {
+            // Ignore malformed request URLs.
+          }
+          if (!forceRefresh && req.method === 'POST' && typeof req?.[Symbol.asyncIterator] === 'function') {
+            try {
+              const body = await readJsonBody(req, MAX_CONFIG_BODY_BYTES);
+              if (body?.force === true) forceRefresh = true;
+            } catch {
+              // Ignore empty or non-JSON body on status POST.
+            }
+          }
           const rawEntries = typeof webScope.loader?.entries === 'function'
             ? [...webScope.loader.entries()]
             : [];
-          const modules = await inspectSuiteEntriesAsync(rawEntries);
+          const modules = await inspectSuiteEntriesAsync(rawEntries, { forceRefresh });
           return sendJson(res, 200, { ok: true, config: getCfg(), modules });
         } catch (error) {
           return sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });

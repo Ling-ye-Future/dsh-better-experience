@@ -166,9 +166,21 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
   });
 
   const storageOpts = globalDir ? { globalDir } : {};
+  const MAX_PENDING_COLD_DISCOVERY = 256;
   const cachedClusterBySession = new Map();
   const pendingColdDiscoverySessions = new Set();
   const flushingHandoffSessions = new Set();
+
+  const markPendingColdDiscovery = (sid) => {
+    if (!sid) return;
+    if (pendingColdDiscoverySessions.has(sid)) pendingColdDiscoverySessions.delete(sid);
+    pendingColdDiscoverySessions.add(sid);
+    while (pendingColdDiscoverySessions.size > MAX_PENDING_COLD_DISCOVERY) {
+      const oldest = pendingColdDiscoverySessions.values().next().value;
+      if (oldest === undefined) break;
+      pendingColdDiscoverySessions.delete(oldest);
+    }
+  };
 
   const serializeTriggerRecord = (r, targetSid) => {
     const isBot = r.patrol.trigger === 'turn_end';
@@ -338,7 +350,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
         lineageTracker.ingestSubtreeDescriptors(coldSubtree);
       }
     } else {
-      pendingColdDiscoverySessions.add(sessionId);
+      markPendingColdDiscovery(sessionId);
     }
 
     const pendingItems = hasConvergence ? await readPendingHandoffs(storageOpts) : [];
@@ -843,6 +855,17 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     });
   };
 
+  const disposeAll = () => {
+    clearClusterRefreshTimers();
+    debateEngine.disposeAll();
+    supervisorEngine.disposeAll();
+    lineageTracker.nodes.clear();
+    cachedClusterBySession.clear();
+    pendingColdDiscoverySessions.clear();
+    flushingHandoffSessions.clear();
+    sseHub.closeAll();
+  };
+
   return {
     sseHub,
     lineageTracker,
@@ -861,6 +884,7 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     hasPendingColdDiscovery: sessionId => pendingColdDiscoverySessions.has(sessionId),
     scheduleClusterRefresh,
     clearClusterRefreshTimers,
+    disposeAll,
     resolveDebateSnapshotAcrossCluster,
     listSessionsForOrchestration,
   };

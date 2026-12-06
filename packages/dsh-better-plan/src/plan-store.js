@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -5,16 +6,16 @@ import { readService } from '@local/dsh-better-shared/host';
 
 const MAX_PLAN_REVISIONS = 20;
 const MAX_WALKTHROUGHS = 30;
+const MAX_CACHE_SESSIONS = 128;
+const RENAME_RETRY_BACKOFFS_MS = [25, 60];
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const SAFE_MD_FILE_RE = /^[A-Za-z0-9._-]{1,128}\.md$/;
 
 /**
- * Render a walkthrough entry into a human-readable standalone Markdown document.
+ * Build metadata bullet lines for a walkthrough Markdown document.
  * @param {any} entry
  */
-export function formatWalkthroughMarkdown(entry) {
-  const title = String(entry?.title || `Turn #${entry?.turn ?? 1} Work Summary`).trim();
-  const lines = [`# ${title}`, ''];
+function buildWalkthroughMetaLines(entry) {
   const meta = [];
   if (Number.isSafeInteger(entry?.turn)) meta.push(`- **Turn**: #${entry.turn}`);
   if (typeof entry?.createdAt === 'string' && entry.createdAt) meta.push(`- **Recorded**: ${entry.createdAt}`);
@@ -24,7 +25,15 @@ export function formatWalkthroughMarkdown(entry) {
   if (entry?.planRef?.title) {
     meta.push(`- **Linked Plan**: ${entry.planRef.title} (v${entry.planRef.rev ?? 1})`);
   }
-  if (meta.length > 0) lines.push(...meta, '');
+  return meta;
+}
+
+/**
+ * Append changed files and command verification sections to Markdown lines.
+ * @param {string[]} lines
+ * @param {any} entry
+ */
+function appendWalkthroughFactSections(lines, entry) {
   if (Array.isArray(entry?.files) && entry.files.length > 0) {
     lines.push('## Changed Files');
     for (const f of entry.files) {
@@ -39,6 +48,18 @@ export function formatWalkthroughMarkdown(entry) {
     }
     lines.push('');
   }
+}
+
+/**
+ * Render a walkthrough entry into a human-readable standalone Markdown document.
+ * @param {any} entry
+ */
+export function formatWalkthroughMarkdown(entry) {
+  const title = String(entry?.title || `Turn #${entry?.turn ?? 1} Work Summary`).trim();
+  const lines = [`# ${title}`, ''];
+  const meta = buildWalkthroughMetaLines(entry);
+  if (meta.length > 0) lines.push(...meta, '');
+  appendWalkthroughFactSections(lines, entry);
   const body = typeof entry?.summaryMarkdown === 'string' ? entry.summaryMarkdown.trim() : '';
   if (body) {
     lines.push('## Summary', '', body, '');
@@ -198,32 +219,160 @@ export async function isSessionDeletedOrArchived(ctx, sessionId) {
 }
 
 /**
+ * Compute a short content digest for incremental walkthrough Markdown persistence.
+ * @param {string} content
+ */
+function digestText(content) {
+  return createHash('sha1').update(content).digest('hex');
+}
+
+/**
+ * Rename with bounded retries for transient Windows EPERM/EACCES file locks.
+ * @param {string} tmpPath
+ * @param {string} filePath
+ */
+async function renameWithRetry(tmpPath, filePath) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(tmpPath, filePath);
+      return;
+    } catch (err) {
+      const code = /** @type {any} */ (err)?.code;
+      const retryable = code === 'EPERM' || code === 'EACCES';
+      if (!retryable || attempt >= RENAME_RETRY_BACKOFFS_MS.length) throw err;
+      await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_BACKOFFS_MS[attempt]));
+    }
+  }
+}
+
+/**
+ * Atomically write text via a unique temp file with cleanup and Windows rename retry.
+ * @param {string} filePath
+ * @param {string} content
+ */
+async function writeAtomicFile(filePath, content) {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const suffix = randomBytes(6).toString('hex');
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${suffix}.tmp`;
+  try {
+    await writeFile(tmpPath, content, 'utf8');
+    await renameWithRetry(tmpPath, filePath);
+  } finally {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Build filename -> markdown content map for a session's walkthroughs.
+ * @param {any[]} list
+ */
+function buildWalkthroughContentMap(list) {
+  /** @type {Map<string, string>} */
+  const files = new Map();
+  for (const entry of list) {
+    const fileName = typeof entry?.markdownFile === 'string' && SAFE_MD_FILE_RE.test(entry.markdownFile)
+      ? entry.markdownFile
+      : null;
+    if (!fileName) continue;
+    files.set(fileName, formatWalkthroughMarkdown(entry));
+  }
+  const latest = list.at(-1);
+  if (latest) {
+    files.set('walkthrough.md', formatWalkthroughMarkdown(latest));
+  }
+  return files;
+}
+
+/**
+ * Remove stale `.md` files in a walkthrough directory that are no longer active.
+ * @param {string} mdDir
+ * @param {Set<string>} activeFiles
+ */
+async function pruneStaleMarkdownFiles(mdDir, activeFiles) {
+  try {
+    const existing = await readdir(mdDir);
+    for (const name of existing) {
+      if (name.endsWith('.md') && !activeFiles.has(name)) {
+        await rm(path.join(mdDir, name), { force: true }).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Ignore transient directory listing failure.
+  }
+}
+
+/**
  * Create a bounded per-session store backed by `<DSH_HOME>/better-plan/sessions/<sessionId>.json`.
- * @param {{ storeDir?: string }} [options]
+ * @param {{ storeDir?: string, maxCacheSessions?: number }} [options]
  */
 export function createPlanStore(options = {}) {
   const rootDir = resolvePlanStoreDir(options.storeDir);
+  const maxCache = Number.isInteger(options.maxCacheSessions) && /** @type {number} */ (options.maxCacheSessions) > 0
+    ? /** @type {number} */ (options.maxCacheSessions)
+    : MAX_CACHE_SESSIONS;
   /** @type {Map<string, ReturnType<typeof createEmptySessionRecord>>} */
   const cache = new Map();
   /** @type {Map<string, Promise<void>>} */
   const writeQueue = new Map();
+  /** @type {Map<string, Promise<void>>} */
+  const sessionLocks = new Map();
+  /** @type {Map<string, Map<string, string>>} */
+  const walkthroughDigests = new Map();
+
+  /** @param {string} safeId @param {ReturnType<typeof createEmptySessionRecord>} record */
+  function setCached(safeId, record) {
+    if (cache.has(safeId)) cache.delete(safeId);
+    cache.set(safeId, record);
+    while (cache.size > maxCache) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+      walkthroughDigests.delete(oldest);
+    }
+  }
+
+  /**
+   * Serialize async load-mutate-save sequences for a single session.
+   * @template T
+   * @param {string} sessionId
+   * @param {() => Promise<T> | T} fn
+   * @returns {Promise<T>}
+   */
+  function withSessionLock(sessionId, fn) {
+    const safeId = normalizeSafeSessionId(sessionId) ?? (typeof sessionId === 'string' ? sessionId.trim() : '');
+    if (!safeId) return Promise.resolve().then(fn);
+    const prev = sessionLocks.get(safeId) ?? Promise.resolve();
+    /** @type {Promise<T>} */
+    let run;
+    run = prev
+      .catch(() => undefined)
+      .then(fn)
+      .finally(() => {
+        if (sessionLocks.get(safeId) === run) sessionLocks.delete(safeId);
+      });
+    sessionLocks.set(safeId, /** @type {Promise<any>} */ (run));
+    return run;
+  }
 
   /** @param {string} sessionId */
   async function load(sessionId) {
     const safeId = normalizeSafeSessionId(sessionId);
     if (!safeId) return null;
     const cached = cache.get(safeId);
-    if (cached) return cached;
+    if (cached) {
+      setCached(safeId, cached);
+      return cached;
+    }
     const filePath = resolveRecordPath(rootDir, safeId);
     if (!filePath) return null;
     try {
       const text = await readFile(filePath, 'utf8');
       const record = normalizeRecord(JSON.parse(text), safeId);
-      cache.set(safeId, record);
+      setCached(safeId, record);
       return record;
     } catch {
       const fresh = createEmptySessionRecord(safeId);
-      cache.set(safeId, fresh);
+      setCached(safeId, fresh);
       return fresh;
     }
   }
@@ -234,33 +383,27 @@ export function createPlanStore(options = {}) {
     if (!mdDir) return;
     const list = Array.isArray(record.walkthroughs) ? record.walkthroughs : [];
     if (list.length === 0) {
+      walkthroughDigests.delete(sessionId);
       await rm(mdDir, { recursive: true, force: true }).catch(() => undefined);
       return;
     }
     await mkdir(mdDir, { recursive: true });
-    /** @type {Set<string>} */
-    const activeFiles = new Set(['walkthrough.md']);
-    for (const entry of list) {
-      const fileName = typeof entry?.markdownFile === 'string' && SAFE_MD_FILE_RE.test(entry.markdownFile)
-        ? entry.markdownFile
-        : null;
-      if (!fileName) continue;
-      activeFiles.add(fileName);
-      await writeFile(path.join(mdDir, fileName), formatWalkthroughMarkdown(entry), 'utf8');
-    }
-    const latest = list.at(-1);
-    if (latest) {
-      await writeFile(path.join(mdDir, 'walkthrough.md'), formatWalkthroughMarkdown(latest), 'utf8');
-    }
-    try {
-      const existing = await readdir(mdDir);
-      for (const name of existing) {
-        if (name.endsWith('.md') && !activeFiles.has(name)) {
-          await rm(path.join(mdDir, name), { force: true }).catch(() => undefined);
-        }
+    const prevDigests = walkthroughDigests.get(sessionId);
+    const contentMap = buildWalkthroughContentMap(list);
+    /** @type {Map<string, string>} */
+    const nextDigests = new Map();
+    let fileSetChanged = !prevDigests || prevDigests.size !== contentMap.size;
+    for (const [fileName, mdText] of contentMap) {
+      const hash = digestText(mdText);
+      nextDigests.set(fileName, hash);
+      if (!prevDigests?.has(fileName)) fileSetChanged = true;
+      if (prevDigests?.get(fileName) !== hash) {
+        await writeAtomicFile(path.join(mdDir, fileName), mdText);
       }
-    } catch {
-      // Ignore transient directory listing failure.
+    }
+    walkthroughDigests.set(sessionId, nextDigests);
+    if (fileSetChanged) {
+      await pruneStaleMarkdownFiles(mdDir, new Set(contentMap.keys()));
     }
   }
 
@@ -268,10 +411,7 @@ export function createPlanStore(options = {}) {
   async function persistAtomic(sessionId, record) {
     const filePath = resolveRecordPath(rootDir, sessionId);
     if (!filePath) return;
-    await mkdir(rootDir, { recursive: true });
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmpPath, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
-    await rename(tmpPath, filePath);
+    await writeAtomicFile(filePath, `${JSON.stringify(record, null, 2)}\n`);
     await persistWalkthroughFiles(sessionId, record);
   }
 
@@ -280,9 +420,16 @@ export function createPlanStore(options = {}) {
     const safeId = normalizeSafeSessionId(sessionId);
     if (!safeId) return Promise.resolve();
     const normalized = normalizeRecord({ ...record, updatedAt: new Date().toISOString() }, safeId);
-    cache.set(safeId, normalized);
+    setCached(safeId, normalized);
     const prev = writeQueue.get(safeId) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(() => persistAtomic(safeId, normalized));
+    /** @type {Promise<void>} */
+    let next;
+    next = prev
+      .catch(() => undefined)
+      .then(() => persistAtomic(safeId, normalized))
+      .finally(() => {
+        if (writeQueue.get(safeId) === next) writeQueue.delete(safeId);
+      });
     writeQueue.set(safeId, next);
     return next;
   }
@@ -292,6 +439,7 @@ export function createPlanStore(options = {}) {
     const safeId = normalizeSafeSessionId(sessionId);
     if (!safeId) return false;
     cache.delete(safeId);
+    walkthroughDigests.delete(safeId);
     const pending = writeQueue.get(safeId);
     writeQueue.delete(safeId);
     if (pending) await pending.catch(() => undefined);
@@ -333,5 +481,14 @@ export function createPlanStore(options = {}) {
     return removed;
   }
 
-  return { rootDir, load, save, remove, pruneArchivedOrDeleted };
+  return {
+    rootDir,
+    load,
+    save,
+    remove,
+    pruneArchivedOrDeleted,
+    withSessionLock,
+    cacheSize: () => cache.size,
+    pendingWriteCount: () => writeQueue.size,
+  };
 }

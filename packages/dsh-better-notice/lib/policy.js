@@ -47,7 +47,13 @@ const ABNORMAL_TURN_KINDS = new Set(['error', 'blocked', 'max-tokens', 'aborted'
  * @returns true when the session is a delegated subagent.
  */
 export function isSubagentSession(session) {
-  return session?.header?.origin === 'subagent'
+  const header = session?.header ?? session
+  return Boolean(
+    header?.origin === 'subagent'
+    || header?.parentSession
+    || header?.parentSessionId
+    || header?.kind === 'subagent',
+  )
 }
 
 /** Read a session's id, tolerating a missing or malformed header. */

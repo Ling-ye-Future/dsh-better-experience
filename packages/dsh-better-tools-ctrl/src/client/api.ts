@@ -17,6 +17,7 @@ export interface ControlApiClient {
     scope: ScopeLevel;
     sessionId?: string;
     workspace?: string;
+    signal?: AbortSignal;
   }): Promise<ControlStateSnapshot>;
   setRule(params: {
     scope: ScopeLevel;
@@ -51,12 +52,26 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     },
   });
   const text = await res.text();
-  const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  let parsed: Record<string, unknown> | undefined;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      if (!res.ok) {
+        const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 160);
+        throw new Error(snippet ? `HTTP ${res.status}: ${snippet}` : `HTTP ${res.status}`);
+      }
+      throw new Error(`Invalid JSON response (HTTP ${res.status})`);
+    }
+  }
   if (!res.ok) {
-    const msg = typeof parsed.error === 'string' ? parsed.error : `HTTP ${res.status}`;
+    const msg =
+      parsed && typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error
+        : `HTTP ${res.status}`;
     throw new Error(msg);
   }
-  return parsed as T;
+  return (parsed ?? {}) as T;
 }
 
 export function createControlApiClient(
@@ -72,12 +87,13 @@ export function createControlApiClient(
   };
 
   return {
-    async getState({ scope, sessionId, workspace }) {
+    async getState({ scope, sessionId, workspace, signal }) {
       const qs = new URLSearchParams({ scope });
       if (sessionId) qs.set('sessionId', sessionId);
       if (workspace) qs.set('workspace', workspace);
       return requestJson<ControlStateSnapshot>(`${resolveEndpoint('/state')}?${qs.toString()}`, {
         method: 'GET',
+        ...(signal ? { signal } : {}),
       });
     },
 

@@ -1,17 +1,17 @@
+import { createSseHub } from '@local/dsh-better-shared/sse';
+
 export class LiveSseHub {
-  constructor() {
-    /** sessionId -> Set<res> */
+  constructor(options = {}) {
+    this._hub = createSseHub({
+      heartbeatMs: 15_000,
+      heartbeatFrame: ': heartbeat\n\n',
+      ...options,
+    });
+    /** sessionId -> Set<res> (synchronized with shared hub lifecycle) */
     this.clientsBySession = new Map();
   }
 
-  hasSubscribers(sessionId) {
-    const exact = sessionId ? this.clientsBySession.get(sessionId) : null;
-    if (exact && exact.size > 0) return true;
-    const wild = this.clientsBySession.get('*');
-    return Boolean(wild && wild.size > 0);
-  }
-
-  subscribe(sessionId, res) {
+  #trackClient(sessionId, res) {
     const key = sessionId || '*';
     let set = this.clientsBySession.get(key);
     if (!set) {
@@ -25,32 +25,51 @@ export class LiveSseHub {
     };
   }
 
+  hasSubscribers(sessionId) {
+    return this._hub.hasSubscribers(sessionId);
+  }
+
+  subscribe(sessionId, res, { onCleanup } = {}) {
+    const untrack = this.#trackClient(sessionId, res);
+    return this._hub.subscribe(sessionId, res, {
+      onCleanup: () => {
+        untrack();
+        onCleanup?.();
+      },
+    });
+  }
+
+  attach(req, res, options = {}) {
+    const sessionId = options.sessionId || '*';
+    const untrack = this.#trackClient(sessionId, res);
+    return this._hub.attach(req, res, {
+      ...options,
+      sessionId,
+      onClose: () => {
+        untrack();
+        options.onClose?.();
+      },
+    });
+  }
+
   publish(sessionId, event) {
-    if (!this.hasSubscribers(sessionId)) return;
-    const frame = `data: ${JSON.stringify({ sessionId, ...event })}\n\n`;
-    const keys = sessionId && sessionId !== '*' ? [sessionId, '*'] : ['*'];
-    for (const key of keys) {
-      const set = this.clientsBySession.get(key);
-      if (!set || set.size === 0) continue;
-      for (const res of [...set]) {
-        try {
-          res.write(frame);
-        } catch {
-          set.delete(res);
-        }
-      }
-      if (set.size === 0) {
-        this.clientsBySession.delete(key);
-      }
-    }
+    return this._hub.publish(sessionId, event);
+  }
+
+  publishFrame(sessionId, frame) {
+    return this._hub.publishFrame(sessionId, frame);
+  }
+
+  publishNamed(sessionId, eventName, data) {
+    return this._hub.publishNamed(sessionId, eventName, data);
+  }
+
+  size() {
+    return this._hub.size();
   }
 
   closeAll() {
-    for (const set of this.clientsBySession.values()) {
-      for (const res of set) {
-        try { res.end(); } catch { /* ignore */ }
-      }
-    }
+    this._hub.closeAll();
     this.clientsBySession.clear();
   }
 }

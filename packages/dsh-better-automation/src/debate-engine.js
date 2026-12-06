@@ -128,7 +128,7 @@ export class DebateEngine {
     }
     if (p.trigger === 'turn_end') {
       p.nextRunAt = null;
-      this.patrolRecords.set(record.id, record);
+      setBoundedMap(this.patrolRecords, record.id, record);
       return false;
     }
     const delayMs = p.intervalMs >= 50 ? p.intervalMs : p.intervalMinutes * 60_000;
@@ -147,7 +147,7 @@ export class DebateEngine {
       targetMs = Date.now() + delayMs;
       p.nextRunAt = new Date(targetMs).toISOString();
     }
-    this.patrolRecords.set(record.id, record);
+    setBoundedMap(this.patrolRecords, record.id, record);
 
     const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
     const scheduleNextChunk = () => {
@@ -670,7 +670,7 @@ export class DebateEngine {
         setBoundedMap(this.latestDebateBySession, sid, debateId);
       }
       if (patrolCfg?.enabled && patrolCfg.trigger === 'turn_end') {
-        this.patrolRecords.set(debateId, record);
+        setBoundedMap(this.patrolRecords, debateId, record);
       }
 
       const runState = this.#createRunController(debateId, record, roster, settings, {
@@ -683,6 +683,9 @@ export class DebateEngine {
           this.activeRuns.delete(debateId);
         }
       });
+      // Prevent Node >= 20 UnhandledPromiseRejection when callers detach background runs,
+      // while preserving rejection propagation for callers that explicitly await `completion`.
+      runState.promise.catch(() => {});
 
       this.emitForRecord(record, 'debate/state', { debateId, phase: record.phase, record });
       return { debateId, record, completion: runState.promise };
@@ -1200,6 +1203,7 @@ export class DebateEngine {
         this.activeRuns.delete(record.id);
       }
     });
+    runState.promise.catch(() => {});
 
     this.emitForRecord(record, 'debate/state', { debateId: record.id, phase: record.phase, record });
     return { debateId: record.id, record, completion: runState.promise };
@@ -1412,9 +1416,17 @@ export class DebateEngine {
       return { traces: [], formattedBlock: '' };
     }
     const linkedCtx = role.linkedSessionId ? run.sessionContexts?.get(role.linkedSessionId) : null;
-    const effectiveCwd = linkedCtx?.cwd
-      || (role.linkedSessionId ? await resolveSessionCwd(this.ctx, role.linkedSessionId).catch(() => '') : '')
-      || record.cwd;
+    let linkedCwd = linkedCtx?.cwd || '';
+    if (!linkedCwd && role.linkedSessionId) {
+      try {
+        linkedCwd = (await resolveSessionCwdWithColdFallback(this.ctx, role.linkedSessionId, {
+          signal: run.abortController.signal,
+        })) || '';
+      } catch {
+        linkedCwd = '';
+      }
+    }
+    const effectiveCwd = linkedCwd || record.cwd;
     if (!effectiveCwd && !record.patrol) {
       return { traces: [], formattedBlock: '' };
     }

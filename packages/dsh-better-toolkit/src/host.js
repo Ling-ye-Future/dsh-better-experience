@@ -10,6 +10,7 @@ import {
   resolveSessionCwd,
   sendJson,
 } from '@local/dsh-better-shared/host';
+import { createSseHub } from '@local/dsh-better-shared/sse';
 import {
   getCachedCatalogSnapshot,
   listAvailableCatalog,
@@ -105,13 +106,17 @@ function readToolkitConfig(rawConfig) {
   };
 }
 
-function setBoundedMap(map, key, value, maxEntries = MAX_TRACKED_SESSIONS) {
+function setBoundedMap(map, key, value, maxEntries = MAX_TRACKED_SESSIONS, onEvict) {
   if (map.has(key)) map.delete(key);
   map.set(key, value);
   while (map.size > maxEntries) {
     const oldest = map.keys().next().value;
     if (oldest === undefined) break;
+    const evicted = map.get(oldest);
     map.delete(oldest);
+    if (typeof onEvict === 'function') {
+      try { onEvict(evicted, oldest); } catch {}
+    }
   }
 }
 
@@ -156,7 +161,6 @@ export function apply(ctx, rawConfig) {
       if (cfg.enableCheckpoints && sessionId && cwd) {
         const seqKey = `${session.seq ?? '0'}`;
         if (lastAutoSeqBySession.get(sessionId) !== seqKey) {
-          setBoundedMap(lastAutoSeqBySession, sessionId, seqKey);
           const existingFlight = inFlightAutoBySession.get(sessionId);
           if (existingFlight && existingFlight.seqKey === seqKey) {
             await existingFlight.promise;
@@ -173,7 +177,19 @@ export function apply(ctx, rawConfig) {
               maxCheckpoints: cfg.maxCheckpointsPerSession,
               dedupeIfUnchanged: true,
               signal: controller.signal,
-            }).catch(() => {}).finally(() => {
+            }).then((res) => {
+              if (res?.ok) {
+                setBoundedMap(lastAutoSeqBySession, sessionId, seqKey);
+              }
+            }).catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              try {
+                const logger = readService(promptScope, 'logger') ?? readService(ctx, 'logger');
+                logger?.warn?.(`[dsh-agent-toolkit] auto-checkpoint failed for ${sessionId}: ${msg}`);
+              } catch {
+                // Logging must never disrupt prompt assembly.
+              }
+            }).finally(() => {
               clearTimeout(timeoutHandle);
               if (inFlightAutoBySession.get(sessionId)?.promise === promise) {
                 inFlightAutoBySession.delete(sessionId);
@@ -346,7 +362,7 @@ export function apply(ctx, rawConfig) {
     const settingsOpts = globalDir ? { globalDir } : {};
 
     const runsById = new Map();
-    const sseClientsBySession = new Map();
+    const sseHub = createSseHub({ heartbeatMs: 15_000, maxClients: 128 });
     let runSeq = 0;
 
     const serializeRunMeta = (run) => {
@@ -375,19 +391,11 @@ export function apply(ctx, rawConfig) {
     };
 
     const publishRunEvent = (sessionId, run, { delta } = {}) => {
-      const clients = sseClientsBySession.get(sessionId);
-      if (!clients || clients.size === 0) return;
+      if (!sseHub.hasSubscribers(sessionId)) return;
       const payload = typeof delta === 'string'
         ? { type: 'toolkit/run', run: serializeRunMeta(run), delta }
         : { type: 'toolkit/run', run: serializeRun(run) };
-      const frame = `data: ${JSON.stringify(payload)}\n\n`;
-      for (const res of [...clients]) {
-        try {
-          res.write(frame);
-        } catch {
-          clients.delete(res);
-        }
-      }
+      sseHub.publishFrame(sessionId, `data: ${JSON.stringify(payload)}\n\n`);
     };
 
     const startDirectLlmRun = ({
@@ -420,7 +428,9 @@ export function apply(ctx, rawConfig) {
         updatedMs: Date.now(),
         controller,
       };
-      setBoundedMap(runsById, id, run, 40);
+      setBoundedMap(runsById, id, run, 40, (evicted) => {
+        try { evicted?.controller?.abort?.(); } catch {}
+      });
       publishRunEvent(sessionId, run);
 
       let lastPushAt = 0;
@@ -482,44 +492,21 @@ export function apply(ctx, rawConfig) {
       handler: (req, res) => {
         const rejection = checkAdmission(readService(webScope, 'connection'), req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: 'unauthorized' });
+        if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
         const urlObj = new URL(req.url || '/agent-toolkit/api/stream', 'http://localhost');
         const sessionId = String(urlObj.searchParams.get('sessionId') || '').trim();
         if (!sessionId) return sendJson(res, 400, { ok: false, error: 'missing-session-id' });
 
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache, no-transform',
-          connection: 'keep-alive',
-        });
-        res.write('event: connected\ndata: {"ok":true}\n\n');
-
-        let clients = sseClientsBySession.get(sessionId);
-        if (!clients) {
-          clients = new Set();
-          sseClientsBySession.set(sessionId, clients);
-        }
-        clients.add(res);
-
         // Catch up lazy-connecting clients with any active or just-settled runs for this session.
+        const initialFrames = ['event: connected\ndata: {"ok":true}\n\n'];
         const nowMs = Date.now();
         for (const run of runsById.values()) {
           if (run.sessionId !== sessionId) continue;
           if (run.status === 'running' || (nowMs - (run.updatedMs || 0)) <= 5000) {
-            try {
-              res.write(`data: ${JSON.stringify({ type: 'toolkit/run', run: serializeRun(run) })}\n\n`);
-            } catch {
-              clients.delete(res);
-              break;
-            }
+            initialFrames.push(`data: ${JSON.stringify({ type: 'toolkit/run', run: serializeRun(run) })}\n\n`);
           }
         }
-
-        const cleanup = () => {
-          clients.delete(res);
-          if (clients.size === 0) sseClientsBySession.delete(sessionId);
-        };
-        req.on?.('close', cleanup);
-        res.on?.('close', cleanup);
+        sseHub.attach(req, res, { sessionId, initialFrames });
         return undefined;
       },
     });
@@ -573,10 +560,18 @@ export function apply(ctx, rawConfig) {
           if (action === 'run-cancel') {
             const runId = String(body.runId ?? '').trim();
             const run = runsById.get(runId);
-            if (run && run.status === 'running') {
+            if (!run) {
+              return sendJson(res, 404, { ok: false, error: 'run-not-found' });
+            }
+            if (run.sessionId !== sessionId) {
+              return sendJson(res, 403, { ok: false, error: 'forbidden-session-run' });
+            }
+            if (run.status === 'running') {
               run.controller.abort();
               run.status = 'cancelled';
-              run.updatedAt = new Date().toISOString();
+              const tNow = Date.now();
+              run.updatedAt = new Date(tNow).toISOString();
+              run.updatedMs = tNow;
               publishRunEvent(run.sessionId, run);
             }
             return sendJson(res, 200, { ok: true, run: serializeRun(run) });
@@ -585,7 +580,14 @@ export function apply(ctx, rawConfig) {
           if (action === 'run-status') {
             const runId = String(body.runId ?? '').trim();
             if (runId) {
-              return sendJson(res, 200, { ok: true, run: serializeRun(runsById.get(runId) || null) });
+              const run = runsById.get(runId);
+              if (!run) {
+                return sendJson(res, 404, { ok: false, error: 'run-not-found' });
+              }
+              if (run.sessionId !== sessionId) {
+                return sendJson(res, 403, { ok: false, error: 'forbidden-session-run' });
+              }
+              return sendJson(res, 200, { ok: true, run: serializeRun(run) });
             }
             const runs = [...runsById.values()]
               .filter(r => r.sessionId === sessionId)
@@ -757,12 +759,7 @@ export function apply(ctx, rawConfig) {
           if (run.status === 'running') run.controller.abort();
         }
         runsById.clear();
-        for (const clients of sseClientsBySession.values()) {
-          for (const res of clients) {
-            try { res.end(); } catch {}
-          }
-        }
-        sseClientsBySession.clear();
+        sseHub.closeAll();
         disposeStream?.();
         dispose?.();
       }, 'dsh-agent-toolkit: rpc & stream routes');

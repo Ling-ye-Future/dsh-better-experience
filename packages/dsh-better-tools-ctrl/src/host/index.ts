@@ -52,6 +52,7 @@ export {
   resolveTool,
 } from '../core/resolver.js';
 export {
+  MAX_STORED_SESSIONS,
   parseAndNormalizeRulesDocument,
   resolveDefaultRulesPath,
   RulesStore,

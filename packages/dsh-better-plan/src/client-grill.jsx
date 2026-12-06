@@ -94,23 +94,42 @@ function isTabVisible() {
   return typeof document === 'undefined' || (!document.hidden && document.visibilityState !== 'hidden');
 }
 
+function shouldApplyFallbackPayload(mountedRef, reqSeqRef, activeSessionRef, reqSeq, reqSessionId, payload) {
+  return Boolean(
+    mountedRef.current
+    && reqSeqRef.current === reqSeq
+    && activeSessionRef.current === reqSessionId
+    && payload?.ok,
+  );
+}
+
 function useGrillFallbackState(ctx, sessionId, hubActive, hasLiveProjections) {
   const [fallbackState, setFallbackState] = useState({ plan: DEFAULT_MODE, grill: DEFAULT_MODE });
   const [grillEnabled, setGrillEnabled] = useState(true);
   const [showCapsule, setShowCapsule] = useState(true);
   const [autoExitWithPlan, setAutoExitWithPlan] = useState(true);
   const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
 
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
 
+  useEffect(() => {
+    reqSeqRef.current += 1;
+    setFallbackState({ plan: DEFAULT_MODE, grill: DEFAULT_MODE });
+  }, [sessionId]);
+
   const refreshFallback = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
+    const reqSeq = reqSeqRef.current + 1;
+    reqSeqRef.current = reqSeq;
     try {
       const payload = await postHostJson(ctx, 'grill-me/api/state', { sessionId });
-      if (mountedRef.current && payload?.ok) {
+      if (shouldApplyFallbackPayload(mountedRef, reqSeqRef, activeSessionRef, reqSeq, sessionId, payload)) {
         applyStatePayload(payload, { setGrillEnabled, setShowCapsule, setAutoExitWithPlan, setFallbackState });
       }
     } catch {
@@ -120,14 +139,23 @@ function useGrillFallbackState(ctx, sessionId, hubActive, hasLiveProjections) {
 
   useEffect(() => {
     if (!sessionId || hubActive) return undefined;
-    void refreshFallback();
+    let cancelled = false;
+    const poll = () => { if (!cancelled) void refreshFallback(); };
+    poll();
     if (hasLiveProjections || typeof window === 'undefined' || typeof window.setInterval !== 'function') {
-      return undefined;
+      return () => {
+        cancelled = true;
+        reqSeqRef.current += 1;
+      };
     }
     const timer = window.setInterval(() => {
-      if (isTabVisible()) void refreshFallback();
+      if (isTabVisible()) poll();
     }, 3000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      reqSeqRef.current += 1;
+      window.clearInterval(timer);
+    };
   }, [sessionId, hubActive, hasLiveProjections, refreshFallback]);
 
   return {

@@ -48,8 +48,8 @@ export function SuiteSettingsSection({
   const t = createTranslator(rawT);
   const suiteState = useSyncExternalStore(subscribeSuiteStore, getSuiteSnapshot, getSuiteSnapshot);
   const [expanded, setExpanded] = useState(() => initialExpanded ?? {});
-  const [busyField, setBusyField] = useState('');
-  const [fieldError, setFieldError] = useState('');
+  const [busyFields, setBusyFields] = useState(() => new Set());
+  const [fieldErrors, setFieldErrors] = useState(() => ({}));
   const [toolsCtrlPanel, setToolsCtrlPanel] = useState(null);
 
   useEffect(() => {
@@ -81,14 +81,17 @@ export function SuiteSettingsSection({
   }, [ctx]);
 
   const refresh = useCallback(async () => {
-    await refreshSuiteStatus(ctx);
+    await Promise.all([
+      refreshSuiteStatus(ctx, { force: true }),
+      refreshModuleConfig(ctx, { force: true }),
+    ]);
   }, [ctx]);
 
   useEffect(() => {
     if (!initialModules && initialConfig === undefined && !initialError) {
-      void refresh();
+      void refreshSuiteStatus(ctx);
     }
-  }, [initialModules, initialConfig, initialError, refresh]);
+  }, [initialModules, initialConfig, initialError, ctx]);
 
   // A card opened by the caller (deep link, test) still needs its field view.
   useEffect(() => {
@@ -110,19 +113,43 @@ export function SuiteSettingsSection({
 
   const toggleExpanded = useCallback((entryId, nextOpen) => {
     setExpanded((prev) => ({ ...prev, [entryId]: nextOpen }));
-    setFieldError('');
+    setFieldErrors((prev) => {
+      if (!prev[entryId]) return prev;
+      const next = { ...prev };
+      delete next[entryId];
+      return next;
+    });
     if (nextOpen && entryId !== TOOLS_CTRL_ENTRY_ID) {
       void refreshModuleConfig(ctx);
     }
   }, [ctx]);
 
   const handleToggleField = useCallback(async (entryId, fieldKey, value) => {
-    setBusyField(`${entryId}:${fieldKey}`);
-    setFieldError('');
-    const result = await setModuleBoolean(ctx, { entryId, key: fieldKey, value });
-    setBusyField('');
-    if (!result.ok) {
-      setFieldError(result.reason === 'conflict' ? t('configConflict') : t('configSaveFailed'));
+    const rowKey = `${entryId}:${fieldKey}`;
+    setBusyFields((prev) => {
+      const next = new Set(prev);
+      next.add(rowKey);
+      return next;
+    });
+    setFieldErrors((prev) => {
+      if (!prev[entryId]) return prev;
+      const next = { ...prev };
+      delete next[entryId];
+      return next;
+    });
+    try {
+      const result = await setModuleBoolean(ctx, { entryId, key: fieldKey, value });
+      if (!result.ok) {
+        const msg = result.reason === 'conflict' ? t('configConflict') : t('configSaveFailed');
+        setFieldErrors((prev) => ({ ...prev, [entryId]: msg }));
+      }
+    } finally {
+      setBusyFields((prev) => {
+        if (!prev.has(rowKey)) return prev;
+        const next = new Set(prev);
+        next.delete(rowKey);
+        return next;
+      });
     }
   }, [ctx, t]);
 
@@ -172,7 +199,19 @@ export function SuiteSettingsSection({
       return <p className="dbe-body-note" role="status">{t('configLoading')}</p>;
     }
     if (suiteState.configError) {
-      return <p className="dbe-body-note" role="alert">{t('configUnavailable')}</p>;
+      return (
+        <div className="dbe-body-note" role="alert">
+          <span>{t('configUnavailable')}</span>{' '}
+          <button
+            type="button"
+            className="dbe-retry-btn"
+            disabled={suiteState.configLoading}
+            onClick={() => { void refreshModuleConfig(ctx, { force: true }); }}
+          >
+            {t('retry')}
+          </button>
+        </div>
+      );
     }
     if (suiteState.configAvailable === false) {
       return <p className="dbe-body-note">{t('configUnavailable')}</p>;
@@ -184,11 +223,12 @@ export function SuiteSettingsSection({
       return <p className="dbe-body-note">{t('noToggleableFields')}</p>;
     }
 
+    const cardError = fieldErrors[entryId] || '';
     return (
       <div className="dbe-fields">
         {fields.map((field) => {
           const rowKey = `${entryId}:${field.key}`;
-          const busy = busyField === rowKey;
+          const busy = busyFields.has(rowKey);
           return (
             <label key={field.key} className="dbe-field" data-busy={busy}>
               <span className="dbe-field-text">
@@ -206,7 +246,7 @@ export function SuiteSettingsSection({
             </label>
           );
         })}
-        {fieldError ? <p className="dbe-body-note" role="alert">{fieldError}</p> : null}
+        {cardError ? <p className="dbe-body-note" role="alert">{cardError}</p> : null}
       </div>
     );
   };

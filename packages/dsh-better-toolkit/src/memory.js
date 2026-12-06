@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, realpath, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { resolveRealWorkspacePath } from '@local/dsh-better-shared/host';
 
 const PREFS_HEADING = '## Learned Preferences';
 const INDEX_HEADING = '## Learned Rules Index';
@@ -552,7 +553,14 @@ export async function applyLearnedRule(cwd, { fileName = '', content = '', title
   const finalSummary = String(summary || meta.summary).trim();
 
   return enqueueWorkspaceWrite(root, async () => {
-    const ruleAbs = path.join(root, '.agents', 'rules', finalFileName);
+    const checked = await resolveRealWorkspacePath(root, relPath, {
+      rejectSensitive: false,
+      allowMissingLeaf: true,
+    });
+    if (!checked.ok) {
+      return { ok: false, error: checked.error };
+    }
+    const ruleAbs = checked.absPath;
     await writeAtomicText(ruleAbs, `${cleaned}\n`);
     ruleSummaryCache.delete(ruleCacheKey(ruleAbs));
 

@@ -68,7 +68,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
     publishOrchestrationCluster,
     hasPendingColdDiscovery,
     scheduleClusterRefresh,
-    clearClusterRefreshTimers,
+    disposeAll,
     resolveDebateSnapshotAcrossCluster,
     listSessionsForOrchestration,
   } = runtime;
@@ -76,6 +76,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
   const startWorkbenchAutomation = async (args, scope = ctx) => {
     if (!getCfg().enableDebate) throw new Error('debate-disabled');
     const started = await startAutomation(input => debateEngine.startDebate(input), args);
+    started?.completion?.catch?.(() => {});
     if (!started.reused) void publishOrchestrationCluster(args.sessionId, [], scope).catch(() => {});
     return started;
   };
@@ -132,11 +133,7 @@ export function apply(ctx, rawConfig, { globalDir } = {}) {
     if (typeof ctx.effect === 'function' && typeof offEvent === 'function') {
       ctx.effect(() => () => {
         offEvent();
-        clearClusterRefreshTimers();
-        debateEngine.disposeAll();
-        supervisorEngine.disposeAll();
-        lineageTracker.nodes.clear();
-        sseHub.closeAll();
+        disposeAll();
       }, 'dsh-agents-debate: session event listener');
     }
   }

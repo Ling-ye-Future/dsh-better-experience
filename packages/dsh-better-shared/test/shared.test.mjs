@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import {
@@ -12,10 +17,15 @@ import {
   detectGateToolInEvent,
   effectiveProjectionActive,
   executeSessionCommand,
+  isPathInsideRoot,
+  isSensitiveBasename,
   parseToolCallArgs,
+  readJsonBody,
   readVolatile,
+  resolveRealWorkspacePath,
   resolveSessionAgent,
 } from '../src/host.js';
+import { createSseHub } from '../src/sse.js';
 import { extractTocItems, remarkHeadingSlugs } from '../src/markdown.js';
 import { resolveWorkspaceLink } from '../src/workspace-path.js';
 
@@ -238,4 +248,136 @@ test('buildRemoteCommandExecutor, resolveComposerSessionId, togglePlanGrillModes
   const cmdOut = await executeSessionCommand(hostCtx, woken, '/grill-me');
   assert.equal(cmdOut.result.kind, 'success');
   await assert.rejects(() => executeSessionCommand(hostCtx, woken, '/reject'), /Denied/);
+});
+
+test('createSseHub runs cleanup on write failure, initial-frame throw, maxClients eviction, and closeAll', () => {
+  const hub = createSseHub({ heartbeatMs: 60_000, maxClients: 2 });
+
+  const makePair = ({ failOnWrite = false, failAfter = Infinity } = {}) => {
+    const req = new EventEmitter();
+    const res = new EventEmitter();
+    let writes = 0;
+    const frames = [];
+    let ended = false;
+    res.writeHead = () => {};
+    res.flushHeaders = () => {};
+    res.write = (chunk) => {
+      writes += 1;
+      if (failOnWrite || writes > failAfter) throw new Error('broken pipe');
+      frames.push(chunk);
+      return true;
+    };
+    res.end = () => {
+      ended = true;
+      res.writableEnded = true;
+    };
+    return { req, res, frames, isEnded: () => ended };
+  };
+
+  let closedA = 0;
+  const a = makePair({ failAfter: 1 });
+  hub.attach(a.req, a.res, {
+    sessionId: 's1',
+    initialFrames: ['data: {"init":true}\n\n'],
+    onClose: () => { closedA += 1; },
+  });
+  assert.equal(hub.size(), 1);
+  assert.equal(a.frames.length, 1);
+
+  // Trigger write error during publish -> must invoke onClose and detach listeners
+  hub.publish('s1', { kind: 'ping' });
+  assert.equal(closedA, 1);
+  assert.equal(hub.size(), 0);
+  assert.equal(a.req.listenerCount('close'), 0);
+  assert.equal(a.res.listenerCount('close'), 0);
+
+  // Initial-frame synchronous throw must clean up immediately
+  let closedBad = 0;
+  const bad = makePair({ failOnWrite: true });
+  hub.attach(bad.req, bad.res, {
+    sessionId: 's1',
+    initialFrames: ['data: {"init":true}\n\n'],
+    onClose: () => { closedBad += 1; },
+  });
+  assert.equal(closedBad, 1);
+  assert.equal(hub.size(), 0);
+
+  // maxClients=2 evicts oldest when 3rd attaches
+  let evicted = 0;
+  const c1 = makePair();
+  const c2 = makePair();
+  const c3 = makePair();
+  hub.attach(c1.req, c1.res, { sessionId: 's1', onClose: () => { evicted += 1; } });
+  hub.attach(c2.req, c2.res, { sessionId: 's2' });
+  hub.attach(c3.req, c3.res, { sessionId: 's3' });
+  assert.equal(evicted, 1);
+  assert.equal(hub.size(), 2);
+
+  hub.closeAll();
+  assert.equal(hub.size(), 0);
+  assert.equal(c2.isEnded(), true);
+  assert.equal(c3.isEnded(), true);
+});
+
+test('resolveRealWorkspacePath blocks symlink-to-sensitive-file and symlinked parent dirs on missing leaf', async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), 'dsh-shared-path-'));
+  const repo = path.join(parent, 'repo');
+  const outside = path.join(parent, 'outside');
+  await mkdir(repo, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(path.join(repo, '.env'), 'SECRET=1', 'utf8');
+  await writeFile(path.join(repo, 'notes.md'), 'hello', 'utf8');
+
+  try {
+    assert.equal(isSensitiveBasename('.env.local'), true);
+    assert.equal(isSensitiveBasename('id_ed25519'), true);
+    assert.equal(isSensitiveBasename('README.md'), false);
+    assert.equal(isPathInsideRoot(repo, path.join(repo, 'notes.md')), true);
+    assert.equal(isPathInsideRoot(repo, path.join(outside, 'x.md')), false);
+
+    const ok = await resolveRealWorkspacePath(repo, 'notes.md');
+    assert.equal(ok.ok, true);
+    assert.equal(ok.relPosix, 'notes.md');
+
+    // Symlink inside repo pointing to .env -> must be blocked after realpath
+    let symlinkCreated = false;
+    try {
+      await symlink(path.join(repo, '.env'), path.join(repo, 'innocent.txt'), 'file');
+      symlinkCreated = true;
+    } catch {
+      // Windows without Developer Mode may forbid file symlinks; try directory junction below.
+    }
+    if (symlinkCreated) {
+      const viaSymlink = await resolveRealWorkspacePath(repo, 'innocent.txt');
+      assert.equal(viaSymlink.ok, false);
+      assert.equal(viaSymlink.error, 'sensitive-file-blocked');
+    }
+
+    // Directory symlink/junction pointing outside repo -> allowMissingLeaf must block new file write
+    const rulesLink = path.join(repo, 'linked-rules');
+    let dirLinkCreated = false;
+    try {
+      await symlink(outside, rulesLink, process.platform === 'win32' ? 'junction' : 'dir');
+      dirLinkCreated = true;
+    } catch {
+      // Ignore if environment forbids symlinks/junctions.
+    }
+    if (dirLinkCreated) {
+      const writeAttempt = await resolveRealWorkspacePath(repo, 'linked-rules/new-rule.md', {
+        rejectSensitive: false,
+        allowMissingLeaf: true,
+      });
+      assert.equal(writeAttempt.ok, false);
+      assert.equal(writeAttempt.error, 'symlink-escape-blocked');
+    }
+
+    // readJsonBody 413 payload cap
+    const bigReq = Readable.from([Buffer.alloc(200, 'a')]);
+    await assert.rejects(
+      () => readJsonBody(bigReq, 64),
+      err => err?.status === 413 && err?.code === 'PAYLOAD_TOO_LARGE',
+    );
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
 });

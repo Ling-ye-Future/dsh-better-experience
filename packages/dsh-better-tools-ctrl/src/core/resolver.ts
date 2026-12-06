@@ -12,6 +12,40 @@ import {
 } from '../shared/types.js';
 import { normalizeWorkspaceKey } from '../shared/path.js';
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isForbiddenKey(key: string): boolean {
+  return FORBIDDEN_KEYS.has(key);
+}
+
+export function assertSafeKey(key: string, label: string): void {
+  if (isForbiddenKey(key)) {
+    throw new Error(`Invalid ${label}: forbidden key "${key}"`);
+  }
+}
+
+export function getOwn<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  key: string,
+): T | undefined {
+  if (!record || !key || isForbiddenKey(key)) return undefined;
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function copySafeRecord<T>(
+  source: Readonly<Record<string, T>> | undefined,
+  cloneValue: (value: T) => T = (v) => v,
+): Record<string, T> {
+  const scratch = Object.create(null) as Record<string, T>;
+  if (source) {
+    for (const key of Object.keys(source)) {
+      if (!key || isForbiddenKey(key) || !Object.hasOwn(source, key)) continue;
+      scratch[key] = cloneValue(source[key]!);
+    }
+  }
+  return { ...scratch };
+}
+
 export function emptyBucket(): ScopeRuleBucket {
   return {
     tools: {},
@@ -34,10 +68,10 @@ export function emptyRulesDocument(now = new Date().toISOString()): RulesDocumen
 export function cloneBucket(bucket?: ScopeRuleBucket): ScopeRuleBucket {
   if (!bucket) return emptyBucket();
   return {
-    tools: { ...bucket.tools },
-    mcpServers: { ...bucket.mcpServers },
-    mcpTools: { ...bucket.mcpTools },
-    skills: { ...bucket.skills },
+    tools: copySafeRecord(bucket.tools),
+    mcpServers: copySafeRecord(bucket.mcpServers),
+    mcpTools: copySafeRecord(bucket.mcpTools),
+    skills: copySafeRecord(bucket.skills),
   };
 }
 
@@ -73,11 +107,11 @@ function buildTierChain(doc: RulesDocument, target: ScopeTarget): TierEntry[] {
 
   if (target.scope === 'workspace' || target.scope === 'session') {
     const wsKey = target.workspaceKey ? normalizeWorkspaceKey(target.workspaceKey) : '';
-    if (wsKey) {
+    if (wsKey && !isForbiddenKey(wsKey)) {
       chain.push({
         origin: 'workspace',
         scopeId: wsKey,
-        bucket: doc.workspaces[wsKey],
+        bucket: getOwn(doc.workspaces, wsKey),
         isCurrent: target.scope === 'workspace',
       });
     }
@@ -86,20 +120,20 @@ function buildTierChain(doc: RulesDocument, target: ScopeTarget): TierEntry[] {
   if (target.scope === 'session') {
     const parents = target.parentSessionIds ?? [];
     for (const parentId of parents) {
-      if (!parentId || parentId === target.sessionId) continue;
+      if (!parentId || parentId === target.sessionId || isForbiddenKey(parentId)) continue;
       chain.push({
         origin: 'parent-session',
         scopeId: parentId,
-        bucket: doc.sessions[parentId],
+        bucket: getOwn(doc.sessions, parentId),
         isCurrent: false,
       });
     }
 
-    if (target.sessionId) {
+    if (target.sessionId && !isForbiddenKey(target.sessionId)) {
       chain.push({
         origin: 'session',
         scopeId: target.sessionId,
-        bucket: doc.sessions[target.sessionId],
+        bucket: getOwn(doc.sessions, target.sessionId),
         isCurrent: true,
       });
     }
@@ -114,7 +148,7 @@ function readBucketField(
   name: string,
 ): RuleValue | undefined {
   if (!bucket) return undefined;
-  const val = bucket[field][name];
+  const val = getOwn(bucket[field], name);
   return val === 'allow' || val === 'deny' ? val : undefined;
 }
 
@@ -324,36 +358,34 @@ function getOrCreateScopeBucket(
     if (!key) {
       throw new Error('workspace scope requires a non-empty workspace path');
     }
-    if (!doc.workspaces[key]) {
-      doc.workspaces[key] = emptyBucket();
+    assertSafeKey(key, 'workspace key');
+    let bucket = getOwn(doc.workspaces, key);
+    if (!bucket) {
+      bucket = emptyBucket();
+      doc.workspaces[key] = bucket;
     }
-    return { bucket: doc.workspaces[key]!, normalizedId: key };
+    return { bucket, normalizedId: key };
   }
   const sessionId = (scopeId ?? '').trim();
   if (!sessionId) {
     throw new Error('session scope requires a non-empty sessionId');
   }
-  if (!doc.sessions[sessionId]) {
-    doc.sessions[sessionId] = emptyBucket();
+  assertSafeKey(sessionId, 'sessionId');
+  let bucket = getOwn(doc.sessions, sessionId);
+  if (!bucket) {
+    bucket = emptyBucket();
+    doc.sessions[sessionId] = bucket;
   }
-  return { bucket: doc.sessions[sessionId]!, normalizedId: sessionId };
+  return { bucket, normalizedId: sessionId };
 }
 
 function cloneDocument(doc: RulesDocument, now: string): RulesDocument {
-  const workspaces: Record<string, ScopeRuleBucket> = {};
-  for (const [k, v] of Object.entries(doc.workspaces)) {
-    workspaces[k] = cloneBucket(v);
-  }
-  const sessions: Record<string, ScopeRuleBucket> = {};
-  for (const [k, v] of Object.entries(doc.sessions)) {
-    sessions[k] = cloneBucket(v);
-  }
   return {
     version: 1,
     updatedAt: now,
     global: cloneBucket(doc.global),
-    workspaces,
-    sessions,
+    workspaces: copySafeRecord(doc.workspaces, cloneBucket),
+    sessions: copySafeRecord(doc.sessions, cloneBucket),
   };
 }
 
@@ -370,6 +402,7 @@ export function applyBatchMutation(
   for (const item of items) {
     const name = item.name.trim();
     if (!name) continue;
+    assertSafeKey(name, 'capability name');
     const field = kindToBucketField(item.kind);
     if (item.state === 'inherit') {
       delete bucket[field][name];
@@ -378,9 +411,13 @@ export function applyBatchMutation(
     }
   }
 
-  // Keep workspace entry if user registered it, but prune empty session buckets automatically.
-  if (scope === 'session' && normalizedId && isBucketEmpty(bucket)) {
+  // Keep workspace entry if user registered it, but prune empty session buckets automatically
+  // and refresh session insertion order so LRU bounding preserves recently active sessions.
+  if (scope === 'session' && normalizedId) {
     delete next.sessions[normalizedId];
+    if (!isBucketEmpty(bucket)) {
+      next.sessions[normalizedId] = bucket;
+    }
   }
 
   return next;
@@ -417,22 +454,26 @@ export function resetScopeBucket(
 
   if (scope === 'workspace') {
     const key = normalizeWorkspaceKey(scopeId ?? '');
-    if (!key || !next.workspaces[key]) return next;
+    if (key) assertSafeKey(key, 'workspace key');
+    const existing = getOwn(next.workspaces, key);
+    if (!key || !existing) return next;
     if (!kind) {
       next.workspaces[key] = emptyBucket();
     } else {
-      next.workspaces[key]![kindToBucketField(kind)] = {};
+      existing[kindToBucketField(kind)] = {};
     }
     return next;
   }
 
   const sessionId = (scopeId ?? '').trim();
-  if (!sessionId || !next.sessions[sessionId]) return next;
+  if (sessionId) assertSafeKey(sessionId, 'sessionId');
+  const existing = getOwn(next.sessions, sessionId);
+  if (!sessionId || !existing) return next;
   if (!kind) {
     delete next.sessions[sessionId];
   } else {
-    next.sessions[sessionId]![kindToBucketField(kind)] = {};
-    if (isBucketEmpty(next.sessions[sessionId])) {
+    existing[kindToBucketField(kind)] = {};
+    if (isBucketEmpty(existing)) {
       delete next.sessions[sessionId];
     }
   }

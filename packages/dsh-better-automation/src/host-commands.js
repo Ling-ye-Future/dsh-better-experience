@@ -46,26 +46,28 @@ export function registerHostCommands(ctx, {
         if (input === 'reopen' || input.startsWith('reopen ')) {
           const note = input.slice('reopen'.length).trim();
           const bundle = await supervisorEngine.collectEmpiricalFeedbackBundle(sessionId, cwd);
-          const { debateId } = await debateEngine.reopenWithEmpiricalResult({
+          const reopened = await debateEngine.reopenWithEmpiricalResult({
             cwd,
             sessionId,
             userNote: note,
             ...bundle,
           });
+          reopened.completion?.catch?.(() => {});
           return {
             kind: 'success',
-            text: `已携带最新代码改动、测试记录与运行日志拉回群组 [${debateId}] 启动二轮会诊（请在右侧“更好的自动化”面板查看实时流）。`,
+            text: `已携带最新代码改动、测试记录与运行日志拉回群组 [${reopened.debateId}] 启动二轮会诊（请在右侧“更好的自动化”面板查看实时流）。`,
           };
         }
 
-        const { debateId } = await debateEngine.startDebate({
+        const started = await debateEngine.startDebate({
           sessionId,
           cwd,
           topic: input,
         });
+        started.completion?.catch?.(() => {});
         return {
           kind: 'success',
-          text: `已启动四重防误导群组探讨 [${debateId}]（阶段一：物理盲审独立立论中… 请在右侧“群聊与督导”面板实时查看与插话）。`,
+          text: `已启动四重防误导群组探讨 [${started.debateId}]（阶段一：物理盲审独立立论中… 请在右侧“群聊与督导”面板实时查看与插话）。`,
         };
       },
     });

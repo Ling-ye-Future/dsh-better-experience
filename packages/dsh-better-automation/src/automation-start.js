@@ -97,7 +97,8 @@ export function makeAutomationStartTool({ start, enabled, planning }) {
           pending.set(automationStartId, started);
         }
         try {
-          const { debateId, record } = await started;
+          const { debateId, record, completion } = await started;
+          completion?.catch?.(() => {});
           const patrol = record.patrol;
           const isBot = patrol.trigger === 'turn_end';
           return { debateId, kind: isBot ? 'bot' : 'patrol',

@@ -158,7 +158,7 @@ export async function refreshModuleConfig(ctx = null, options = {}) {
   if (typeof fetch !== 'function') return null;
   if (suiteConfigInflight) return suiteConfigInflight;
   const { force = false } = options || {};
-  if (!force && Array.isArray(suiteSnapshot.configModules)) return suiteSnapshot;
+  if (!force && !suiteSnapshot.configError && Array.isArray(suiteSnapshot.configModules)) return suiteSnapshot;
 
   emitSuiteSnapshot({ ...suiteSnapshot, configLoading: true, configError: '' });
 
@@ -212,10 +212,9 @@ export async function setModuleBoolean(ctx, input) {
     const conflict = /settings-conflict/.test(message) || err?.code === 'SETTINGS_CONFLICT';
     if (conflict) {
       await refreshModuleConfig(ctx, { force: true });
-      return { ok: false, reason: 'conflict' };
+      return { ok: false, reason: 'conflict', message: message || 'settings-conflict' };
     }
-    emitConfigError(message || 'Request failed');
-    return { ok: false, reason: 'error' };
+    return { ok: false, reason: 'error', message: message || 'Request failed' };
   }
 }
 
@@ -240,7 +239,8 @@ export async function refreshSuiteStatus(ctx = null, options = {}) {
 
   suiteInflight = (async () => {
     try {
-      const res = await fetch(resolveHostApiUrl(ctx, 'better-experience/api/status'), {
+      const statusPath = force ? 'better-experience/api/status?force=1' : 'better-experience/api/status';
+      const res = await fetch(resolveHostApiUrl(ctx, statusPath), {
         credentials: 'same-origin',
       });
       const data = await res.json().catch(() => ({}));

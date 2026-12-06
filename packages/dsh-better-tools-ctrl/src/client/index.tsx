@@ -15,7 +15,11 @@ import {
   type UiLang,
 } from './i18n.js';
 import stylesCss from './styles.css';
-import { CapabilityPanel, resolveGroupOpen } from './components/CapabilityPanel.js';
+import {
+  CapabilityPanel,
+  resolveEffectiveWorkspace,
+  resolveGroupOpen,
+} from './components/CapabilityPanel.js';
 import { SettingsSection } from './components/SettingsSection.js';
 import { TriStateControl } from './components/TriStateControl.js';
 import { registerSidebarBridge, SIDEBAR_TAB_ID } from './sidebar-bridge.js';
@@ -162,6 +166,7 @@ export function apply(ctx: ClientContextLike): void {
 export {
   CapabilityPanel,
   createControlApiClient,
+  resolveEffectiveWorkspace,
   resolveGroupOpen,
   detectUiLang,
   LOCALE_NAMESPACE,

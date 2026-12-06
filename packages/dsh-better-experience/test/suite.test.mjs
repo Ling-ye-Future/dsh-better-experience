@@ -527,6 +527,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
     },
     AbortController,
     AbortSignal,
+    URL,
     console,
   };
   vm.runInNewContext(clientCode, sandbox);
@@ -853,4 +854,248 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
   assert.equal(concurrentMath, firstMath);
   assert.equal(await exportsObj.loadSharedPreviewChunkV1('math'), firstMath);
   assert.deepEqual(chunkRequests, ['./client.math.js']);
+});
+
+test('Phase 1 fixes: status ?force=1 bypasses cache, setModuleBoolean does not poison configError, refreshModuleConfig recovers from configError, and settings card renders retry button', async () => {
+  // 1. Host /better-experience/api/status honors ?force=1 (GET) and body.force (POST)
+  invalidateSuiteStatusCache();
+  let statusHandler = null;
+  const mockCtx = {
+    loader: {
+      entries: () => [
+        { disabled: false, options: { id: 'exp-better-plan', name: '@local/dsh-better-plan' } },
+      ],
+    },
+    connection: { admit: () => ({ peer: {} }) },
+    webServer: {
+      register(route) {
+        if (route.path === '/better-experience/api/status') statusHandler = route.handler;
+        return () => {};
+      },
+    },
+    effect(fn) { fn(); },
+    inject(_deps, fn) { fn(mockCtx); },
+  };
+  applyHost(mockCtx, {});
+  assert.equal(typeof statusHandler, 'function');
+
+  // Prime cache with a synthetic cached entry via inspectSuiteEntriesAsync
+  const entries = [...mockCtx.loader.entries()];
+  const primed = await inspectSuiteEntriesAsync(entries, {
+    readFileFn: async () => JSON.stringify({ version: '0.0.1-stale' }),
+    now: Date.now(),
+    ttlMs: 60_000,
+  });
+  assert.equal(primed.find(m => m.packageName === '@local/dsh-better-plan')?.version, '0.0.1-stale');
+
+  // Normal GET hits cache
+  let resBody = '';
+  await statusHandler(
+    { method: 'GET', url: '/better-experience/api/status', headers: {} },
+    { writeHead() {}, end(s) { resBody = s ?? ''; } },
+  );
+  assert.equal(
+    JSON.parse(resBody).modules.find(m => m.packageName === '@local/dsh-better-plan')?.version,
+    '0.0.1-stale',
+  );
+
+  // GET with ?force=1 bypasses cache and reads real workspace version
+  resBody = '';
+  await statusHandler(
+    { method: 'GET', url: '/better-experience/api/status?force=1', headers: {} },
+    { writeHead() {}, end(s) { resBody = s ?? ''; } },
+  );
+  assert.notEqual(
+    JSON.parse(resBody).modules.find(m => m.packageName === '@local/dsh-better-plan')?.version,
+    '0.0.1-stale',
+  );
+
+  // Re-prime stale cache, then verify POST { force: true } bypasses cache
+  await inspectSuiteEntriesAsync(entries, {
+    readFileFn: async () => JSON.stringify({ version: '0.0.2-stale' }),
+    now: Date.now(),
+    ttlMs: 60_000,
+  });
+  resBody = '';
+  await statusHandler(
+    {
+      method: 'POST',
+      url: '/better-experience/api/status',
+      headers: {},
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({ force: true }));
+      },
+    },
+    { writeHead() {}, end(s) { resBody = s ?? ''; } },
+  );
+  assert.notEqual(
+    JSON.parse(resBody).modules.find(m => m.packageName === '@local/dsh-better-plan')?.version,
+    '0.0.2-stale',
+  );
+  invalidateSuiteStatusCache();
+
+  // 2. Client store + UI fixes in built bundle
+  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  let captured;
+  const fetchCalls = [];
+  let nextFetchImpl = async () => ({ ok: true, status: 200, async json() { return { ok: true }; } });
+  const sandbox = {
+    window: {
+      location: { href: 'http://127.0.0.1:4321/' },
+      __ModuleLoader__: { load(spec) { captured = spec; } },
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+    },
+    fetch: async (url, init) => {
+      fetchCalls.push({ url: String(url), method: init?.method || 'GET' });
+      return nextFetchImpl(url, init);
+    },
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    AbortController,
+    AbortSignal,
+    URL,
+    console,
+  };
+  vm.runInNewContext(clientCode, sandbox);
+  const exportsObj = captured.factory((modName) => {
+    if (modName === 'react') return React;
+    if (modName === 'react/jsx-runtime') {
+      return {
+        jsx: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        jsxs: (type, props, key) => React.createElement(type, key !== undefined ? { ...props, key } : props),
+        Fragment: React.Fragment,
+      };
+    }
+    throw new Error(`Unexpected module require: ${modName}`);
+  });
+
+  exportsObj.resetSuiteStatusStore();
+
+  // 2a. refreshSuiteStatus(ctx, { force: true }) appends ?force=1
+  nextFetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        config: { showSettingsOverview: true, showComposerHub: true },
+        modules: SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
+      };
+    },
+  });
+  await exportsObj.refreshSuiteStatus(null, { force: false });
+  assert.match(fetchCalls[fetchCalls.length - 1].url, /\/better-experience\/api\/status$/);
+  await exportsObj.refreshSuiteStatus(null, { force: true });
+  assert.match(fetchCalls[fetchCalls.length - 1].url, /\/better-experience\/api\/status\?force=1$/);
+
+  // 2b. Load module config successfully, then simulate a non-conflict write error in setModuleBoolean
+  nextFetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        available: true,
+        modules: [
+          {
+            entryId: 'exp-better-plan',
+            ns: 'exp-better-plan',
+            revision: 1,
+            writable: true,
+            fields: [{ key: 'enableGrill', path: ['enableGrill'], description: 'Enable grill', value: true }],
+          },
+          {
+            entryId: 'exp-better-git',
+            ns: 'exp-better-git',
+            revision: 1,
+            writable: true,
+            fields: [{ key: 'privacyCheckBeforeCommit', path: ['privacyCheckBeforeCommit'], description: 'Privacy', value: true }],
+          },
+        ],
+      };
+    },
+  });
+  await exportsObj.refreshModuleConfig(null);
+
+  nextFetchImpl = async () => ({
+    ok: false,
+    status: 500,
+    async json() { return { ok: false, error: 'disk-write-failed' }; },
+  });
+  const writeErr = await exportsObj.setModuleBoolean(null, {
+    entryId: 'exp-better-plan',
+    key: 'enableGrill',
+    value: false,
+  });
+  assert.equal(writeErr.ok, false);
+  assert.equal(writeErr.reason, 'error');
+  assert.match(writeErr.message, /disk-write-failed/);
+
+  // Other card MUST still render its switches (global configError must NOT be poisoned!)
+  const afterWriteErrHtml = renderToStaticMarkup(
+    React.createElement(exportsObj.SuiteSettingsSection, {
+      initialModules: SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
+      initialExpanded: { 'exp-better-git': true },
+    }),
+  );
+  assert.match(afterWriteErrHtml, /role="switch"/);
+  assert.doesNotMatch(afterWriteErrHtml, /无法读取该模块的可调节项/);
+
+  // 2c. When refreshModuleConfig itself fails, expanded card shows Retry button, and subsequent refreshModuleConfig(ctx) WITHOUT force recovers
+  nextFetchImpl = async () => ({
+    ok: false,
+    status: 503,
+    async json() { return { ok: false, error: 'settings-offline' }; },
+  });
+  await exportsObj.refreshModuleConfig(null, { force: true });
+  const configErrCardHtml = renderToStaticMarkup(
+    React.createElement(exportsObj.SuiteSettingsSection, {
+      initialModules: SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
+      initialExpanded: { 'exp-better-plan': true },
+    }),
+  );
+  assert.match(configErrCardHtml, /无法读取该模块的可调节项/);
+  assert.match(configErrCardHtml, /class="dbe-retry-btn"/);
+  assert.match(configErrCardHtml, />重试</);
+
+  const callsBeforeRecover = fetchCalls.length;
+  nextFetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        available: true,
+        modules: [
+          {
+            entryId: 'exp-better-plan',
+            ns: 'exp-better-plan',
+            revision: 2,
+            writable: true,
+            fields: [{ key: 'enableGrill', path: ['enableGrill'], description: 'Enable grill', value: true }],
+          },
+        ],
+      };
+    },
+  });
+  await exportsObj.refreshModuleConfig(null);
+  assert.equal(fetchCalls.length, callsBeforeRecover + 1, 'refreshModuleConfig must re-fetch when configError is truthy even without force:true');
+  const recoveredHtml = renderToStaticMarkup(
+    React.createElement(exportsObj.SuiteSettingsSection, {
+      initialModules: SUITE_MODULES.map(m => ({ ...m, state: 'bundled' })),
+      initialExpanded: { 'exp-better-plan': true },
+    }),
+  );
+  assert.match(recoveredHtml, /role="switch"/);
+  assert.doesNotMatch(recoveredHtml, /无法读取该模块的可调节项/);
+
+  // 2d. SuiteComposerHub imports refreshSuiteStatus (no ReferenceError in source/bundle)
+  const hubSource = await readFile(path.join(pkgRoot, 'src', 'SuiteComposerHub.jsx'), 'utf8');
+  assert.match(hubSource, /import\s*\{[^}]*\brefreshSuiteStatus\b[^}]*\}\s*from\s*'\.\/suite-status-store\.js'/);
 });

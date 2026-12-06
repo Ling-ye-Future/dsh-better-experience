@@ -150,3 +150,47 @@ test('computes disabled sets accurately and supports batch/reset operations', ()
   assert.equal(afterReset.allDisabledTools.size, 0);
   assert.equal(afterReset.disabledSkills.size, 0);
 });
+
+test('rejects prototype-polluting keys in mutations and ignores them safely during resolution', () => {
+  const doc = emptyRulesDocument();
+  for (const badKey of ['__proto__', 'constructor', 'prototype']) {
+    assert.throws(
+      () => applyRuleMutation(doc, 'global', undefined, 'tool', badKey, 'deny'),
+      /forbidden key/i,
+    );
+    assert.throws(
+      () => applyRuleMutation(doc, 'workspace', badKey, 'tool', 'bash', 'deny'),
+      /forbidden key/i,
+    );
+    assert.throws(
+      () => applyRuleMutation(doc, 'session', badKey, 'tool', 'bash', 'deny'),
+      /forbidden key/i,
+    );
+    assert.throws(
+      () => resetScopeBucket(doc, 'workspace', badKey),
+      /forbidden key/i,
+    );
+    assert.throws(
+      () => resetScopeBucket(doc, 'session', badKey),
+      /forbidden key/i,
+    );
+
+    const resolved = resolveTool(
+      doc,
+      { scope: 'session', workspaceKey: badKey, sessionId: badKey },
+      badKey,
+    );
+    assert.deepEqual(resolved, {
+      effective: true,
+      localState: 'inherit',
+      origin: 'default',
+    });
+  }
+
+  // Prototype methods like toString must never resolve as rules
+  assert.equal(
+    resolveTool(doc, { scope: 'session', workspaceKey: '/repo/a', sessionId: 's1' }, 'toString').origin,
+    'default',
+  );
+  assert.equal(Object.prototype.bash, undefined);
+});

@@ -153,10 +153,13 @@ export class SupervisorEngine {
     this.maxSessions = Math.max(16, Number(maxSessions) || 256);
     /** sessionId -> supervision state */
     this.sessions = new Map();
+    /** sessionId -> serialized event processing promise chain */
+    this.eventQueues = new Map();
   }
 
   disposeAll() {
     this.sessions.clear();
+    this.eventQueues.clear();
   }
 
   emit(sessionId, type, data) {
@@ -192,6 +195,7 @@ export class SupervisorEngine {
         pendingPromptWarnings: [],
         consecutiveFailureTurns: 0,
         auditing: false,
+        pendingUrgentAudit: null,
         turnBuffer: this.#freshTurnBuffer(null),
       };
       this.sessions.set(sessionId, st);
@@ -306,16 +310,34 @@ export class SupervisorEngine {
 
   /**
    * Handle live `session/event` emissions from DSH host.
+   * Serialized per `sessionId` so rapid `turn/start`/`tool/call`/`turn/end`
+   * events cannot race on `st.turnBuffer`.
    */
-  async handleSessionEvent(session, event) {
-    if (!session || !event || isSubagentSession(session)) return;
+  handleSessionEvent(session, event) {
+    if (!session || !event || isSubagentSession(session)) return Promise.resolve();
     const evType = event.type;
     if (evType !== 'turn/start' && evType !== 'tool/call' && evType !== 'tool/result' && evType !== 'turn/end') {
-      return;
+      return Promise.resolve();
     }
     const sessionId = session?.header?.id;
-    if (!sessionId || !this.isSessionSupervised(sessionId)) return;
+    if (!sessionId || !this.isSessionSupervised(sessionId)) return Promise.resolve();
 
+    const prev = this.eventQueues.get(sessionId) ?? Promise.resolve();
+    const run = () => this.#processSessionEvent(session, event, sessionId);
+    const next = prev.then(run, run);
+    const settled = next.then(() => undefined, () => undefined);
+    this.eventQueues.set(sessionId, settled);
+    settled.finally(() => {
+      if (this.eventQueues.get(sessionId) === settled) {
+        this.eventQueues.delete(sessionId);
+      }
+    });
+    return next;
+  }
+
+  async #processSessionEvent(session, event, sessionId) {
+    if (!this.isSessionSupervised(sessionId)) return;
+    const evType = event.type;
     const st = this.#ensureState(sessionId);
 
     if (evType === 'turn/start') {
@@ -368,14 +390,14 @@ export class SupervisorEngine {
               cwd,
               trigger: 'immutable-path-guard',
               urgentImmutableHits: hits,
-            });
+            })?.catch?.(() => {});
             return;
           }
         }
 
         if (st.turnBuffer.stepsSinceCheckpoint >= interval) {
           st.turnBuffer.stepsSinceCheckpoint = 0;
-          void this.auditNow(sessionId, { cwd, trigger: 'step-checkpoint' });
+          void this.auditNow(sessionId, { cwd, trigger: 'step-checkpoint' })?.catch?.(() => {});
         }
       }
       return;
@@ -417,7 +439,20 @@ export class SupervisorEngine {
     urgentImmutableHits = [],
   } = {}) {
     const st = this.#ensureState(sessionId);
-    if (st.auditing && urgentImmutableHits.length === 0) {
+    if (st.auditing) {
+      if (urgentImmutableHits.length > 0) {
+        const mergedHits = new Set([
+          ...(st.pendingUrgentAudit?.urgentImmutableHits || []),
+          ...urgentImmutableHits,
+        ]);
+        st.pendingUrgentAudit = {
+          cwd: explicitCwd || st.pendingUrgentAudit?.cwd || '',
+          trigger,
+          turn: turn ?? st.pendingUrgentAudit?.turn ?? null,
+          turnEndReason,
+          urgentImmutableHits: [...mergedHits],
+        };
+      }
       return st.lastAudit;
     }
 
@@ -426,7 +461,10 @@ export class SupervisorEngine {
 
     try {
       const cwd = explicitCwd || (await this.resolveSessionCwd?.(sessionId)) || '';
-      const settings = await readGlobalSettings({ globalDir: this.globalDir });
+      const settings = await readGlobalSettings({
+        globalDir: this.globalDir,
+        defaultStepAuditInterval: this.readDefaultStepAuditInterval?.(),
+      });
       const contract = (cwd ? await readActiveContract(cwd) : null) ?? normalizeSupervisionContract({});
 
       const gitDiff = cwd ? await inspectGitDiff(cwd) : { ok: false, changedPaths: [], content: '' };
@@ -587,6 +625,11 @@ export class SupervisorEngine {
     } finally {
       st.auditing = false;
       this.emit(sessionId, 'supervise/state', { status: this.getSessionStatus(sessionId) });
+      const pendingUrgent = st.pendingUrgentAudit;
+      if (pendingUrgent && this.sessions.get(sessionId) === st) {
+        st.pendingUrgentAudit = null;
+        void this.auditNow(sessionId, pendingUrgent)?.catch?.(() => {});
+      }
     }
   }
 

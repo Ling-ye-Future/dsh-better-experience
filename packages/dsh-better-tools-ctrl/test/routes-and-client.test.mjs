@@ -50,21 +50,30 @@ function loadClientBundle(extraSandbox = {}) {
   return { exports: captured.factory(requireClient), sandbox };
 }
 
-function createMockRequest(method, subPath, body, headers = {}) {
-  const payload = body !== undefined ? JSON.stringify(body) : '';
+function createRawMockRequest(method, subPath, rawPayload = '', headers = {}) {
+  const buf = rawPayload ? Buffer.from(rawPayload, 'utf8') : null;
+  let paused = false;
   return {
     method,
     url: `${API_PREFIX}${subPath}`,
     headers: { host: '127.0.0.1:3000', ...headers },
-    on(event, listener) {
-      if (event === 'data' && payload) {
-        listener(Buffer.from(payload, 'utf8'));
-      }
-      if (event === 'end') {
-        listener();
+    get paused() {
+      return paused;
+    },
+    pause() {
+      paused = true;
+    },
+    async *[Symbol.asyncIterator]() {
+      if (buf) {
+        yield buf;
       }
     },
   };
+}
+
+function createMockRequest(method, subPath, body, headers = {}) {
+  const payload = body !== undefined ? JSON.stringify(body) : '';
+  return createRawMockRequest(method, subPath, payload, headers);
 }
 
 async function invoke(handler, req) {
@@ -155,15 +164,41 @@ test('HTTP API routes enforce checkAdmission and serve state/rule/batch/workspac
   }));
   assert.equal(imp.status, 200);
   assert.equal(store.getDocument().global.tools.read_file, 'allow');
+
+  // 4. Prototype-key injection in /import is rejected with 400
+  const protoImport = await invoke(
+    handler,
+    createRawMockRequest(
+      'POST',
+      '/import',
+      '{"version":1,"workspaces":{"__proto__":{"tools":{"read_file":"deny"}}}}',
+    ),
+  );
+  assert.equal(protoImport.status, 400);
+  assert.match(protoImport.body.error, /forbidden key/i);
+  assert.equal(store.getDocument().global.tools.read_file, 'allow');
+
+  // 5. Oversized payload (> 1 MiB) is rejected with 413 and pauses request stream
+  const hugePayload = JSON.stringify({
+    version: 1,
+    global: { tools: { big: 'a'.repeat(1024 * 1024 + 64) } },
+  });
+  const hugeReq = createRawMockRequest('POST', '/import', hugePayload);
+  const tooLarge = await invoke(handler, hugeReq);
+  assert.equal(tooLarge.status, 413);
+  assert.equal(hugeReq.paused, true);
 });
 
-test('registerControlRoutes works safely under strict Cordis proxy and injects webServer + connection', (t) => {
+test('registerControlRoutes works safely under strict Cordis proxy and binds disposer via webCtx.effect', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-better-tools-ctrl-proxy-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const store = new RulesStore(join(dir, 'rules.json'));
   const registeredRoutes = [];
   const injectedDeps = [];
+  const webEffects = [];
+  let routeDisposed = 0;
+  let injectCallbackReturn;
 
   const makeStrictProxy = (target, forbiddenProps) => new Proxy(target, {
     get(obj, prop, receiver) {
@@ -174,13 +209,15 @@ test('registerControlRoutes works safely under strict Cordis proxy and injects w
     },
   });
 
-  const hostBase = {
+  const webCtx = {
     get(name) {
       if (name === 'webServer') {
         return {
           register(spec) {
             registeredRoutes.push(spec.path);
-            return () => { /* noop */ };
+            return () => {
+              routeDisposed += 1;
+            };
           },
         };
       }
@@ -190,11 +227,21 @@ test('registerControlRoutes works safely under strict Cordis proxy and injects w
       return undefined;
     },
     on: () => () => { /* noop */ },
+    effect(factory, label) {
+      webEffects.push({ factory, label });
+    },
+  };
+
+  const hostBase = {
+    get(name) {
+      return webCtx.get(name);
+    },
+    on: () => () => { /* noop */ },
     effect: () => { /* noop */ },
     inject(deps, cb) {
       injectedDeps.push(deps);
       if (deps.includes('webServer') && deps.includes('connection')) {
-        return cb(hostBase);
+        injectCallbackReturn = cb(webCtx);
       }
       return undefined;
     },
@@ -205,6 +252,14 @@ test('registerControlRoutes works safely under strict Cordis proxy and injects w
   assert.doesNotThrow(() => registerControlRoutes(strictHost, store, enforcer));
   assert.deepEqual(registeredRoutes, [API_PREFIX]);
   assert.deepEqual(injectedDeps, [['webServer', 'connection']]);
+  assert.equal(injectCallbackReturn, undefined, 'inject callback must bind disposer via webCtx.effect instead of returning it');
+  assert.equal(webEffects.length, 1);
+  assert.equal(webEffects[0].label, 'dsh-better-tools-ctrl: routes');
+  const cleanup = webEffects[0].factory();
+  assert.equal(typeof cleanup, 'function');
+  assert.equal(routeDisposed, 0);
+  cleanup();
+  assert.equal(routeDisposed, 1);
 });
 
 test('built client bundle handles betterSidebar priority, native fallback, locale detection, shared URL resolution, and SSR', async () => {
@@ -501,4 +556,72 @@ test('built client bundle handles betterSidebar priority, native fallback, local
   // The sidebar keeps its current look: no settings-only hooks leak into it.
   assert.doesNotMatch(sidebarHtml, /dtc-ws-name/);
   assert.doesNotMatch(sidebarHtml, /dtc-settings-grid/);
+
+  // 7. resolveEffectiveWorkspace prevents stale workspace fallback on session switch
+  assert.equal(
+    client.resolveEffectiveWorkspace('/workspace/b', 'sess-2', { sessionId: 'sess-1', workspaceKey: '/workspace/a' }),
+    '/workspace/b',
+  );
+  assert.equal(
+    client.resolveEffectiveWorkspace(undefined, 'sess-2', { sessionId: 'sess-1', workspaceKey: '/workspace/a' }),
+    undefined,
+  );
+  assert.equal(
+    client.resolveEffectiveWorkspace(undefined, 'sess-1', { sessionId: 'sess-1', workspaceKey: '/workspace/a' }),
+    '/workspace/a',
+  );
+  assert.equal(
+    client.resolveEffectiveWorkspace(undefined, undefined, { sessionId: 'sess-1', workspaceKey: '/workspace/a' }),
+    undefined,
+  );
+});
+
+test('client API handles non-JSON 502/504 and malformed 200 error bodies cleanly without SyntaxError', async () => {
+  let mockResponse = {
+    ok: false,
+    status: 502,
+    text: async () => '<html><body><h1>502 Bad Gateway</h1></body></html>',
+  };
+  const { exports: client } = loadClientBundle({
+    fetch: async () => mockResponse,
+  });
+  const api = client.createControlApiClient(undefined, 'http://127.0.0.1:3000/api/dsh-better-tools-ctrl');
+
+  await assert.rejects(
+    () => api.getState({ scope: 'global' }),
+    (err) => {
+      assert.equal(err instanceof SyntaxError, false);
+      assert.match(err.message, /^HTTP 502:/);
+      assert.match(err.message, /502 Bad Gateway/);
+      return true;
+    },
+  );
+
+  mockResponse = {
+    ok: false,
+    status: 504,
+    text: async () => 'Gateway Timeout',
+  };
+  await assert.rejects(
+    () => api.getState({ scope: 'global' }),
+    (err) => {
+      assert.equal(err instanceof SyntaxError, false);
+      assert.equal(err.message, 'HTTP 504: Gateway Timeout');
+      return true;
+    },
+  );
+
+  mockResponse = {
+    ok: true,
+    status: 200,
+    text: async () => '<html>unexpected proxy page</html>',
+  };
+  await assert.rejects(
+    () => api.getState({ scope: 'global' }),
+    (err) => {
+      assert.equal(err instanceof SyntaxError, false);
+      assert.equal(err.message, 'Invalid JSON response (HTTP 200)');
+      return true;
+    },
+  );
 });

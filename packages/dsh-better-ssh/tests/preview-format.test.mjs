@@ -769,7 +769,7 @@ test('empty files: text passes, binary formats are refused', async t => {
   }
 });
 
-test('richViewerActive preserves YAML frontmatter, mermaid fences, slide comments, clean URLs, and interactive HTML while rewriting authorized relative links', async t => {
+test('richViewerActive preserves rich Markdown features while still sanitizing remote HTML strictly', async t => {
   const dir = await workspace(t);
   const richMd = [
     '---',
@@ -811,12 +811,18 @@ test('richViewerActive preserves YAML frontmatter, mermaid fences, slide comment
   await writeFile(join(dir, 'ctrl.md'), 'bad\x07control\n', 'utf8');
   await rejects(() => preparePreviewFile(join(dir, 'ctrl.md'), 'markdown', PORT, { richViewerActive: true }), 'binary');
 
-  // Interactive HTML passes through byte-identical in richViewerActive mode, while NUL/invalid UTF-8 is rejected.
-  const richHtml = '<!doctype html><html><head><style>body{margin:0}</style></head><body><svg><circle r="5"/></svg><canvas id="c"></canvas><script>const x = 1;</script></body></html>';
+  // Remote HTML MUST ALWAYS be sanitized even when richViewerActive is true (blocking arbitrary script execution).
+  const richHtml = '<!doctype html><html><head><style>body{background:url(https://evil.example/a)}</style></head><body onload="alert(1)"><p>Safe body</p><svg><script>alert(2)</script></svg><canvas id="c"></canvas><script>fetch("https://evil.example")</script></body></html>';
   const htmlFile = join(dir, 'app.html');
   await writeFile(htmlFile, richHtml, 'utf8');
   await preparePreviewFile(htmlFile, classifyPreview('/srv/work/app.html'), PORT, { richViewerActive: true });
-  assert.equal(await readFile(htmlFile, 'utf8'), richHtml);
+  const sanitizedHtml = await readFile(htmlFile, 'utf8');
+  assert.doesNotMatch(sanitizedHtml, /<\s*script/iu);
+  assert.doesNotMatch(sanitizedHtml, /<\s*svg/iu);
+  assert.doesNotMatch(sanitizedHtml, /<\s*canvas/iu);
+  assert.doesNotMatch(sanitizedHtml, /onload|evil\.example|fetch\(/iu);
+  assert.match(sanitizedHtml, /<p>Safe body<\/p>/u);
+  assert.ok(cspOf(sanitizedHtml).includes("script-src 'none'"));
 
   await writeFile(join(dir, 'bad.html'), Buffer.from([0x3c, 0xff, 0xfe]));
   await rejects(() => preparePreviewFile(join(dir, 'bad.html'), 'html', PORT, { richViewerActive: true }), 'binary');

@@ -6,6 +6,7 @@ declare module '*.css' {
 declare module '@local/dsh-better-shared/host' {
   export function readService<T = unknown>(ctx: unknown, name: string): T | undefined;
   export function checkAdmission(connection: unknown, req: unknown): number | undefined;
+  export function readJsonBody(req: unknown, maxBytes?: number): Promise<unknown>;
   export function sendJson(res: { writeHead(status: number, headers: Record<string, string>): void; end(body?: string): void }, status: number, payload: unknown): void;
 }
 

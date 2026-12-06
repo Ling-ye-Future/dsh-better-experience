@@ -575,7 +575,7 @@ test('built client registers Walkthrough tab, auto-opens it via SSE, and dedupli
 
   // 1. SSE walkthrough/created updates the shared store AND auto-opens the Walkthrough sidebar tab.
   assert.equal(eventSources.length, 1);
-  assert.match(eventSources[0].url, /\/better-plan\/api\/stream$/);
+  assert.match(eventSources[0].url, /\/better-plan\/api\/stream\?sessionId=s-1$/);
   eventSources[0].emit('message', {
     type: 'walkthrough/created',
     sessionId: 's-1',

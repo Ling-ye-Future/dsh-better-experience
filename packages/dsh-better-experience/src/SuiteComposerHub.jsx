@@ -10,7 +10,7 @@ import {
   subscribeDocumentVisibility,
   togglePlanGrillModes,
 } from '@local/dsh-better-shared/client';
-import { getSuiteSnapshot, subscribeSuiteStore } from './suite-status-store.js';
+import { getSuiteSnapshot, refreshSuiteStatus, subscribeSuiteStore } from './suite-status-store.js';
 import { COMBINED_CSS, PLUGIN_ID, createTranslator } from './suite-ui.js';
 
 function BoltIcon() {

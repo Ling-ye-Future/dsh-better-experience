@@ -148,17 +148,27 @@ export function BoostCapsuleControl(props) {
   const [showCapsuleInConfig, setShowCapsuleInConfig] = useState(true);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
 
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
 
+  useEffect(() => {
+    refreshSeqRef.current += 1;
+    setFallbackBoost({ active: false, pending: false });
+  }, [sessionId]);
+
   const refreshState = useCallback(async () => {
     if (!sessionId || typeof fetch !== 'function') return;
+    const reqSeq = ++refreshSeqRef.current;
+    const reqSessionId = sessionId;
     try {
-      const data = await callToolkitRpc({ action: 'boost-state', sessionId }, rpcUrl);
-      if (!mountedRef.current) return;
+      const data = await callToolkitRpc({ action: 'boost-state', sessionId: reqSessionId }, rpcUrl);
+      if (!mountedRef.current || refreshSeqRef.current !== reqSeq || activeSessionRef.current !== reqSessionId) return;
       if (data.config) {
         if (typeof data.config.enableBoost === 'boolean') {
           setEnabledInConfig(data.config.enableBoost);
@@ -177,16 +187,25 @@ export function BoostCapsuleControl(props) {
 
   useEffect(() => {
     if (!sessionId || hubActive) return undefined;
-    void refreshState();
+    let cancelled = false;
+    const poll = () => { if (!cancelled) void refreshState(); };
+    poll();
     if (hasLiveProjection || typeof window === 'undefined' || typeof window.setInterval !== 'function') {
-      return undefined;
+      return () => {
+        cancelled = true;
+        refreshSeqRef.current += 1;
+      };
     }
     const timer = window.setInterval(() => {
       if (isDocumentVisible()) {
-        void refreshState();
+        poll();
       }
     }, 3500);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      refreshSeqRef.current += 1;
+      window.clearInterval(timer);
+    };
   }, [sessionId, hubActive, hasLiveProjection, refreshState]);
 
   if (hubActive || !sessionId || !enabledInConfig || !showCapsuleInConfig) return null;
@@ -313,6 +332,7 @@ export function ToolkitSidebarPanel({
   rpcUrl,
   streamUrl,
   contexts = [],
+  visible = true,
   t: rawT,
 }) {
   const sessionId = propSessionId ?? scope?.sessionId;
@@ -352,6 +372,11 @@ export function ToolkitSidebarPanel({
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
   const mountedRef = useRef(true);
+  const panelRef = useRef(null);
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
+  const overviewSeqRef = useRef(0);
+  const catalogSeqRef = useRef(0);
   const diffReqSeqRef = useRef(0);
   const catalogFetchRef = useRef({ sessionId: '', loaded: false, inFlight: false });
   const overviewInFlightRef = useRef(null);
@@ -367,10 +392,12 @@ export function ToolkitSidebarPanel({
     if (overviewInFlightRef.current?.sessionId === sessionId) {
       return overviewInFlightRef.current.promise;
     }
+    const reqSeq = ++overviewSeqRef.current;
+    const reqSessionId = sessionId;
     const promise = (async () => {
       try {
-        const data = await callToolkitRpc({ action: 'overview', sessionId }, rpcUrl);
-        if (!mountedRef.current) return;
+        const data = await callToolkitRpc({ action: 'overview', sessionId: reqSessionId }, rpcUrl);
+        if (!mountedRef.current || overviewSeqRef.current !== reqSeq || activeSessionRef.current !== reqSessionId) return;
         if (data.config) {
           setConfig((prev) => {
             const next = { ...prev, ...data.config };
@@ -398,11 +425,11 @@ export function ToolkitSidebarPanel({
             return sameJsonValue(prev, next) ? prev : next;
           });
           if (data.catalog.providersLoaded) {
-            catalogFetchRef.current = { sessionId, loaded: true, inFlight: false };
+            catalogFetchRef.current = { sessionId: reqSessionId, loaded: true, inFlight: false };
           }
         }
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && overviewSeqRef.current === reqSeq && activeSessionRef.current === reqSessionId) {
           setBanner({ error: true, text: err instanceof Error ? err.message : t('actionFailed') });
         }
       } finally {
@@ -411,7 +438,7 @@ export function ToolkitSidebarPanel({
         }
       }
     })();
-    overviewInFlightRef.current = { sessionId, promise };
+    overviewInFlightRef.current = { sessionId: reqSessionId, promise };
     return promise;
   }, [sessionId, rpcUrl, t]);
 
@@ -419,30 +446,40 @@ export function ToolkitSidebarPanel({
     if (!sessionId || typeof fetch !== 'function') return;
     const st = catalogFetchRef.current;
     if (!forceRefresh && st.sessionId === sessionId && (st.loaded || st.inFlight)) return;
-    catalogFetchRef.current = { sessionId, loaded: false, inFlight: true };
+    const reqSeq = ++catalogSeqRef.current;
+    const reqSessionId = sessionId;
+    catalogFetchRef.current = { sessionId: reqSessionId, loaded: false, inFlight: true };
     setCatalogLoading(true);
     try {
       const data = await callToolkitRpc({
         action: 'catalog-list',
-        sessionId,
+        sessionId: reqSessionId,
         ...(forceRefresh ? { forceRefresh: true } : {}),
       }, rpcUrl);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || catalogSeqRef.current !== reqSeq || activeSessionRef.current !== reqSessionId) return;
       if (data.catalog) {
         setCatalog(data.catalog);
-        catalogFetchRef.current = { sessionId, loaded: true, inFlight: false };
+        catalogFetchRef.current = { sessionId: reqSessionId, loaded: true, inFlight: false };
       } else {
-        catalogFetchRef.current = { sessionId, loaded: false, inFlight: false };
+        catalogFetchRef.current = { sessionId: reqSessionId, loaded: false, inFlight: false };
       }
     } catch {
-      catalogFetchRef.current = { sessionId, loaded: false, inFlight: false };
+      if (catalogSeqRef.current === reqSeq && activeSessionRef.current === reqSessionId) {
+        catalogFetchRef.current = { sessionId: reqSessionId, loaded: false, inFlight: false };
+      }
     } finally {
-      if (mountedRef.current) setCatalogLoading(false);
+      if (mountedRef.current && catalogSeqRef.current === reqSeq && activeSessionRef.current === reqSessionId) {
+        setCatalogLoading(false);
+      }
     }
   }, [sessionId, rpcUrl]);
 
   useEffect(() => {
+    overviewSeqRef.current += 1;
+    catalogSeqRef.current += 1;
     diffReqSeqRef.current += 1;
+    overviewInFlightRef.current = null;
+    setCatalogLoading(false);
     setExpandedDiff(null);
     setConfirmingId('');
     setConfirmingRule('');
@@ -479,10 +516,9 @@ export function ToolkitSidebarPanel({
     }
   }, []);
 
-  const activeRunId = reviewRun?.status === 'running'
-    ? reviewRun.id
-    : (memoryRun?.status === 'running' ? memoryRun.id : '');
-  const hasActiveRun = Boolean(activeRunId);
+  const activeReviewRunId = reviewRun?.status === 'running' ? reviewRun.id : '';
+  const activeMemoryRunId = memoryRun?.status === 'running' ? memoryRun.id : '';
+  const hasActiveRun = Boolean(activeReviewRunId || activeMemoryRunId);
 
   // Open SSE lazily only while a review/memory run is active, and close it once idle.
   useEffect(() => {
@@ -527,20 +563,29 @@ export function ToolkitSidebarPanel({
     };
   }, [sessionId, hasActiveRun, streamUrl, betterSidebar, applyRunUpdate]);
 
-  // Fallback poll while a direct LLM run is active ONLY when SSE is not connected.
+  // Fallback poll while direct LLM runs are active ONLY when SSE is not connected.
   useEffect(() => {
-    if (!sessionId || !activeRunId || typeof window === 'undefined') return undefined;
+    const activeIds = [activeReviewRunId, activeMemoryRunId].filter(Boolean);
+    if (!sessionId || activeIds.length === 0 || typeof window === 'undefined') return undefined;
+    let cancelled = false;
     const timer = window.setInterval(async () => {
-      if (sseConnectedRef.current) return;
-      try {
-        const res = await callToolkitRpc({ action: 'run-status', sessionId, runId: activeRunId }, rpcUrl);
-        if (res.run) applyRunUpdate(res.run);
-      } catch {
-        // Keep waiting for SSE or next tick.
-      }
+      if (cancelled || sseConnectedRef.current) return;
+      await Promise.all(activeIds.map(async (runId) => {
+        try {
+          const res = await callToolkitRpc({ action: 'run-status', sessionId, runId }, rpcUrl);
+          if (!cancelled && mountedRef.current && activeSessionRef.current === sessionId && res.run) {
+            applyRunUpdate(res.run);
+          }
+        } catch {
+          // Keep waiting for SSE or next tick.
+        }
+      }));
     }, 1200);
-    return () => window.clearInterval(timer);
-  }, [sessionId, activeRunId, rpcUrl, applyRunUpdate]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [sessionId, activeReviewRunId, activeMemoryRunId, rpcUrl, applyRunUpdate]);
 
   const allModelOptions = useMemo(
     () => buildModelOptionGroups(catalog, t('recentSessionModels')),
@@ -588,20 +633,33 @@ export function ToolkitSidebarPanel({
   useEffect(() => {
     if (!sessionId) return undefined;
     let debounceTimer = null;
+    const isPanelVisible = () => {
+      if (visible === false || !isDocumentVisible()) return false;
+      const el = panelRef.current;
+      if (!el) return true;
+      if (el.hidden || el.closest?.('[hidden]')) return false;
+      if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+      return true;
+    };
     const scheduleOverview = () => {
+      if (!isPanelVisible()) return;
       if (debounceTimer !== null) {
         clearTimeout(debounceTimer);
       }
       debounceTimer = setTimeout(() => {
         debounceTimer = null;
-        if (mountedRef.current && isDocumentVisible()) {
+        if (mountedRef.current && isPanelVisible()) {
           void loadOverview();
         }
       }, 350);
     };
-    const onFocus = () => { scheduleOverview(); };
+    const onFocus = () => {
+      if (isPanelVisible()) {
+        scheduleOverview();
+      }
+    };
     const onVisibility = () => {
-      if (isDocumentVisible()) {
+      if (isPanelVisible()) {
         scheduleOverview();
       }
     };
@@ -619,7 +677,7 @@ export function ToolkitSidebarPanel({
       }
       unsubVis();
     };
-  }, [sessionId, loadOverview]);
+  }, [sessionId, visible, loadOverview]);
 
   const dispatchSlash = async (commandLine, successText) => {
     if (!sessionId || busy) return;
@@ -864,11 +922,11 @@ export function ToolkitSidebarPanel({
   );
 
   if (!sessionId) {
-    return <div className="dat-panel" data-plugin={PLUGIN_ID}><div className="dat-body"><div className="dat-empty">{t('noSession')}</div></div></div>;
+    return <div ref={panelRef} className="dat-panel" data-plugin={PLUGIN_ID}><div className="dat-body"><div className="dat-empty">{t('noSession')}</div></div></div>;
   }
 
   return (
-    <div className="dat-panel" data-plugin={PLUGIN_ID}>
+    <div ref={panelRef} className="dat-panel" data-plugin={PLUGIN_ID}>
       <div className="dsh-topbar">
         <div className="dsh-tabs" role="tablist">
           {config.enableCheckpoints && (
@@ -1392,6 +1450,7 @@ export function apply(ctx) {
             rpcUrl={sidebarRpcUrl}
             streamUrl={sidebarStreamUrl}
             contexts={[tabProps?.ctx, ctx]}
+            visible={tabProps?.visible !== false}
             t={t}
           />
         );

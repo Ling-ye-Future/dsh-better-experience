@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type BatchRuleItem,
   type CapabilityKind,
@@ -25,6 +25,23 @@ export function resolveGroupOpen(
   autoExpand: boolean,
 ): boolean {
   return expanded[key] ?? autoExpand;
+}
+
+/**
+ * Only reuse `snapshot.workspaceKey` when the snapshot belongs to the active session,
+ * preventing stale workspace fallback while switching between sessions.
+ */
+export function resolveEffectiveWorkspace(
+  workspacePath: string | undefined,
+  sessionId: string | undefined,
+  snapshot: Pick<ControlStateSnapshot, 'sessionId' | 'workspaceKey'> | null,
+): string | undefined {
+  if (workspacePath) return workspacePath;
+  if (!snapshot) return undefined;
+  if ((snapshot.sessionId ?? undefined) !== (sessionId ?? undefined)) {
+    return undefined;
+  }
+  return snapshot.workspaceKey;
 }
 
 export interface CapabilityPanelProps {
@@ -67,6 +84,29 @@ export function CapabilityPanel({
   // Only keys the user toggled explicitly; every other group follows the default (collapsed).
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
+  const loadSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const mutatingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const prevSessionIdRef = useRef(sessionId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current !== sessionId) {
+      prevSessionIdRef.current = sessionId;
+      if (!initialSnapshot) {
+        setSnapshot(null);
+      }
+    }
+  }, [sessionId, initialSnapshot]);
+
   // Sync sidebar default scope when switching into a session
   useEffect(() => {
     if (mode !== 'sidebar') return;
@@ -75,7 +115,7 @@ export function CapabilityPanel({
     }
   }, [mode, sessionId, workspacePath, sidebarScope]);
 
-  const effectiveWorkspace = workspacePath ?? snapshot?.workspaceKey;
+  const effectiveWorkspace = resolveEffectiveWorkspace(workspacePath, sessionId, snapshot);
   const activeScopeId =
     activeScope === 'session'
       ? sessionId
@@ -85,19 +125,40 @@ export function CapabilityPanel({
 
   const loadSnapshot = useCallback(async () => {
     if (!visible) return;
+    const seq = ++loadSeqRef.current;
+    abortRef.current?.abort();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    abortRef.current = controller;
     setError(null);
     try {
       const next = await api.getState({
         scope: activeScope,
         ...(sessionId ? { sessionId } : {}),
         ...(workspacePath ? { workspace: workspacePath } : {}),
+        ...(controller ? { signal: controller.signal } : {}),
       });
+      if (!mountedRef.current || seq !== loadSeqRef.current || controller?.signal.aborted) {
+        return;
+      }
       setSnapshot(next);
       onWorkspacesUpdated?.(next.workspaces);
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        seq !== loadSeqRef.current ||
+        controller?.signal.aborted ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        setLoading(false);
+      }
     }
   }, [api, activeScope, sessionId, workspacePath, visible, onWorkspacesUpdated]);
 
@@ -105,61 +166,61 @@ export function CapabilityPanel({
     if (initialSnapshot) return;
     setLoading(true);
     void loadSnapshot();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [loadSnapshot, initialSnapshot]);
 
-  const handleSetRule = async (kind: CapabilityKind, name: string, state: TriState) => {
+  const runMutation = async (action: () => Promise<void>) => {
+    if (mutatingRef.current) return;
+    mutatingRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      await api.setRule({
+      await action();
+      await loadSnapshot();
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      mutatingRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+      }
+    }
+  };
+
+  const handleSetRule = (kind: CapabilityKind, name: string, state: TriState) =>
+    runMutation(() =>
+      api.setRule({
         scope: activeScope,
         ...(activeScopeId ? { scopeId: activeScopeId } : {}),
         kind,
         name,
         state,
-      });
-      await loadSnapshot();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+      }),
+    );
 
-  const handleBatch = async (items: BatchRuleItem[]) => {
-    if (items.length === 0) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api.setBatch({
+  const handleBatch = (items: BatchRuleItem[]) => {
+    if (items.length === 0) return Promise.resolve();
+    return runMutation(() =>
+      api.setBatch({
         scope: activeScope,
         ...(activeScopeId ? { scopeId: activeScopeId } : {}),
         items,
-      });
-      await loadSnapshot();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+      }),
+    );
   };
 
-  const handleResetScope = async (kind?: CapabilityKind) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.resetScope({
+  const handleResetScope = (kind?: CapabilityKind) =>
+    runMutation(() =>
+      api.resetScope({
         scope: activeScope,
         ...(activeScopeId ? { scopeId: activeScopeId } : {}),
         ...(kind ? { kind } : {}),
-      });
-      await loadSnapshot();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+      }),
+    );
 
   /** Tool rows are shared by the flat single-category group and the nested subgroup. */
   const renderToolRows = (tools: readonly ToolEntryView[]) =>

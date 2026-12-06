@@ -736,7 +736,7 @@ test('Phase 1: SSE review/memory stream emits incremental deltas and client merg
 
     // Attach mock SSE listener BEFORE starting review-run
     const sseFrames = [];
-    const sseReq = { url: '/agent-toolkit/api/stream?sessionId=sess-delta', on() {} };
+    const sseReq = { method: 'GET', url: '/agent-toolkit/api/stream?sessionId=sess-delta', on() {} };
     const sseRes = {
       writeHead() {},
       write(chunk) { sseFrames.push(String(chunk)); },

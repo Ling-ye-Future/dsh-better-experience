@@ -38,12 +38,12 @@ test('a real goal/change payload carries no turn', () => {
   assert.equal(eventTurn({ type: 'goal/change', data: payload }), undefined)
 })
 
-test('isSubagentSession excludes only the subagent origin', () => {
+test('isSubagentSession excludes subagent origin and child sessions with parentSession/parentSessionId', () => {
   assert.equal(isSubagentSession(session('a', 'A', 'subagent')), true)
   assert.equal(isSubagentSession(session('a', 'A')), false)
-  // A fork shares lineage but carries no subagent origin: it is its own
-  // conversation and must still notify.
-  assert.equal(isSubagentSession({ header: { id: 'a', parentSession: 'p' } }), false)
+  assert.equal(isSubagentSession({ header: { id: 'a', parentSession: 'p' } }), true)
+  assert.equal(isSubagentSession({ header: { id: 'a', parentSessionId: 'p' } }), true)
+  assert.equal(isSubagentSession({ header: { id: 'a', kind: 'subagent' } }), true)
   assert.equal(isSubagentSession(undefined), false)
 })
 

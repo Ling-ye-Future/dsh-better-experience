@@ -5,6 +5,7 @@ import {
   readService,
   sendJson,
 } from '@local/dsh-better-shared/host';
+import { createSseHub } from '@local/dsh-better-shared/sse';
 import { buildManualWalkthroughPrompt } from './walkthrough-guidance.js';
 
 const PRUNE_COOLDOWN_MS = 30_000;
@@ -12,40 +13,40 @@ const STREAM_PATH = '/better-plan/api/stream';
 const HEARTBEAT_MS = 15_000;
 
 /**
- * Lightweight SSE subscriber hub for live plan revision and walkthrough pushes.
+ * Lightweight SSE subscriber hub for live plan revision and walkthrough pushes,
+ * backed by the shared SSE hub for unified heartbeat & listener cleanup.
+ * @param {{ heartbeatMs?: number, maxClients?: number }} [options]
  */
-export function createTrailSseHub() {
-  /** @type {Set<{ sessionId: string, res: any }>} */
-  const clients = new Set();
+export function createTrailSseHub(options = {}) {
+  const hub = createSseHub({
+    heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
+    maxClients: options.maxClients ?? 128,
+    heartbeatFrame: ': heartbeat\n\n',
+  });
 
-  /** @param {string} sessionId @param {any} res */
-  function subscribe(sessionId, res) {
-    const entry = { sessionId, res };
-    clients.add(entry);
-    return () => { clients.delete(entry); };
+  /** @param {string} sessionId @param {any} res @param {{ onCleanup?: () => void }} [opts] */
+  function subscribe(sessionId, res, opts) {
+    return hub.subscribe(sessionId || '*', res, opts);
+  }
+
+  /** @param {any} req @param {any} res @param {string} [sessionId] */
+  function attach(req, res, sessionId = '') {
+    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    return hub.attach(req, res, {
+      sessionId: cleanId || '*',
+      initialFrames: [`data: ${JSON.stringify({ type: 'connected', sessionId: cleanId })}\n\n`],
+    });
   }
 
   /** @param {{ type: string, sessionId?: string, [key: string]: any }} payload */
   function publish(payload) {
-    const serialized = `data: ${JSON.stringify(payload)}\n\n`;
-    for (const client of [...clients]) {
-      if (client.sessionId && payload.sessionId && client.sessionId !== payload.sessionId) continue;
-      try {
-        client.res.write(serialized);
-      } catch {
-        clients.delete(client);
-      }
-    }
+    const targetSession = typeof payload?.sessionId === 'string' && payload.sessionId
+      ? payload.sessionId
+      : '*';
+    hub.publishFrame(targetSession, `data: ${JSON.stringify(payload)}\n\n`);
   }
 
-  function closeAll() {
-    for (const client of [...clients]) {
-      try { client.res.end?.(); } catch { /* ignore */ }
-    }
-    clients.clear();
-  }
-
-  return { subscribe, publish, closeAll, size: () => clients.size };
+  return { subscribe, attach, publish, closeAll: hub.closeAll, size: hub.size };
 }
 
 /**
@@ -187,37 +188,12 @@ function createTrailStreamHandler(webScope, sseHub) {
     let sessionId = '';
     try {
       const parsed = new URL(req.url || STREAM_PATH, 'http://localhost');
-      sessionId = parsed.searchParams.get('sessionId') || '';
+      sessionId = (parsed.searchParams.get('sessionId') || '').trim();
     } catch {
       sessionId = '';
     }
 
-    res.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache, no-transform',
-      connection: 'keep-alive',
-    });
-    res.write(`data: ${JSON.stringify({ type: 'connected', sessionId })}\n\n`);
-
-    const unsubscribe = sseHub.subscribe(sessionId, res);
-    let closed = false;
-    const cleanup = () => {
-      if (closed) return;
-      closed = true;
-      clearInterval(timer);
-      unsubscribe();
-    };
-    const timer = setInterval(() => {
-      try {
-        res.write(': heartbeat\n\n');
-      } catch {
-        cleanup();
-      }
-    }, HEARTBEAT_MS);
-    if (typeof timer?.unref === 'function') timer.unref();
-
-    req.on?.('close', cleanup);
-    res.on?.('close', cleanup);
+    sseHub.attach(req, res, sessionId);
   };
 }
 

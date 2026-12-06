@@ -1,7 +1,8 @@
-import { readClientService, resolveHostApiUrl } from '@local/dsh-better-shared/client';
+import { postHostJson, readClientService, resolveHostApiUrl } from '@local/dsh-better-shared/client';
 import { parsePlanAddress } from './plan-data.js';
 
 export const WALKTHROUGH_TAB_ID = 'better-plan:walkthrough';
+const MAX_SESSION_STATES = 64;
 
 const EMPTY_SESSION_STATE = Object.freeze({
   planCycles: Object.freeze([]),
@@ -17,6 +18,20 @@ const EMPTY_SESSION_STATE = Object.freeze({
 const sessionStates = new Map();
 const listeners = new Set();
 let globalReusePlanView = true;
+
+function setBoundedSessionState(sessionId, next) {
+  if (sessionStates.has(sessionId)) sessionStates.delete(sessionId);
+  sessionStates.set(sessionId, next);
+  while (sessionStates.size > MAX_SESSION_STATES) {
+    const oldest = sessionStates.keys().next().value;
+    if (oldest === undefined) break;
+    sessionStates.delete(oldest);
+  }
+}
+
+export function getSessionTrailStateCount() {
+  return sessionStates.size;
+}
 
 function notifyListeners() {
   for (const listener of [...listeners]) {
@@ -57,7 +72,7 @@ export function updateSessionTrailState(sessionId, patch = {}) {
     config: nextConfig,
     revision: prev.revision + 1,
   };
-  sessionStates.set(sessionId, next);
+  setBoundedSessionState(sessionId, next);
   notifyListeners();
   return next;
 }
@@ -79,6 +94,23 @@ function openWalkthroughSidebarTab(betterSidebar, sessionId) {
   }
 }
 
+function buildWalkthroughCreatedList(sessionId, payload) {
+  if (Array.isArray(payload.walkthroughs)) return payload.walkthroughs;
+  const prev = getSessionTrailState(sessionId);
+  if (!payload.entry) return prev.walkthroughs;
+  return [payload.entry, ...prev.walkthroughs.filter(it => it.id !== payload.entry.id)];
+}
+
+function handleWalkthroughCreated(sessionId, payload, betterSidebar) {
+  const updated = updateSessionTrailState(sessionId, {
+    walkthroughs: buildWalkthroughCreatedList(sessionId, payload),
+    ...(payload.config ? { config: payload.config } : {}),
+  });
+  if (updated.config.enableWalkthrough !== false && updated.config.autoOpenWalkthrough !== false) {
+    openWalkthroughSidebarTab(betterSidebar, sessionId);
+  }
+}
+
 export function handleTrailStreamMessage(payload, betterSidebar) {
   if (!payload || typeof payload !== 'object') return;
   const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
@@ -93,17 +125,7 @@ export function handleTrailStreamMessage(payload, betterSidebar) {
   }
 
   if (payload.type === 'walkthrough/created') {
-    const prev = getSessionTrailState(sessionId);
-    const nextList = Array.isArray(payload.walkthroughs)
-      ? payload.walkthroughs
-      : (payload.entry ? [payload.entry, ...prev.walkthroughs.filter(it => it.id !== payload.entry.id)] : prev.walkthroughs);
-    const updated = updateSessionTrailState(sessionId, {
-      walkthroughs: nextList,
-      ...(payload.config ? { config: payload.config } : {}),
-    });
-    if (updated.config.enableWalkthrough !== false && updated.config.autoOpenWalkthrough !== false) {
-      openWalkthroughSidebarTab(betterSidebar, sessionId);
-    }
+    handleWalkthroughCreated(sessionId, payload, betterSidebar);
     return;
   }
 
@@ -116,30 +138,127 @@ export function handleTrailStreamMessage(payload, betterSidebar) {
   }
 }
 
+function readActiveTrailSessionId(scope) {
+  const sidebarRight = readClientService(scope, 'sidebarRight');
+  const mounted = typeof sidebarRight?.mounted?.getSnapshot === 'function'
+    ? sidebarRight.mounted.getSnapshot()
+    : undefined;
+  if (typeof mounted === 'string' && mounted.trim()) return mounted.trim();
+  const uiSession = readClientService(scope, 'uiSession');
+  const current = typeof uiSession?.currentSessionId?.getSnapshot === 'function'
+    ? uiSession.currentSessionId.getSnapshot()
+    : undefined;
+  return typeof current === 'string' && current.trim() ? current.trim() : '';
+}
+
+function buildTrailStreamUrl(scope, sessionId) {
+  const base = resolveHostApiUrl(scope, 'better-plan/api/stream');
+  if (!sessionId) return base;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}sessionId=${encodeURIComponent(sessionId)}`;
+}
+
+async function resyncTrailSessionState(scope, sessionId) {
+  if (!sessionId || typeof fetch !== 'function') return;
+  try {
+    const payload = await postHostJson(scope, 'better-plan/api/state', { sessionId });
+    if (!payload?.ok) return;
+    updateSessionTrailState(sessionId, {
+      ...(Array.isArray(payload.planCycles) ? { planCycles: payload.planCycles } : {}),
+      ...(Array.isArray(payload.walkthroughs) ? { walkthroughs: payload.walkthroughs } : {}),
+      ...(payload.config ? { config: payload.config } : {}),
+    });
+  } catch {
+    // Ignore transient resync failure; next event or manual refresh will catch up.
+  }
+}
+
+function subscribeActiveSessionChange(scope, onChange) {
+  const cleanups = [];
+  const sidebarRight = readClientService(scope, 'sidebarRight');
+  if (typeof sidebarRight?.mounted?.subscribe === 'function') {
+    const unsub = sidebarRight.mounted.subscribe(onChange);
+    if (typeof unsub === 'function') cleanups.push(unsub);
+  }
+  const uiSession = readClientService(scope, 'uiSession');
+  if (typeof uiSession?.currentSessionId?.subscribe === 'function') {
+    const unsub = uiSession.currentSessionId.subscribe(onChange);
+    if (typeof unsub === 'function') cleanups.push(unsub);
+  }
+  return () => {
+    for (const off of cleanups.splice(0)) off();
+  };
+}
+
 export function startTrailLiveBridge(scope, betterSidebar) {
   if (typeof EventSource !== 'function') {
     return () => { /* EventSource unavailable in non-browser environment. */ };
   }
-  const url = resolveHostApiUrl(scope, 'better-plan/api/stream');
   let es = null;
-  try {
-    es = new EventSource(url, { withCredentials: true });
-  } catch {
-    return () => { /* EventSource failed to initialize. */ };
-  }
+  let activeSessionId = readActiveTrailSessionId(scope);
+  let needsResync = false;
+  let disposed = false;
+
+  const triggerResyncIfNeeded = () => {
+    if (!needsResync || disposed) return;
+    needsResync = false;
+    if (activeSessionId) void resyncTrailSessionState(scope, activeSessionId);
+  };
+
+  const onOpen = () => { triggerResyncIfNeeded(); };
+  const onError = () => { needsResync = true; };
   const onMessage = (event) => {
     if (!event || typeof event.data !== 'string' || !event.data.trim()) return;
     try {
-      handleTrailStreamMessage(JSON.parse(event.data), betterSidebar);
+      const parsed = JSON.parse(event.data);
+      if (parsed?.type === 'connected') {
+        triggerResyncIfNeeded();
+        return;
+      }
+      handleTrailStreamMessage(parsed, betterSidebar);
     } catch {
       // Ignore malformed SSE frames.
     }
   };
-  es.addEventListener?.('message', onMessage);
-  return () => {
-    es?.removeEventListener?.('message', onMessage);
-    es?.close?.();
+
+  const closeCurrent = () => {
+    if (!es) return;
+    es.removeEventListener?.('open', onOpen);
+    es.removeEventListener?.('error', onError);
+    es.removeEventListener?.('message', onMessage);
+    es.close?.();
     es = null;
+  };
+
+  const connect = (sessionId) => {
+    closeCurrent();
+    activeSessionId = sessionId;
+    needsResync = false;
+    try {
+      es = new EventSource(buildTrailStreamUrl(scope, sessionId), { withCredentials: true });
+    } catch {
+      es = null;
+      return;
+    }
+    es.addEventListener?.('open', onOpen);
+    es.addEventListener?.('error', onError);
+    es.addEventListener?.('message', onMessage);
+  };
+
+  connect(activeSessionId);
+
+  const unsubscribeSession = subscribeActiveSessionChange(scope, () => {
+    if (disposed) return;
+    const nextSessionId = readActiveTrailSessionId(scope);
+    if (nextSessionId === activeSessionId) return;
+    connect(nextSessionId);
+    if (nextSessionId) void resyncTrailSessionState(scope, nextSessionId);
+  });
+
+  return () => {
+    disposed = true;
+    unsubscribeSession();
+    closeCurrent();
   };
 }
 

@@ -24,6 +24,7 @@ import {
   remarkDocBadges,
   remarkDocHeadingSlugs,
 } from './markdown-plugins.js';
+import { parseAbsPath } from '@local/dsh-better-shared/workspace-path';
 import { resolveDocImageSrc, resolveDocLink } from './workspace-media.js';
 import {
   copyTextFallback,
@@ -37,9 +38,9 @@ import {
   computeWholeBlockHoverPosition,
   resolveHoverAnnotationBlock,
 } from './doc-annotations.jsx';
-import { HtmlPreviewSurface, buildAugmentedHtmlDocument, formatHtmlFixPrompt } from './html-viewer.jsx';
+import { HtmlPreviewSurface, MAX_HTML_HEIGHT, buildAugmentedHtmlDocument, formatHtmlFixPrompt } from './html-viewer.jsx';
 
-export { HOVERABLE_KINDS, buildAugmentedHtmlDocument, computeWholeBlockHoverPosition, formatHtmlFixPrompt, resolveHoverAnnotationBlock };
+export { HOVERABLE_KINDS, MAX_HTML_HEIGHT, buildAugmentedHtmlDocument, computeRelativeWorkspacePath, computeWholeBlockHoverPosition, formatHtmlFixPrompt, resolveHoverAnnotationBlock };
 
 export const VIEWER_ID = 'better-view:markdown';
 export const VIEWER_HTML_ID = 'better-view:html';
@@ -395,7 +396,7 @@ function DocAnchor({ href, children, title, id: anchorId, ...props }) {
     return <DocFileLink link={link} openFile={openFile} errorLabel={fileErrorLabel}>{children}</DocFileLink>;
   }
   if (anchorId && anchorId.startsWith(prefix)) {
-    return <a id={anchorId} href={href}>{children}</a>;
+    return <span id={anchorId}>{children}</span>;
   }
   return <span>{children}</span>;
 }
@@ -537,27 +538,44 @@ function AgentDocMetaCard({ docInfo, companions, onInsertSlash, onInsertDocRef, 
   const [showRawFm, setShowRawFm] = useState(false);
   const slashTimerRef = useRef(0);
   const refTimerRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    if (slashTimerRef.current) clearTimeout(slashTimerRef.current);
-    if (refTimerRef.current) clearTimeout(refTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (slashTimerRef.current) {
+        clearTimeout(slashTimerRef.current);
+        slashTimerRef.current = 0;
+      }
+      if (refTimerRef.current) {
+        clearTimeout(refTimerRef.current);
+        refTimerRef.current = 0;
+      }
+    };
   }, []);
 
   if (docInfo.kind === 'markdown' && docInfo.frontmatterEntries.length === 0) return null;
 
   const flashButton = (setter, timerRef, result) => {
+    const applyState = (state) => {
+      if (!mountedRef.current) return;
+      setter(state);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = 0;
+        if (mountedRef.current) setter('');
+      }, 1400);
+    };
     Promise.resolve(result).then((outcome) => {
       const state = outcome === true || outcome === 'inserted'
         ? 'inserted'
         : outcome === 'copied'
           ? 'copied'
           : 'failed';
-      setter(state);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => {
-        timerRef.current = 0;
-        setter('');
-      }, 1400);
+      applyState(state);
+    }, () => {
+      applyState('failed');
     });
   };
 
@@ -696,9 +714,24 @@ function computeRelativeWorkspacePath(filePath, cwd) {
   if (!filePath) return 'document.md';
   const normFile = String(filePath).replaceAll('\\', '/');
   if (!cwd) return normFile;
-  const normCwd = String(cwd).replaceAll('\\', '/').replace(/\/+$/, '');
-  if (normFile.toLowerCase().startsWith((normCwd + '/').toLowerCase())) {
-    return normFile.slice(normCwd.length + 1);
+  const cwdParsed = parseAbsPath(String(cwd));
+  const fileParsed = parseAbsPath(normFile);
+  if (cwdParsed && fileParsed && cwdParsed.authority === fileParsed.authority) {
+    if (fileParsed.segments.length > cwdParsed.segments.length) {
+      let matches = true;
+      for (let i = 0; i < cwdParsed.segments.length; i += 1) {
+        const a = cwdParsed.segments[i];
+        const b = fileParsed.segments[i];
+        if (cwdParsed.caseInsensitive ? a.toLowerCase() !== b.toLowerCase() : a !== b) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        return fileParsed.segments.slice(cwdParsed.segments.length).join('/');
+      }
+    }
+    return normFile;
   }
   return normFile;
 }
@@ -987,7 +1020,6 @@ export function BetterDocViewer(props) {
       body: JSON.stringify({
         sessionId: scope?.sessionId,
         path: filePath,
-        cwd: scope?.cwd,
         kind: docInfo.kind,
       }),
     })

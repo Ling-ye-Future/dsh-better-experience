@@ -1,5 +1,6 @@
-import { readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { resolveRealWorkspacePath } from '@local/dsh-better-shared/host';
 import { resolveGitRepoRoot, runGitRaw } from './checkpoints.js';
 
 const MAX_REVIEW_DIFF_BYTES = 49_152;
@@ -114,12 +115,16 @@ export async function collectReviewContext(cwd, rawArgs = '') {
       for (const rel of untracked.slice(0, 15)) {
         try {
           const abs = path.resolve(repoRoot, ...rel.split('/'));
-          const info = await stat(abs);
+          const linkInfo = await lstat(abs);
+          if (linkInfo.isSymbolicLink()) continue;
+          const checked = await resolveRealWorkspacePath(repoRoot, rel, { rejectSensitive: true });
+          if (!checked.ok) continue;
+          const info = await stat(checked.absPath);
           if (!info.isFile() || info.size > MAX_UNTRACKED_FILE_BYTES || budget <= 0) {
             previews.push(`### [UNTRACKED] ${rel} (${info.size} bytes)`);
             continue;
           }
-          const content = await readFile(abs, 'utf8');
+          const content = await readFile(checked.absPath, 'utf8');
           if (content.includes('\0')) continue;
           budget -= content.length;
           previews.push(`### [UNTRACKED] ${rel}\n\`\`\`\n${content}\n\`\`\``);

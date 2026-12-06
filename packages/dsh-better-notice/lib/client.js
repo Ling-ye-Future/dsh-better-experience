@@ -71,10 +71,24 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const resolveStreamUrl = () => {
+        try {
+          const clean = NOTICE_PATH.replace(/^\/+/, '')
+          const href = window.location?.href
+          if (typeof href === 'string' && href !== '' && typeof URL === 'function') {
+            if (href.startsWith('dsh-app:')) {
+              return new URL(clean, href).href
+            }
+            return new URL(`/${clean}`, href).href
+          }
+        } catch { /* fall back to relative path */ }
+        return NOTICE_PATH
+      }
+
       const connect = () => {
         if (disposed) return
         try {
-          source = new EventSource(NOTICE_PATH)
+          source = new EventSource(resolveStreamUrl(), { withCredentials: true })
         } catch (error) {
           warnOnce('stream', `无法连接通知端点：${error?.message ?? String(error)}`)
           return

@@ -127,6 +127,33 @@ function WalkthroughMetaBar({ entry, t }) {
   );
 }
 
+function useWalkthroughAutoRefresh(sessionId, inFlightRef, lastRefreshAtRef, refresh) {
+  useEffect(() => {
+    if (!sessionId) return undefined;
+    const maybeSilentRefresh = () => {
+      if (!isDocumentVisible() || inFlightRef.current) return;
+      if (Date.now() - lastRefreshAtRef.current < AUTO_REFRESH_COOLDOWN_MS) return;
+      void refresh({ silent: true });
+    };
+    const offVisibility = subscribeDocumentVisibility(maybeSilentRefresh);
+    const hasWindowFocus = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    if (hasWindowFocus) window.addEventListener('focus', maybeSilentRefresh);
+    return () => {
+      offVisibility();
+      if (hasWindowFocus) window.removeEventListener('focus', maybeSilentRefresh);
+    };
+  }, [sessionId, inFlightRef, lastRefreshAtRef, refresh]);
+}
+
+function applyTrailRefreshPayload(sessionId, payload) {
+  if (!payload?.ok) return;
+  updateSessionTrailState(sessionId, {
+    ...(Array.isArray(payload.planCycles) ? { planCycles: payload.planCycles } : {}),
+    ...(Array.isArray(payload.walkthroughs) ? { walkthroughs: payload.walkthroughs } : {}),
+    ...(payload.config ? { config: payload.config } : {}),
+  });
+}
+
 function useWalkthroughData(ctx, sessionId) {
   const trailState = useSyncExternalStore(
     subscribeSessionTrail,
@@ -159,14 +186,7 @@ function useWalkthroughData(ctx, sessionId) {
     lastRefreshAtRef.current = Date.now();
     if (!silent) setLoading(true);
     try {
-      const payload = await postHostJson(ctx, 'better-plan/api/state', { sessionId });
-      if (payload?.ok) {
-        updateSessionTrailState(sessionId, {
-          ...(Array.isArray(payload.planCycles) ? { planCycles: payload.planCycles } : {}),
-          ...(Array.isArray(payload.walkthroughs) ? { walkthroughs: payload.walkthroughs } : {}),
-          ...(payload.config ? { config: payload.config } : {}),
-        });
-      }
+      applyTrailRefreshPayload(sessionId, await postHostJson(ctx, 'better-plan/api/state', { sessionId }));
     } catch {
       // Keep previous list on transient network error.
     } finally {
@@ -179,21 +199,7 @@ function useWalkthroughData(ctx, sessionId) {
     void refresh();
   }, [refresh]);
 
-  useEffect(() => {
-    if (!sessionId) return undefined;
-    const maybeSilentRefresh = () => {
-      if (!isDocumentVisible() || inFlightRef.current) return;
-      if (Date.now() - lastRefreshAtRef.current < AUTO_REFRESH_COOLDOWN_MS) return;
-      void refresh({ silent: true });
-    };
-    const offVisibility = subscribeDocumentVisibility(maybeSilentRefresh);
-    const hasWindowFocus = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
-    if (hasWindowFocus) window.addEventListener('focus', maybeSilentRefresh);
-    return () => {
-      offVisibility();
-      if (hasWindowFocus) window.removeEventListener('focus', maybeSilentRefresh);
-    };
-  }, [sessionId, refresh]);
+  useWalkthroughAutoRefresh(sessionId, inFlightRef, lastRefreshAtRef, refresh);
 
   return { items, loading, enabled, selectedId, setSelectedId, refresh };
 }
@@ -242,38 +248,65 @@ function WalkthroughBody({ enabled, active, onOpenFilePath, onOpenLink, workspac
   );
 }
 
-function useWalkthroughActions(betterSidebar, sessionId, active, createFileOpener) {
+function buildWorkspaceLinkOpener(betterSidebar, sessionId, createFileOpener) {
+  if (!sessionId || typeof betterSidebar?.openFile !== 'function') {
+    return () => { /* Better Sidebar openFile unavailable. */ };
+  }
+  if (typeof createFileOpener === 'function') {
+    const opener = createFileOpener(betterSidebar, sessionId);
+    return link => { if (link?.path) opener?.(link); };
+  }
+  return (link) => {
+    if (!link?.path) return;
+    const opts = link.line === undefined
+      ? undefined
+      : (link.lineEnd === undefined ? { line: link.line } : { line: link.line, lineEnd: link.lineEnd });
+    betterSidebar.openFile({ sessionId }, link.path, undefined, opts);
+  };
+}
+
+function useWalkthroughCopy(active) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef(null);
+  const mountedRef = useRef(true);
 
-  const openWorkspaceLink = useMemo(() => {
-    if (!sessionId || typeof betterSidebar?.openFile !== 'function') {
-      return () => { /* Better Sidebar openFile unavailable. */ };
-    }
-    if (typeof createFileOpener === 'function') {
-      const opener = createFileOpener(betterSidebar, sessionId);
-      return link => { if (link?.path) opener?.(link); };
-    }
-    return (link) => {
-      if (!link?.path) return;
-      const opts = link.line === undefined
-        ? undefined
-        : (link.lineEnd === undefined ? { line: link.line } : { line: link.line, lineEnd: link.lineEnd });
-      betterSidebar.openFile({ sessionId }, link.path, undefined, opts);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
-  }, [betterSidebar, sessionId, createFileOpener]);
-
-  const openFilePath = useCallback((relPath) => {
-    if (relPath) openWorkspaceLink({ path: relPath });
-  }, [openWorkspaceLink]);
+  }, []);
 
   const onCopy = useCallback(() => {
     const md = buildWalkthroughExportMarkdown(active);
     if (!md || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
     void navigator.clipboard.writeText(md).then(() => {
+      if (!mountedRef.current) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopied(false);
+      }, 1400);
     }).catch(() => undefined);
   }, [active]);
+
+  return { copied, onCopy };
+}
+
+function useWalkthroughActions(betterSidebar, sessionId, active, createFileOpener) {
+  const { copied, onCopy } = useWalkthroughCopy(active);
+  const openWorkspaceLink = useMemo(
+    () => buildWorkspaceLinkOpener(betterSidebar, sessionId, createFileOpener),
+    [betterSidebar, sessionId, createFileOpener],
+  );
+  const openFilePath = useCallback((relPath) => {
+    if (relPath) openWorkspaceLink({ path: relPath });
+  }, [openWorkspaceLink]);
 
   return { copied, openFilePath, openWorkspaceLink, onCopy };
 }

@@ -1,4 +1,127 @@
 import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+
+const SENSITIVE_BASENAME_PATTERNS = [
+  /^\.env(?:\..+)?$/i,
+  /\.pem$/i,
+  /\.key$/i,
+  /\.p12$/i,
+  /\.pfx$/i,
+  /^id_(?:rsa|ed25519|ecdsa)/i,
+  /credentials/i,
+  /secret/i,
+  /^\.npmrc$/i,
+  /^\.netrc$/i,
+  /^\.pypirc$/i,
+];
+
+/**
+ * Check whether a file basename looks like a sensitive credential or key file.
+ * @param {string} baseName
+ * @returns {boolean}
+ */
+export function isSensitiveBasename(baseName) {
+  const name = typeof baseName === 'string' ? baseName.trim() : '';
+  return Boolean(name) && SENSITIVE_BASENAME_PATTERNS.some(re => re.test(name));
+}
+
+/**
+ * Cross-platform containment check (case-insensitive on Windows).
+ * @param {string} rootResolved
+ * @param {string} targetResolved
+ * @returns {boolean}
+ */
+export function isPathInsideRoot(rootResolved, targetResolved) {
+  if (typeof rootResolved !== 'string' || !rootResolved || typeof targetResolved !== 'string' || !targetResolved) {
+    return false;
+  }
+  const normRoot = process.platform === 'win32'
+    ? path.resolve(rootResolved).toLowerCase()
+    : path.resolve(rootResolved);
+  const normTarget = process.platform === 'win32'
+    ? path.resolve(targetResolved).toLowerCase()
+    : path.resolve(targetResolved);
+  const rel = path.relative(normRoot, normTarget);
+  if (rel === '') return true;
+  return !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+async function resolveNearestRealAncestor(targetPath) {
+  let current = targetPath;
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      return await realpath(current);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return null;
+      current = parent;
+    }
+  }
+  return null;
+}
+
+/**
+ * Strictly confine filesystem access inside workspace `cwd`, resolving symlinks
+ * BEFORE checking workspace containment and sensitive basenames.
+ * @param {string} cwd
+ * @param {string} [rawRelPath]
+ * @param {{ rejectSensitive?: boolean, allowMissingLeaf?: boolean }} [options]
+ */
+export async function resolveRealWorkspacePath(
+  cwd,
+  rawRelPath = '.',
+  { rejectSensitive = true, allowMissingLeaf = false } = {},
+) {
+  if (!cwd || typeof cwd !== 'string') {
+    return { ok: false, error: 'missing-workspace-cwd' };
+  }
+  const input = String(rawRelPath ?? '.').trim();
+  if (!input || input.includes('\0')) {
+    return { ok: false, error: 'invalid-path' };
+  }
+  if (path.isAbsolute(input) && !isPathInsideRoot(path.resolve(cwd), path.resolve(input))) {
+    return { ok: false, error: 'outside-workspace-forbidden' };
+  }
+
+  const rootReal = await realpath(cwd).catch(() => path.resolve(cwd));
+  const candidate = path.resolve(rootReal, input);
+  if (!isPathInsideRoot(rootReal, candidate)) {
+    return { ok: false, error: 'path-traversal-blocked' };
+  }
+
+  if (rejectSensitive && isSensitiveBasename(path.basename(candidate))) {
+    return { ok: false, error: 'sensitive-file-blocked' };
+  }
+
+  const targetReal = await realpath(candidate).catch(() => null);
+  if (targetReal) {
+    if (!isPathInsideRoot(rootReal, targetReal)) {
+      return { ok: false, error: 'symlink-escape-blocked' };
+    }
+    if (rejectSensitive && isSensitiveBasename(path.basename(targetReal))) {
+      return { ok: false, error: 'sensitive-file-blocked' };
+    }
+  } else if (allowMissingLeaf) {
+    const ancestorReal = await resolveNearestRealAncestor(path.dirname(candidate));
+    if (ancestorReal && !isPathInsideRoot(rootReal, ancestorReal)) {
+      return { ok: false, error: 'symlink-escape-blocked' };
+    }
+  }
+
+  const effectiveTarget = targetReal || candidate;
+  const relPosix = path.relative(rootReal, effectiveTarget)
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/^\/+/, '')
+    .trim() || '.';
+
+  return {
+    ok: true,
+    rootReal,
+    absPath: effectiveTarget,
+    relPosix,
+  };
+}
 
 export function readVolatile(value, fallback) {
   const resolved = typeof value?.get === 'function' ? value.get() : value;
@@ -86,7 +209,14 @@ export async function readJsonBody(req, maxBytes = 65_536) {
   for await (const chunk of req) {
     const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
     total += buf.byteLength;
-    if (total > maxBytes) throw new Error('Request payload too large');
+    if (total > maxBytes) {
+      req?.pause?.();
+      /** @type {Error & { status?: number, code?: string }} */
+      const err = new Error('Request payload too large');
+      err.status = 413;
+      err.code = 'PAYLOAD_TOO_LARGE';
+      throw err;
+    }
     chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();

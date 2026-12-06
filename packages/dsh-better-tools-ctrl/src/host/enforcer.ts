@@ -15,6 +15,7 @@ import {
   computeEffectiveDisabledSets,
   countBucketOverrides,
   type EffectiveDisabledSets,
+  getOwn,
   resolveMcpServer,
   resolveMcpTool,
   resolveSkill,
@@ -28,13 +29,26 @@ import {
 import {
   type AgentLike,
   type HostServicesLike,
+  type ScopedSkillsRegistryLike,
+  type ScopedToolsRegistryLike,
   type SkillSummaryLike,
+  type SystemPromptServiceLike,
   type ToolSchemaLike,
 } from './types.js';
 import { type RulesStore } from './store.js';
 
 const SKILL_LOADER_TOOL_NAMES = new Set(['skill', 'load_skill', 'use_skill']);
 const GUARD_PREFIX = '[dsh-better-tools-ctrl] Capability disabled for this session:';
+const DISPOSAL_LIFECYCLE_EVENTS = [
+  'agent/disposed',
+  'agent/dispose',
+  'agent/closed',
+  'agent/removed',
+  'session/delete',
+  'session/archive',
+  'session/remove',
+  'session/closed',
+] as const;
 
 interface AgentEnforcementState {
   agent: AgentLike;
@@ -43,6 +57,55 @@ interface AgentEnforcementState {
   skillShadows: Map<string, () => void>;
   noteDispose?: () => void;
   disabled: EffectiveDisabledSets;
+  lifecycleAttached?: boolean;
+}
+
+function isAgentDisposed(agent: AgentLike | undefined): boolean {
+  if (!agent) return true;
+  try {
+    if (agent.disposed === true || agent.closed === true) return true;
+  } catch {
+    // Ignore proxy read errors on agent flags.
+  }
+  try {
+    const ctx = agent.ctx;
+    if (ctx) {
+      if (ctx.scope?.active === false) return true;
+      if (ctx.fiber?.disposed === true) return true;
+    }
+  } catch {
+    // Strict Cordis Context Proxy rejects uninjected/reflective property access;
+    // fall back to ctx.effect teardown, lifecycle events, and agents registry checks.
+  }
+  return false;
+}
+
+function readAgentService(agent: AgentLike, name: 'tools'): ScopedToolsRegistryLike | undefined;
+function readAgentService(agent: AgentLike, name: 'skills'): ScopedSkillsRegistryLike | undefined;
+function readAgentService(agent: AgentLike, name: 'systemPrompt'): SystemPromptServiceLike | undefined;
+function readAgentService(agent: AgentLike, name: string): unknown {
+  try {
+    return agent.ctx?.get?.(name, false);
+  } catch {
+    return undefined;
+  }
+}
+
+function extractSessionIdFromLifecyclePayload(payload: unknown): string | undefined {
+  if (typeof payload === 'string') return extractString(payload);
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const record = payload as {
+    sessionId?: unknown;
+    id?: unknown;
+    agent?: { id?: unknown };
+    session?: { id?: unknown };
+  };
+  return (
+    extractString(record.sessionId) ??
+    extractString(record.id) ??
+    extractString(record.agent?.id) ??
+    extractString(record.session?.id)
+  );
 }
 
 function emptyDisabledSets(): EffectiveDisabledSets {
@@ -105,6 +168,9 @@ export class CapabilityEnforcer {
   private readonly ctx: HostServicesLike;
   private readonly store: RulesStore;
   private readonly states = new Map<string, AgentEnforcementState>();
+  private readonly syncQueues = new Map<string, Promise<void>>();
+  private readonly latestGen = new Map<string, number>();
+  private syncSeq = 0;
   private guardRegistered = false;
   private disposed = false;
 
@@ -133,11 +199,31 @@ export class CapabilityEnforcer {
     });
 
     // Apply policy immediately when a new agent or subagent is created.
+    // Never let plugin enforcement failures abort DSH session creation.
     const unsubCreated = this.ctx.on('agent/created', async ({ agent }) => {
       if (this.disposed) return;
-      this.ensureToolGuard();
-      await this.syncAgent(agent);
+      try {
+        this.ensureToolGuard();
+        await this.syncAgent(agent);
+      } catch (err) {
+        this.warnSafe('failed to sync agent on agent/created', err);
+      }
     });
+
+    // Evict closed/disposed agents and deleted sessions promptly.
+    const unsubLifecycle: Array<() => void> = [];
+    for (const evName of DISPOSAL_LIFECYCLE_EVENTS) {
+      try {
+        const unsub = this.ctx.on(evName, (payload) => {
+          if (this.disposed) return;
+          const sid = extractSessionIdFromLifecyclePayload(payload);
+          if (sid) this.evictAgent(sid);
+        });
+        if (typeof unsub === 'function') unsubLifecycle.push(unsub);
+      } catch {
+        // Ignore unsupported lifecycle events on partial mocks.
+      }
+    }
 
     // Re-reconcile active agents when tool registry changes (e.g. MCP connect/disconnect).
     const unsubToolsChange = this.ctx.on('tools/change', async () => {
@@ -158,6 +244,13 @@ export class CapabilityEnforcer {
       if (typeof unsubAssemble === 'function') unsubAssemble();
       if (typeof unsubCreated === 'function') unsubCreated();
       if (typeof unsubToolsChange === 'function') unsubToolsChange();
+      for (const unsub of unsubLifecycle) {
+        try {
+          unsub();
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
       this.disposeAllHandles();
     }, 'dsh-better-tools-ctrl: enforcer lifecycle');
 
@@ -194,26 +287,43 @@ export class CapabilityEnforcer {
     this.ctx.effect(() => disposeGuard, 'dsh-better-tools-ctrl: tool guard');
   }
 
+  private disposeStateHandles(state: AgentEnforcementState): void {
+    try {
+      state.toolRestrictDispose?.();
+    } catch {
+      // Ignore disposal errors during host teardown.
+    }
+    state.toolRestrictDispose = undefined;
+    state.lastDenyKey = '';
+    try {
+      state.noteDispose?.();
+    } catch {
+      // Ignore disposal errors during host teardown.
+    }
+    state.noteDispose = undefined;
+    for (const disposeShadow of state.skillShadows.values()) {
+      try {
+        disposeShadow();
+      } catch {
+        // Ignore disposal errors during host teardown.
+      }
+    }
+    state.skillShadows.clear();
+  }
+
+  evictAgent(sessionId: string): void {
+    this.latestGen.delete(sessionId);
+    const state = this.states.get(sessionId);
+    if (!state) return;
+    this.states.delete(sessionId);
+    this.disposeStateHandles(state);
+  }
+
   private disposeAllHandles(): void {
+    this.latestGen.clear();
+    this.syncQueues.clear();
     for (const state of this.states.values()) {
-      try {
-        state.toolRestrictDispose?.();
-      } catch {
-        // Ignore disposal errors during host teardown.
-      }
-      try {
-        state.noteDispose?.();
-      } catch {
-        // Ignore disposal errors during host teardown.
-      }
-      for (const disposeShadow of state.skillShadows.values()) {
-        try {
-          disposeShadow();
-        } catch {
-          // Ignore disposal errors during host teardown.
-        }
-      }
-      state.skillShadows.clear();
+      this.disposeStateHandles(state);
     }
     this.states.clear();
   }
@@ -287,19 +397,52 @@ export class CapabilityEnforcer {
 
   private collectActiveAgents(): AgentLike[] {
     const out = new Map<string, AgentLike>();
-    for (const [id, st] of this.states.entries()) {
-      out.set(id, st.agent);
-    }
     const agentsSvc = this.ctx.get('agents', false);
+    const liveFromSvc = new Map<string, AgentLike>();
+    let hasAuthoritativeListing = false;
+
     if (agentsSvc) {
       const iter = agentsSvc.list?.() ?? agentsSvc.values?.();
       if (iter) {
+        hasAuthoritativeListing = true;
         for (const agent of iter) {
           const id = extractString(agent.id);
-          if (id) out.set(id, agent);
+          if (id && !isAgentDisposed(agent)) {
+            liveFromSvc.set(id, agent);
+          }
         }
       }
     }
+
+    // Prune closed/disposed agents from tracked states and invoke their disposers cleanly.
+    for (const [id, st] of [...this.states.entries()]) {
+      if (isAgentDisposed(st.agent)) {
+        this.evictAgent(id);
+        continue;
+      }
+      if (agentsSvc) {
+        const fromList = liveFromSvc.get(id);
+        if (fromList) {
+          out.set(id, fromList);
+          continue;
+        }
+        const lookedUp = typeof agentsSvc.get === 'function' ? agentsSvc.get(id) : undefined;
+        if (hasAuthoritativeListing || typeof agentsSvc.get === 'function') {
+          if (!lookedUp || isAgentDisposed(lookedUp)) {
+            this.evictAgent(id);
+            continue;
+          }
+          out.set(id, lookedUp);
+          continue;
+        }
+      }
+      out.set(id, st.agent);
+    }
+
+    for (const [id, agent] of liveFromSvc.entries()) {
+      out.set(id, agent);
+    }
+
     return [...out.values()];
   }
 
@@ -398,13 +541,79 @@ export class CapabilityEnforcer {
   }
 
   async syncAllAgents(): Promise<void> {
+    if (this.disposed) return;
     const agents = this.collectActiveAgents();
     await Promise.all(agents.map((agent) => this.syncAgent(agent)));
   }
 
-  async syncAgent(agent: AgentLike): Promise<void> {
+  private isSyncStale(
+    sessionId: string,
+    gen: number,
+    state?: AgentEnforcementState,
+  ): boolean {
+    if (this.disposed) return true;
+    if (this.latestGen.get(sessionId) !== gen) return true;
+    if (state && this.states.get(sessionId) !== state) return true;
+    return false;
+  }
+
+  private warnSafe(contextMsg: string, err: unknown): void {
+    try {
+      const msg = err instanceof Error ? err.message : String(err);
+      const rawLogger = this.ctx.get('logger', false);
+      const logger = typeof rawLogger === 'function' ? rawLogger('dsh-better-tools-ctrl') : rawLogger;
+      logger?.warn?.(`[dsh-better-tools-ctrl] ${contextMsg}: ${msg}`);
+    } catch {
+      // Logging must never throw.
+    }
+  }
+
+  private attachAgentDisposalHook(sessionId: string, agent: AgentLike, state: AgentEnforcementState): void {
+    if (state.lifecycleAttached) return;
+    try {
+      const effectFn = agent.ctx?.effect;
+      if (typeof effectFn !== 'function') return;
+      state.lifecycleAttached = true;
+      effectFn.call(agent.ctx, () => () => {
+        if (this.disposed) return;
+        if (this.states.get(sessionId)?.agent === agent) {
+          this.evictAgent(sessionId);
+        }
+      }, 'dsh-better-tools-ctrl: agent eviction');
+    } catch {
+      // Ignore optional agent ctx effect hook failures on strict proxies/mocks.
+    }
+  }
+
+  syncAgent(agent: AgentLike): Promise<void> {
     const sessionId = extractString(agent.id);
-    if (!sessionId) return;
+    if (!sessionId || this.disposed) return Promise.resolve();
+    if (isAgentDisposed(agent)) {
+      this.evictAgent(sessionId);
+      return Promise.resolve();
+    }
+
+    const gen = ++this.syncSeq;
+    this.latestGen.set(sessionId, gen);
+
+    const prev = this.syncQueues.get(sessionId) ?? Promise.resolve();
+    const task = prev
+      .catch(() => {
+        // Isolate previous sync failures so subsequent syncs still run.
+      })
+      .then(() => this.runSyncAgent(agent, sessionId, gen));
+
+    const tracked = task.finally(() => {
+      if (this.syncQueues.get(sessionId) === tracked) {
+        this.syncQueues.delete(sessionId);
+      }
+    });
+    this.syncQueues.set(sessionId, tracked);
+    return tracked;
+  }
+
+  private async runSyncAgent(agent: AgentLike, sessionId: string, gen: number): Promise<void> {
+    if (this.isSyncStale(sessionId, gen) || isAgentDisposed(agent)) return;
 
     let state = this.states.get(sessionId);
     if (!state) {
@@ -415,8 +624,12 @@ export class CapabilityEnforcer {
         disabled: emptyDisabledSets(),
       };
       this.states.set(sessionId, state);
-    } else {
+      this.attachAgentDisposalHook(sessionId, agent, state);
+    } else if (state.agent !== agent) {
+      this.disposeStateHandles(state);
       state.agent = agent;
+      state.lifecycleAttached = false;
+      this.attachAgentDisposalHook(sessionId, agent, state);
     }
 
     const cwd = extractString(agent.session?.header?.cwd);
@@ -433,6 +646,8 @@ export class CapabilityEnforcer {
     const availableTools = this.collectTools(agent).map((t) => t.name);
     const availableSkills = (await this.collectSkills(cwd, agent)).map((s) => s.name);
 
+    if (this.isSyncStale(sessionId, gen, state) || isAgentDisposed(agent)) return;
+
     const nextDisabled = computeEffectiveDisabledSets(
       this.store.getDocument(),
       target,
@@ -443,7 +658,7 @@ export class CapabilityEnforcer {
     state.disabled = nextDisabled;
 
     // 1. Sync scoped tools.restrict({ deny }) only when deny set actually changes
-    const scopedTools = agent.ctx?.get('tools');
+    const scopedTools = readAgentService(agent, 'tools');
     if (scopedTools && typeof scopedTools.restrict === 'function') {
       const denyList = [...nextDisabled.allDisabledTools].sort();
       const nextDenyKey = denyList.join('\0');
@@ -468,11 +683,19 @@ export class CapabilityEnforcer {
     }
 
     // 2. Sync scoped skill shadows (modelInvocable: false, userInvocable: true)
-    await this.syncSkillShadows(agent, state, cwd, nextDisabled.disabledSkills);
+    await this.syncSkillShadows(
+      agent,
+      state,
+      cwd,
+      nextDisabled.disabledSkills,
+      () => this.isSyncStale(sessionId, gen, state) || isAgentDisposed(agent),
+    );
+
+    if (this.isSyncStale(sessionId, gen, state) || isAgentDisposed(agent)) return;
 
     // 3. Ensure system prompt context notice is attached once
     if (!state.noteDispose) {
-      const systemPrompt = agent.ctx?.get('systemPrompt');
+      const systemPrompt = readAgentService(agent, 'systemPrompt');
       if (systemPrompt && typeof systemPrompt.context === 'function') {
         try {
           state.noteDispose = systemPrompt.context({
@@ -492,7 +715,10 @@ export class CapabilityEnforcer {
     state: AgentEnforcementState,
     cwd: string | undefined,
     disabledSkills: ReadonlySet<string>,
+    isStale: () => boolean,
   ): Promise<void> {
+    if (isStale()) return;
+
     // Release shadows for skills that are now re-enabled.
     for (const [name, dispose] of [...state.skillShadows.entries()]) {
       if (!disabledSkills.has(name)) {
@@ -507,17 +733,19 @@ export class CapabilityEnforcer {
 
     if (disabledSkills.size === 0) return;
 
-    const scopedSkills = agent.ctx?.get('skills');
+    const scopedSkills = readAgentService(agent, 'skills');
     const skillsSvc = this.ctx.get('skills', false);
     if (!scopedSkills || typeof scopedSkills.register !== 'function' || !skillsSvc) return;
 
     for (const name of disabledSkills) {
+      if (isStale()) return;
       if (state.skillShadows.has(name)) continue;
       try {
         const original = await skillsSvc.get(name, {
           ...(cwd ? { cwd } : {}),
           scope: agent,
         });
+        if (isStale()) return;
         if (
           !original ||
           typeof original.name !== 'string' ||
@@ -539,6 +767,14 @@ export class CapabilityEnforcer {
             userInvocable: true,
           },
         });
+        if (isStale()) {
+          try {
+            dispose();
+          } catch {
+            // Ignore cleanup errors for stale shadow registration.
+          }
+          return;
+        }
         state.skillShadows.set(name, dispose);
       } catch {
         // Ignore transient skill lookup errors; tool guard still enforces protection.
@@ -587,7 +823,7 @@ export class CapabilityEnforcer {
 
     return [...map.entries()]
       .map(([key, info]) => {
-        const bucket = doc.workspaces[key];
+        const bucket = getOwn(doc.workspaces, key);
         return {
           key,
           displayName: workspaceDisplayName(key),
@@ -650,10 +886,12 @@ export class CapabilityEnforcer {
     }
 
     // Ensure configured MCP servers without currently connected tools remain visible.
+    const wsBucket = workspaceKey ? getOwn(doc.workspaces, workspaceKey) : undefined;
+    const sessBucket = sessionId ? getOwn(doc.sessions, sessionId) : undefined;
     const configuredServers = new Set<string>([
       ...Object.keys(doc.global.mcpServers),
-      ...(workspaceKey ? Object.keys(doc.workspaces[workspaceKey]?.mcpServers ?? {}) : []),
-      ...(sessionId ? Object.keys(doc.sessions[sessionId]?.mcpServers ?? {}) : []),
+      ...Object.keys(wsBucket?.mcpServers ?? {}),
+      ...Object.keys(sessBucket?.mcpServers ?? {}),
     ]);
     for (const server of configuredServers) {
       if (!mcpByServer.has(server)) {

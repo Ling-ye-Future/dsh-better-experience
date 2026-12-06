@@ -190,6 +190,12 @@ function validateTogglePayload(body, isGrillEnabled) {
  */
 async function performToggle(webScope, sessionId, target, active) {
   const agent = await resolveSessionAgent(webScope, sessionId);
+  if (!agent) {
+    return {
+      status: 404,
+      payload: { ok: false, error: 'agent-not-found' },
+    };
+  }
   const liveId = agent.session?.header?.id ?? sessionId;
   const current = readModeSnapshot(webScope, liveId);
   const curPlan = effectiveProjectionActive(current.plan);
@@ -203,13 +209,13 @@ async function performToggle(webScope, sessionId, target, active) {
       payload: { ok: false, code: 'plan-unsupported', error: 'Current agent preset does not support /plan' },
     };
   }
-  await executeGrillStep(webScope, agent, sessionId, target, desired);
+  await executeGrillStep(webScope, agent, liveId, target, desired);
   return {
     status: 200,
     payload: {
       ok: true,
       ...(planStep.planUnsupported ? { planUnsupported: true } : {}),
-      ...readModeSnapshot(webScope, sessionId),
+      ...readModeSnapshot(webScope, liveId),
     },
   };
 }

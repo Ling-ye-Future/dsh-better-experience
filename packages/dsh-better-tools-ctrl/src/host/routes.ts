@@ -1,4 +1,4 @@
-import { checkAdmission, readService, sendJson } from '@local/dsh-better-shared/host';
+import { checkAdmission, readJsonBody, readService, sendJson } from '@local/dsh-better-shared/host';
 import {
   type BatchRuleRequest,
   type CapabilityKind,
@@ -30,36 +30,20 @@ export class HttpError extends Error {
   }
 }
 
-async function readJsonBody(req: IncomingRequestLike): Promise<unknown> {
-  if (typeof req.on !== 'function') return {};
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    req.on!('data', (chunk) => {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-      total += buf.length;
-      if (total > MAX_BODY_BYTES) {
-        reject(new HttpError(413, 'Request body exceeds 1 MiB limit'));
-        return;
-      }
-      chunks.push(buf);
-    });
-    req.on!('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (!raw) {
-        resolve({});
-        return;
-      }
-      try {
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new HttpError(400, 'Invalid JSON body'));
-      }
-    });
-    req.on!('error', (err) => {
-      reject(new HttpError(400, err instanceof Error ? err.message : 'Request stream error'));
-    });
-  });
+async function readRequestBody(req: IncomingRequestLike): Promise<unknown> {
+  if (!req || typeof req[Symbol.asyncIterator] !== 'function') return {};
+  try {
+    return await readJsonBody(req, MAX_BODY_BYTES);
+  } catch (err) {
+    const errLike = err as { status?: unknown; code?: unknown } | null;
+    if (errLike?.status === 413 || errLike?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new HttpError(413, err instanceof Error ? err.message : 'Request payload too large');
+    }
+    if (err instanceof SyntaxError) {
+      throw new HttpError(400, 'Invalid JSON body');
+    }
+    throw new HttpError(400, err instanceof Error ? err.message : 'Request stream error');
+  }
 }
 
 function parseScope(value: unknown, fallback: ScopeLevel = 'session'): ScopeLevel {
@@ -113,7 +97,7 @@ export function createControlRouteHandler(
       }
 
       if (method === 'PUT' && subPath === '/rule') {
-        const body = (await readJsonBody(req)) as Partial<SetRuleRequest>;
+        const body = (await readRequestBody(req)) as Partial<SetRuleRequest>;
         const scope = parseScope(body.scope);
         const kind = parseKind(body.kind);
         const state = parseTriState(body.state);
@@ -125,7 +109,7 @@ export function createControlRouteHandler(
       }
 
       if (method === 'POST' && subPath === '/batch') {
-        const body = (await readJsonBody(req)) as Partial<BatchRuleRequest>;
+        const body = (await readRequestBody(req)) as Partial<BatchRuleRequest>;
         const scope = parseScope(body.scope);
         if (!Array.isArray(body.items) || body.items.length === 0) {
           throw new HttpError(400, 'Batch items must be a non-empty array');
@@ -143,7 +127,7 @@ export function createControlRouteHandler(
       }
 
       if (method === 'POST' && subPath === '/reset') {
-        const body = (await readJsonBody(req)) as Partial<ResetScopeRequest>;
+        const body = (await readRequestBody(req)) as Partial<ResetScopeRequest>;
         const scope = parseScope(body.scope);
         const kind = body.kind !== undefined ? parseKind(body.kind) : undefined;
         const doc = await store.resetScope(scope, body.scopeId, kind);
@@ -157,7 +141,7 @@ export function createControlRouteHandler(
       }
 
       if (method === 'POST' && subPath === '/workspaces') {
-        const body = (await readJsonBody(req)) as Partial<WorkspaceMutationRequest>;
+        const body = (await readRequestBody(req)) as Partial<WorkspaceMutationRequest>;
         if (typeof body.path !== 'string' || !body.path.trim()) {
           throw new HttpError(400, 'Workspace path is required');
         }
@@ -171,7 +155,7 @@ export function createControlRouteHandler(
       }
 
       if (method === 'DELETE' && subPath === '/workspaces') {
-        const body = (await readJsonBody(req)) as Partial<WorkspaceMutationRequest>;
+        const body = (await readRequestBody(req)) as Partial<WorkspaceMutationRequest>;
         const pathArg =
           typeof body.path === 'string' && body.path.trim()
             ? body.path
@@ -190,7 +174,7 @@ export function createControlRouteHandler(
       }
 
       if (method === 'POST' && subPath === '/import') {
-        const body = await readJsonBody(req);
+        const body = await readRequestBody(req);
         try {
           const doc = await store.replaceDocument(body);
           sendJson(res, 200, { ok: true, updatedAt: doc.updatedAt });
@@ -204,6 +188,13 @@ export function createControlRouteHandler(
     } catch (err) {
       if (err instanceof HttpError) {
         sendJson(res, err.status, { error: err.message });
+        return;
+      }
+      const errLike = err as { status?: unknown; code?: unknown } | null;
+      if (errLike?.status === 413 || errLike?.code === 'PAYLOAD_TOO_LARGE') {
+        sendJson(res, 413, {
+          error: err instanceof Error ? err.message : 'Request payload too large',
+        });
         return;
       }
       sendJson(res, 500, {
@@ -234,7 +225,16 @@ export function registerControlRoutes(
   };
 
   if (typeof ctx.inject === 'function') {
-    const seat = ctx.inject(['webServer', 'connection'], (webCtx) => attach(webCtx));
+    const seat = ctx.inject(['webServer', 'connection'], (webCtx) => {
+      const dispose = attach(webCtx);
+      if (dispose) {
+        if (typeof webCtx.effect === 'function') {
+          webCtx.effect(() => dispose, 'dsh-better-tools-ctrl: routes');
+        } else {
+          ctx.effect(() => dispose, 'dsh-better-tools-ctrl: routes');
+        }
+      }
+    });
     ctx.effect(() => () => {
       if (typeof seat === 'function') {
         seat();
@@ -247,6 +247,6 @@ export function registerControlRoutes(
 
   const dispose = attach(ctx);
   if (dispose) {
-    ctx.effect(() => dispose, 'dsh-better-tools-ctrl: http route');
+    ctx.effect(() => dispose, 'dsh-better-tools-ctrl: routes');
   }
 }

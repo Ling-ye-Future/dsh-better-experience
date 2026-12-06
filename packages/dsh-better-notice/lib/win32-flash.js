@@ -51,10 +51,18 @@ function* iterKoffiCandidates(env = {}) {
   const resourcesPath = env.resourcesPath ?? process.resourcesPath
   const execPath = env.execPath ?? process.execPath
   const moduleDir = env.moduleDir ?? dirname(fileURLToPath(import.meta.url))
-  const rel = [
-    join('@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node'),
-    join('koffi', 'build', 'koffi', 'koffi.node'),
-  ]
+  const arch = env.arch ?? process.arch
+  const rel = arch === 'arm64'
+    ? [
+        join('@koromix', 'koffi-win32-arm64', 'win32_arm64', 'koffi.node'),
+        join('@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node'),
+        join('koffi', 'build', 'koffi', 'koffi.node'),
+      ]
+    : [
+        join('@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node'),
+        join('@koromix', 'koffi-win32-arm64', 'win32_arm64', 'koffi.node'),
+        join('koffi', 'build', 'koffi', 'koffi.node'),
+      ]
   const seen = new Set()
   const emitRoot = function* (root) {
     for (const r of rel) {
@@ -400,33 +408,45 @@ function isWindowValid(win32, hwnd) {
   return status !== 0 && status !== false
 }
 
+const DEFAULT_WINDOW_RETRY_COOLDOWN_MS = 2000
+
 /**
  * The flashing seat. Construction is silent; the first real use loads koffi and
- * resolves the window, and any failure is reported exactly once.
+ * resolves the window. Permanent platform/koffi failures disable flashing once,
+ * while transient missing/hidden windows or cold-start process-table misses
+ * retry after a bounded cooldown instead of locking out forever.
  */
 export class TaskbarFlasher {
   #platform
   #warn
   #resolveWindow
   #loadWin32
+  #now
+  #retryCooldownMs
   #loaded
   #hwnd
   #activated = false
   #failed = false
   #stopped = true
+  #nextResolveAt = 0
+  #warnedMissingWindow = false
 
   /**
    * @param options - injectable seams for tests.
    * @param options.platform - platform id; anything but 'win32' disables flashing.
-   * @param options.warn - one-shot warning sink.
+   * @param options.warn - warning sink.
    * @param options.resolveWindow - returns the HWND to flash, or undefined.
    * @param options.loadWin32 - returns the loaded Win32 seat, or throws.
+   * @param options.now - clock function for retry cooldown (injectable for tests).
+   * @param options.retryCooldownMs - cooldown between transient window lookup retries.
    */
   constructor(options = {}) {
     this.#platform = options.platform ?? process.platform
     this.#warn = options.warn ?? (() => {})
     this.#resolveWindow = options.resolveWindow ?? (win32 => resolveOwnWindow({ win32 }))
     this.#loadWin32 = options.loadWin32 ?? (() => loadWin32())
+    this.#now = options.now ?? (() => Date.now())
+    this.#retryCooldownMs = options.retryCooldownMs ?? DEFAULT_WINDOW_RETRY_COOLDOWN_MS
     this.#loaded = undefined
     this.#hwnd = undefined
   }
@@ -441,28 +461,42 @@ export class TaskbarFlasher {
     return this.#hwnd
   }
 
+  /** Record a transient window miss with a retry cooldown (without permanent lockout). */
+  #deferWindow(reason) {
+    this.#hwnd = undefined
+    this.#nextResolveAt = this.#now() + this.#retryCooldownMs
+    if (!this.#warnedMissingWindow) {
+      this.#warnedMissingWindow = true
+      this.#warn(`[dsh-notice] 暂未找到可用 DSH 窗口，稍后将重试：${reason}`)
+    }
+  }
+
   /**
    * If `IsWindow(this.#hwnd) === 0` (e.g. close-to-tray destroyed and recreated
-   * the main window), re-resolve `#hwnd` once before calling `#fail()`.
+   * the main window) or no window has been resolved yet, re-resolve `#hwnd`
+   * respecting the transient retry cooldown.
    */
   #ensureLiveWindow(win32) {
     if (isWindowValid(win32, this.#hwnd)) return true
     this.#activated = false
     this.#stopped = true
+    if (this.#nextResolveAt > 0 && this.#now() < this.#nextResolveAt) {
+      return false
+    }
     let nextHwnd
     try {
       nextHwnd = this.#resolveWindow(win32)
     } catch (error) {
-      this.#hwnd = undefined
-      this.#fail(`查找 DSH 窗口失败（${error?.message ?? String(error)}）`)
+      this.#deferWindow(`查找 DSH 窗口失败（${error?.message ?? String(error)}）`)
       return false
     }
     if (nextHwnd === undefined || !isWindowValid(win32, nextHwnd)) {
-      this.#hwnd = undefined
-      this.#fail('未找到当前 DSH 进程拥有的可见顶层窗口')
+      this.#deferWindow('未找到当前 DSH 进程拥有的可见顶层窗口')
       return false
     }
     this.#hwnd = nextHwnd
+    this.#nextResolveAt = 0
+    this.#warnedMissingWindow = false
     return true
   }
 
@@ -489,7 +523,7 @@ export class TaskbarFlasher {
     }
   }
 
-  /** Report a failure once and disable flashing for the rest of the process. */
+  /** Report a permanent failure once and disable flashing for the rest of the process. */
   #fail(reason) {
     if (this.#failed) return
     this.#failed = true
@@ -497,9 +531,10 @@ export class TaskbarFlasher {
   }
 
   /**
-   * Resolve the window and the Win32 functions. Resolved once; a host that
-   * cannot flash does not retry the expensive lookup on every notification.
-   * @returns the Win32 seat, or undefined when flashing is unavailable.
+   * Load the Win32 binding once. Permanent platform or koffi load failures
+   * latch `#failed = true`; window resolution is handled separately by
+   * `#ensureLiveWindow` so transient misses can recover.
+   * @returns the Win32 seat, or undefined when flashing is permanently unavailable.
    */
   #ensure() {
     if (this.#failed) return undefined
@@ -515,18 +550,6 @@ export class TaskbarFlasher {
       this.#fail(`koffi/Win32 加载失败（${error?.message ?? String(error)}）`)
       return undefined
     }
-    let hwnd
-    try {
-      hwnd = this.#resolveWindow(win32)
-    } catch (error) {
-      this.#fail(`查找 DSH 窗口失败（${error?.message ?? String(error)}）`)
-      return undefined
-    }
-    if (hwnd === undefined) {
-      this.#fail('未找到当前 DSH 进程拥有的可见顶层窗口')
-      return undefined
-    }
-    this.#hwnd = hwnd
     this.#loaded = win32
     return win32
   }
@@ -595,6 +618,8 @@ export class TaskbarFlasher {
     this.#loaded = undefined
     this.#activated = false
     this.#stopped = true
+    this.#nextResolveAt = 0
+    this.#warnedMissingWindow = false
     resetProcessTableCache()
   }
 }
