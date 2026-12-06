@@ -1,6 +1,6 @@
 {
   "name": "dsh-better-experience-monorepo",
-  "version": "0.3.7",
+  "version": "0.3.11",
   "private": true,
   "description": "Self-contained monorepo for DSH Better Experience suite and all 10 @local/dsh-better-* plugins.",
   "type": "module",
@@ -12,13 +12,13 @@
     "node": ">=20"
   },
   "scripts": {
-    "build:grill": "npm --workspace @local/dsh-better-grill run build",
     "build:view": "npm --workspace @local/dsh-better-view run build",
     "build:latex": "npm --workspace @local/dsh-better-latex run build",
     "build:plan": "npm --workspace @local/dsh-better-plan run build",
     "build:ssh": "npm --workspace @local/dsh-better-ssh run build",
     "build:git": "npm --workspace @local/dsh-better-git run build",
     "build:toolkit": "npm --workspace @local/dsh-better-toolkit run build",
+    "build:tools-ctrl": "npm --workspace @local/dsh-better-tools-ctrl run build",
     "build:automation": "npm --workspace @local/dsh-better-automation run build",
     "stage:vendors": "node scripts/stage-vendors.mjs",
     "build:suite": "npm --workspace @local/dsh-better-experience run build",
@@ -28,12 +28,17 @@
     "build:install": "npm run build && npm run install:dsh",
     "test:unit": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/run-tests.mjs --fast",
-    "test": "npm run build && npm run test:unit"
+    "test": "npm run build && npm run test:unit && npm run check:gates",
+    "lint": "biome lint scripts packages/dsh-better-shared/src packages/dsh-better-plan/src/grill-host.js packages/dsh-better-plan/src/grill-policy.js packages/dsh-better-plan/src/client-grill.jsx packages/dsh-better-plan/src/plan-store.js packages/dsh-better-plan/src/work-trail.js packages/dsh-better-plan/src/walkthrough-guidance.js packages/dsh-better-plan/src/plan-trail-routes.js packages/dsh-better-plan/src/client-trail-store.js packages/dsh-better-plan/src/client-plan-revisions.jsx packages/dsh-better-plan/src/client-walkthrough.jsx",
+    "typecheck": "tsc -p tsconfig.checkjs.json",
+    "check:source": "npm run lint && npm run typecheck && node scripts/check-gates.mjs --source-only",
+    "check:gates": "npm run lint && npm run typecheck && node --test scripts/test/gates.test.mjs && node scripts/check-gates.mjs"
   },
   "overrides": {
     "katex": "$katex"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@codemirror/autocomplete": "^6.18.0",
     "@codemirror/commands": "^6.7.0",
     "@codemirror/language": "^6.10.0",

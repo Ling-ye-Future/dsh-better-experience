@@ -292,6 +292,9 @@ export interface GitScmLocaleKeys {
   'commit.replace': string
   'commit.replaceNotice': string
   'commit.truncated': string
+  'commit.privacyTitle': string
+  'commit.privacyHint': string
+  'commit.privacyCommitAnyway': string
   'error.aiUnavailable': string
   'error.aiFailed': string
   'error.noChanges': string
@@ -398,6 +401,8 @@ export interface GitScmLocaleKeys {
   'error.nothingStaged': string
   /** `git-scm/empty-message`. */
   'error.emptyMessage': string
+  /** `git-scm/privacy-findings`. */
+  'error.privacyFindings': string
   /** `git-scm/git-failed`. */
   'error.gitFailed': string
   /** `git-scm/timeout`. */
@@ -818,6 +823,9 @@ export const en: Record<GitScmLocaleKey, string> = {
   'commit.replace': 'Replace title and body',
   'commit.replaceNotice': 'Replace your current title and body with this suggestion? Editing either field cancels this suggestion.',
   'commit.truncated': 'Some change content was omitted or truncated. Review the suggestion.',
+  'commit.privacyTitle': 'Potential sensitive info detected in staged changes',
+  'commit.privacyHint': 'Review the flagged locations before committing, or confirm to commit anyway.',
+  'commit.privacyCommitAnyway': 'Commit anyway',
   'error.aiUnavailable': 'The session model or AI service is unavailable.',
   'error.aiFailed': 'AI generation failed. Your message was kept. Try again.',
   'error.noChanges': 'There are no changes to describe.',
@@ -870,6 +878,7 @@ export const en: Record<GitScmLocaleKey, string> = {
   'error.pathOutsideRepository': 'That path is outside the repository.',
   'error.nothingStaged': 'Nothing is staged to commit.',
   'error.emptyMessage': 'Enter a commit message.',
+  'error.privacyFindings': 'Commit paused: possible credentials or local machine paths were detected in staged additions.',
   'error.gitFailed': 'A Git command failed.',
   'error.timeout': 'The Git command timed out.',
   'error.outputTooLarge': 'The Git output was larger than the size limit.',
@@ -1171,6 +1180,9 @@ export const zh: Record<GitScmLocaleKey, string> = {
   'commit.replace': '替换标题和正文',
   'commit.replaceNotice': '是否用以下建议替换当前标题和正文？继续编辑任一输入框将取消此建议。',
   'commit.truncated': '部分变更内容已省略或截断，请核对生成结果。',
+  'commit.privacyTitle': '暂存区检测到疑似敏感信息或本机路径',
+  'commit.privacyHint': '请先核查以下命中位置，确认无泄漏后再决定是否继续提交。',
+  'commit.privacyCommitAnyway': '确认无误，仍然提交',
   'error.aiUnavailable': '当前会话模型或 AI 服务不可用。',
   'error.aiFailed': 'AI 生成失败，已保留原内容，请重试。',
   'error.noChanges': '当前没有可供生成说明的变更。',
@@ -1223,6 +1235,7 @@ export const zh: Record<GitScmLocaleKey, string> = {
   'error.pathOutsideRepository': '该路径不在仓库内。',
   'error.nothingStaged': '没有已暂存的改动可提交。',
   'error.emptyMessage': '请输入提交信息。',
+  'error.privacyFindings': '提交已暂停：暂存区新增行检测到疑似凭据或本机绝对路径。',
   'error.gitFailed': 'Git 命令执行失败。',
   'error.timeout': 'Git 命令超时。',
   'error.outputTooLarge': 'Git 输出超出大小上限。',

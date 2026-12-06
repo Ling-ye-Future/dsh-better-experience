@@ -9,7 +9,7 @@ const DARK_THEME_STORE_BY_DOC = new WeakMap();
 
 function subscribeHostDarkTheme(listener) {
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined' || !document.body) {
-    return () => {};
+    return () => { /* No observer was registered. */ };
   }
   let entry = DARK_THEME_STORE_BY_DOC.get(document);
   if (!entry) {
@@ -83,7 +83,7 @@ export function useCopyFeedback(code) {
       setCopied(true);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1200);
-    }).catch(() => {});
+    }).catch(() => { /* Keep the button in its original state if access is denied. */ });
   };
 
   return [copied, onCopy];

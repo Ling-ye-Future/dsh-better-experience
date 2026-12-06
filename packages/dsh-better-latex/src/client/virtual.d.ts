@@ -1,3 +1,5 @@
+declare const __dshLoadChunk: ((specifier: string) => Promise<unknown>) | undefined;
+
 declare module '*.css' {
   const content: string;
   export default content;

@@ -24,8 +24,30 @@ test('dsh-better-presets cordis.patch.yml parses cleanly and defines collaborati
   const plugins = row.getIn(['config', 'plugins'])?.items ?? [];
   const personaPrefix = plugins[0]?.getIn?.(['config', 'prefix']);
   assert.equal(typeof personaPrefix, 'string');
-  assert.match(personaPrefix, /未挂载 `dispatch_ledger`/);
-  assert.match(personaPrefix, /不得因未挂载账本工具而拒绝委派/);
+  // Baseline before refactor was 5432 chars; keep a strict upper guard against prompt bloat.
+  assert.ok(personaPrefix.length < 4050, `Expected compact persona prefix (< 4050 chars), got ${personaPrefix.length}`);
+  assert.doesNotMatch(personaPrefix, /dispatch_ledger|team_task_list|parent_mandate|steer header/);
+  assert.match(personaPrefix, /<grill_me_mode>/);
+  assert.match(personaPrefix, /grill-me:policy/);
+  assert.match(personaPrefix, /不可逆风险.*不视为同意|跳过.*不视为同意/);
+  assert.match(personaPrefix, /```ui-preview```/);
+  assert.match(personaPrefix, /```flow-diagram```/);
+  assert.match(personaPrefix, /禁止在代码、配置、测试或文档中写入本机绝对路径/);
+  assert.match(personaPrefix, /通用占位路径时，落盘前须先向用户申请确认/);
+  assert.match(personaPrefix, /拒绝调用侧补丁式特判/);
+  assert.match(personaPrefix, /凡修改涉及前端 UI，交付时优先提供可交互预览界面/);
+  assert.match(personaPrefix, /默认只跑受影响模块的针对性单元测试.*不主动触发耗时全量回归、全量打包或哈希校验/);
+  assert.match(personaPrefix, /执行 `git commit` 前必须优先核查变更集中的隐私与敏感信息/);
+
+  const planningGroup = plugins.find(p => p?.get?.('id') === 'planning');
+  const planModePlugin = planningGroup?.get?.('config')?.items?.find(p => p?.get?.('id') === 'plan-mode');
+  const planSection = planModePlugin?.getIn?.(['config', 'section']);
+  assert.equal(typeof planSection, 'string');
+  assert.match(planSection, /你当前处于计划模式/);
+  assert.match(planSection, /tools\.exit_plan_mode\(\{ plan \}\)/);
+  assert.match(planSection, /run_code/);
+  assert.match(planSection, /tools\.todo_write/);
+  assert.match(planSection, /\/plan off/);
 
   const skillPlugin = plugins.find(p => p?.get?.('id') === 'skill-filesystem');
   assert.ok(skillPlugin, 'Expected skill-filesystem plugin entry for dynamic user/project skills');

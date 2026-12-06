@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { common } from 'lowlight';
 import { ensureStyles, readClientService } from '@local/dsh-better-shared/client';
+import { PluginErrorBoundary, readPreviewFailureLabels } from '@local/dsh-better-shared/error-boundary';
 import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
@@ -14,8 +15,11 @@ import { isUiPreviewLanguage } from './ui-preview-spec.js';
 import { buildPreviewLabels } from './ui-preview-labels.js';
 import { UiPreviewBlock, useParsedUiPreview } from './ui-preview-ui.jsx';
 import { registerChatFences } from './client-chat-fence.jsx';
+import { registerGrillCapsule } from './client-grill.jsx';
+import { usePlanRevisions } from './client-plan-revisions.jsx';
+import { installPlanTabDeduplicator, startTrailLiveBridge } from './client-trail-store.js';
+import { registerWalkthroughTab } from './client-walkthrough.jsx';
 import {
-  disposeLoadedMermaidFrame,
   loadFlowChunk,
   loadMathChunk,
   loadMermaidChunk,
@@ -103,8 +107,7 @@ function sessionCwdOf(scope, sessionId) {
   }
 }
 
-function usePlan({ useTabInfo, useResource }) {
-  const { tab } = useTabInfo();
+function usePlan({ tab, useResource }) {
   const { address, params } = tab.navigation;
   const target = useMemo(() => parsePlanAddress(address), [address]);
   const resource = useResource(target?.kind === 'plan' ? address : '');
@@ -595,12 +598,16 @@ function useReceiptBanner(visible, address, markdown) {
 }
 
 function PlanBody(props) {
-  const { t, betterSidebar, seatSessionId, workspaceCwd, sessionList, sessionStatus, getAnnotationDraft } = props;
+  const { ctx, t, betterSidebar, seatSessionId, workspaceCwd, sessionList, sessionStatus, getAnnotationDraft } = props;
   const { address, document, state, target, tab } = usePlan(props);
   const sessionId = fileSession(target, seatSessionId);
+  const trailSessionId = sessionId ?? (target?.kind === 'review' && target.sessionId === seatSessionId ? seatSessionId : undefined);
   const previewRef = useRef(null);
   const articleRef = useRef(null);
-  const { showReceipt, onSent } = useReceiptBanner(tab.visible, address, document?.markdown);
+  const rev = usePlanRevisions({ ctx, sessionId: trailSessionId, target, document, sessionStatus, visible: tab.visible });
+  const displayMarkdown = rev.effectiveMarkdown ?? document?.markdown;
+  const displayTarget = rev.effectiveTarget ?? target;
+  const { showReceipt, onSent } = useReceiptBanner(tab.visible, address, displayMarkdown);
   const effectiveCwd = useSessionCwd(sessionList, sessionId, workspaceCwd);
   const openFile = useMemo(() => createWorkspaceFileOpener(betterSidebar, sessionId), [betterSidebar, sessionId]);
   const codeLabels = useMemo(() => buildCodeLabels(t), [t]);
@@ -611,14 +618,17 @@ function PlanBody(props) {
     [],
   );
   const activeSessionId = tab.visible && state === 'ready' ? sessionId : undefined;
+  const documentKey = displayTarget?.kind === 'plan' && displayTarget.callId
+    ? `${address}:${displayTarget.callId}`
+    : address;
 
   return <section className="dbp-preview" ref={previewRef} tabIndex={0} aria-label={document?.title || t('document')}>
     <ManagedStyle styleId={planStyleId} cssText={fullPlanCss} />
     {state === 'ready' ? <>
       <PlanAnnotationBinding articleRef={articleRef} previewRef={previewRef} getAnnotationDraft={getAnnotationDraft}
         t={t} showReceipt={showReceipt} onSent={onSent} sessionId={activeSessionId}
-        target={target} markdown={document.markdown} sessionStatus={sessionStatus} />
-      <PlanDocument key={address} articleRef={articleRef} markdown={document.markdown} visible={tab.visible}
+        target={displayTarget} markdown={displayMarkdown} sessionStatus={sessionStatus} />
+      <PlanDocument key={documentKey} articleRef={articleRef} markdown={displayMarkdown} visible={tab.visible}
         openFile={openFile} scrollToFragment={scrollToFragment} workspaceCwd={effectiveCwd}
         codeLabels={codeLabels} mermaidLabels={mermaidLabels} previewLabels={previewLabels} tableLabel={t('table')}
         footnotesLabel={t('footnotes')} fileErrorLabel={t('fileUnavailable')} />
@@ -626,15 +636,36 @@ function PlanBody(props) {
   </section>;
 }
 
+function PlanBodySlot(props) {
+  const { tab } = props.useTabInfo();
+  return <PluginErrorBoundary
+    resetKey={tab.navigation.address}
+    surfaceId="better-plan:body"
+    labels={readPreviewFailureLabels(props.t)}
+  >
+    <PlanBody {...props} tab={tab} />
+  </PluginErrorBoundary>;
+}
+
+function PlanTitleSlot(props) {
+  const { tab } = props.useTabInfo();
+  return <PluginErrorBoundary
+    resetKey={tab.navigation.address}
+    surfaceId="better-plan:title"
+    labels={readPreviewFailureLabels(props.t)}
+    variant="compact"
+  >
+    <PlanTitle {...props} tab={tab} />
+  </PluginErrorBoundary>;
+}
+
 function registerPlanPreview(scope, betterSidebar) {
   const { sessionStatus } = scope.uiSession;
   const getAnnotationDraft = createAnnotationDrafts();
-  scope.effect(() => () => {
-    disposeLoadedMermaidFrame();
-  }, 'better-plan: mermaid sandbox cleanup');
   scope.slots.inject(bodySlot, () => scope.slots.register({
     name: bodySlot, key: id, locale,
     inject: seatSessionId => ({
+      ctx: scope,
       betterSidebar,
       seatSessionId,
       workspaceCwd: sessionCwdOf(scope, seatSessionId),
@@ -642,13 +673,13 @@ function registerPlanPreview(scope, betterSidebar) {
       sessionStatus,
       getAnnotationDraft,
     }),
-  }, PlanBody));
+  }, PlanBodySlot));
   scope.slots.inject(titleSlot, () => scope.slots.register({
     name: titleSlot, key: id, locale, inject: () => ({ betterSidebar }),
-  }, PlanTitle));
+  }, PlanTitleSlot));
   const t = scope.locale.bind(locale);
   scope.effect(() => scope.sidebarRightTabs.register({
-    id, kind: 'plan', priority: 'extension',
+    id, kind: 'plan', priority: 'extension', multiple: false,
     patterns: ['dsh-resource://plan/**', 'dsh-resource://plan-review/**'],
     canOpen: address => parsePlanAddress(address) !== undefined,
     title: () => t('document'),
@@ -673,6 +704,7 @@ export function apply(ctx) {
   ctx.inject(['slots', 'locale'], (scope) => {
     scope.effect(() => scope.locale.register(locale, { en: en.ui, zh: zh.ui }), 'better-plan: dictionaries');
     scope.effect(() => registerChatFences(scope, locale, installPlanStyles), 'better-plan: chat fence layers');
+    scope.effect(() => registerGrillCapsule(scope, locale), 'better-plan: grill composer capsule');
   });
 
   // No static import or second Better Sidebar installation; a missing/disabled
@@ -680,6 +712,19 @@ export function apply(ctx) {
   ctx.inject(['betterSidebar'], (scope) => {
     const { betterSidebar, sidebarRightTabs } = scope;
     if (!isCompatibleBetterSidebar(betterSidebar)) return;
+
+    scope.effect(() => registerWalkthroughTab(scope, betterSidebar, {
+      locale,
+      PlanDocument,
+      installPlanStyles,
+      createWorkspaceFileOpener,
+      sessionCwdOf,
+      buildCodeLabels,
+      buildMermaidLabels,
+      buildPreviewLabels,
+    }), 'better-plan: walkthrough sidebar tab');
+    scope.effect(() => startTrailLiveBridge(scope, betterSidebar), 'better-plan: live trail sse bridge');
+    scope.effect(() => installPlanTabDeduplicator(scope), 'better-plan: single plan tab deduplicator');
 
     scope.effect(() => {
       let waiting = true;

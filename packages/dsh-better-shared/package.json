@@ -7,7 +7,10 @@
   "description": "Compile-time internal shared foundation for @local/dsh-better-* plugins (zero external runtime dependency).",
   "exports": {
     "./host": "./src/host.js",
+    "./sse": "./src/sse.js",
     "./client": "./src/client.js",
+    "./chunk-loader": "./src/chunk-loader.js",
+    "./error-boundary": "./src/error-boundary.jsx",
     "./composer-bridge": "./src/composer-bridge.js",
     "./minimalist.css": "./src/minimalist.css",
     "./workspace-path": "./src/workspace-path.js",

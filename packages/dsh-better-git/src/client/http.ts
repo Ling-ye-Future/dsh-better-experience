@@ -67,6 +67,8 @@ export interface GitScmRequestBody {
   readonly area?: string
   /** The commit message, when the route commits. */
   readonly message?: string
+  /** Explicit second-step confirmation to proceed past a pre-commit privacy warning. */
+  readonly allowPrivacyBypass?: boolean
   readonly language?: 'zh' | 'en'
   /** How many commits the history route returns. */
   readonly limit?: number

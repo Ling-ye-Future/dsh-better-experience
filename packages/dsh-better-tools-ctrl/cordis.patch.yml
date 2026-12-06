@@ -1,0 +1,5 @@
+# Bundle patch for @local/dsh-better-tools-ctrl.
+- insert:
+    - id: better-tools-ctrl
+      name: '@local/dsh-better-tools-ctrl'
+      disabled: !!js "(() => { const list = [...ctx.loader.entries()]; const idx = list.findIndex((e) => e.options.id === 'better-tools-ctrl'); return (idx === -1 ? list : list.slice(0, idx)).some((e) => e.options.name === '@local/dsh-better-tools-ctrl' && e.options.disabled !== true); })()"

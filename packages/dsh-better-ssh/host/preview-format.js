@@ -186,10 +186,6 @@ export async function preparePreviewFile(target, format, linkPort = codec.port, 
       }
       break;
     case 'html':
-      if (richViewerActive) {
-        decodeText(bytes);
-        return;
-      }
       output = Buffer.from(sanitizeHtml(decodeText(bytes), linkPort), 'utf8');
       break;
     case 'text':

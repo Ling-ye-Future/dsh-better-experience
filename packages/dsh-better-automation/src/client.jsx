@@ -20,7 +20,7 @@ import {
   DEFAULT_BOT_TASKS,
   DEFAULT_PATROL_TASKS,
 } from './roles-presets.js';
-import css from './styles.css';
+import css from './styles.js';
 import { CHECKPOINT_KIND, checkpointDefinition } from './checkpoint.js';
 import { locateConversationCheckpoint } from './checkpoint-navigation.js';
 export { clearLocatedCheckpointFlash, locateConversationCheckpoint } from './checkpoint-navigation.js';
@@ -447,6 +447,7 @@ export function SuperviseCapsuleControl(props) {
 }
 
 const DEFAULT_TEMPLATE = DEBATE_TEMPLATES[0];
+const VALID_SUB_TABS = new Set(['orchestrate', 'debate', 'automation', 'supervise', 'bindings']);
 
 function resolveInitialSubTab(defaultSubTab, defaultCollabView, defaultSetupMode) {
   if (defaultSubTab === 'debate' && defaultCollabView === 'supervise') return 'supervise';
@@ -454,7 +455,7 @@ function resolveInitialSubTab(defaultSubTab, defaultCollabView, defaultSetupMode
   if (defaultSubTab === 'debate' && (defaultSetupMode === 'patrol' || defaultSetupMode === 'bot')) {
     return 'automation';
   }
-  return defaultSubTab || 'orchestrate';
+  return VALID_SUB_TABS.has(defaultSubTab) ? defaultSubTab : 'orchestrate';
 }
 
 const defaultTranslate = k => zh.ui[k] ?? en.ui[k] ?? k;
@@ -683,6 +684,25 @@ export function DebateWorkbenchPanel({
       return nextTab;
     });
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return undefined;
+    }
+    const onNavigate = (ev) => {
+      const detail = ev?.detail;
+      if (!detail || typeof detail !== 'object') return;
+      if (detail.sessionId && sessionId && detail.sessionId !== sessionId) return;
+      const nextTab = typeof detail.subTab === 'string' ? detail.subTab.trim() : '';
+      if (VALID_SUB_TABS.has(nextTab)) {
+        navigateTab(nextTab);
+      }
+    };
+    window.addEventListener('dsh-better-automation:navigate', onNavigate);
+    return () => {
+      window.removeEventListener('dsh-better-automation:navigate', onNavigate);
+    };
+  }, [sessionId, navigateTab]);
 
   const syncContractForm = useCallback((contract) => {
     if (!contract) return;
@@ -975,7 +995,10 @@ export function DebateWorkbenchPanel({
   const groupItems = useMemo(() => recentDebates.filter(d => !d.isPatrol), [recentDebates]);
   const autoItems = useMemo(() => recentDebates.filter(d => d.isPatrol), [recentDebates]);
 
-  // Real-time SSE stream
+  const loadOverviewRef = useRef(loadOverview);
+  loadOverviewRef.current = loadOverview;
+
+  // Real-time SSE stream with silent reconnect self-healing
   useEffect(() => {
     if (!sessionId || typeof EventSource === 'undefined') return undefined;
     const url = `${resolveApiUrl('agents-debate/api/stream', betterSidebar)}?sessionId=${encodeURIComponent(sessionId)}`;
@@ -986,12 +1009,36 @@ export function DebateWorkbenchPanel({
       return undefined;
     }
 
+    let hasConnectedOnce = false;
+    let sawDisconnect = false;
+    let lastReconnectSyncAt = 0;
+
+    es.onerror = () => {
+      if (hasConnectedOnce) {
+        sawDisconnect = true;
+      }
+    };
+
     es.onmessage = (ev) => {
       if (!mountedRef.current || !ev.data) return;
       let payload;
       try {
         payload = JSON.parse(ev.data);
       } catch {
+        return;
+      }
+
+      if (payload.type === 'connected') {
+        if (!hasConnectedOnce) {
+          hasConnectedOnce = true;
+        } else if (sawDisconnect) {
+          sawDisconnect = false;
+          const now = Date.now();
+          if (now - lastReconnectSyncAt >= 2000) {
+            lastReconnectSyncAt = now;
+            void loadOverviewRef.current?.();
+          }
+        }
         return;
       }
 
@@ -2439,16 +2486,23 @@ export function apply(ctx) {
       single: true,
       order: 62,
       icon: size => <BetterAutomationIcon size={size} />,
-      component: (tabProps) => (
-        <DebateWorkbenchPanel
-          scope={tabProps?.scope}
-          rootCtx={tabProps?.ctx ?? ctx}
-          sessionId={tabProps?.scope?.sessionId}
-          betterSidebar={betterSidebar}
-          onSubagentJump={tabProps?.onSubagentJump}
-          t={t}
-        />
-      ),
+      component: (tabProps) => {
+        const rawSubTab = tabProps?.tab?.subTab ?? tabProps?.subTab;
+        const initialSubTab = typeof rawSubTab === 'string' && VALID_SUB_TABS.has(rawSubTab.trim())
+          ? rawSubTab.trim()
+          : undefined;
+        return (
+          <DebateWorkbenchPanel
+            scope={tabProps?.scope}
+            rootCtx={tabProps?.ctx ?? ctx}
+            sessionId={tabProps?.scope?.sessionId}
+            betterSidebar={betterSidebar}
+            onSubagentJump={tabProps?.onSubagentJump}
+            {...(initialSubTab ? { defaultSubTab: initialSubTab } : {})}
+            t={t}
+          />
+        );
+      },
     });
   };
 

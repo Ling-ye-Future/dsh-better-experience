@@ -890,12 +890,21 @@ body[data-ds-dark-theme] .dbl-root,
 
 .dbl-pdf-page-slot {
   position: relative;
+  width: calc(var(--dbl-page-w, 0px) * var(--dbl-scale, 1));
+  height: calc(var(--dbl-page-h, 0px) * var(--dbl-scale, 1));
   background: #ffffff;
   border: 1px solid var(--dbl-border);
   box-shadow: var(--dbl-shadow);
   border-radius: 3px;
   flex-shrink: 0;
   overflow: hidden;
+  contain: layout style paint;
+}
+
+.dbl-pdf-page-slot > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .dbl-pdf-viewport.is-dark-paper .dbl-pdf-page-slot canvas {
@@ -903,6 +912,7 @@ body[data-ds-dark-theme] .dbl-root,
 }
 
 .dbl-pdf-text-layer {
+  --scale-factor: var(--dbl-scale, 1);
   position: absolute;
   text-align: initial;
   inset: 0;

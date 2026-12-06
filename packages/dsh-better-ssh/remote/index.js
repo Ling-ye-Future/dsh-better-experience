@@ -3,9 +3,36 @@ import { readFileSync } from 'node:fs';
 
 const helperBytes = readFileSync(new URL('../remote/helper.py', import.meta.url));
 const helper = helperBytes.toString('base64');
-export const helperHash = createHash('sha256').update(helperBytes).digest('hex').slice(0, 16);
-export const helperCachePath = `/tmp/.dsh-better-ssh-helper-${helperHash}.py`;
+export const helperSha256 = createHash('sha256').update(helperBytes).digest('hex');
+export const helperHash = helperSha256.slice(0, 16);
+export const helperCachePath = `\${XDG_RUNTIME_DIR:-\${HOME}/.cache}/dsh-better-ssh/helper-${helperHash}.py`;
 const boot = 'import base64,sys;exec(compile(base64.b64decode(sys.argv[1]),"<dsh-better-ssh>","exec"))';
+const cachedBootSource = [
+  'import hashlib,os,stat,sys',
+  'h=sys.argv[1];u=os.geteuid();fn="helper-"+h[:16]+".py";c=[]',
+  'x=os.environ.get("XDG_RUNTIME_DIR","");m=os.environ.get("HOME","")',
+  'if x.startswith("/"):c.append(x+"/dsh-better-ssh")',
+  'if m.startswith("/"):c.append(m+"/.cache/dsh-better-ssh")',
+  'c.append("/tmp/dsh-better-ssh-"+str(u))',
+  'for d in c:',
+  ' try:',
+  '  df=os.open(d,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)',
+  '  try:',
+  '   ds=os.fstat(df)',
+  '   if not (ds.st_uid==u and (ds.st_mode&0o077)==0):continue',
+  '   ff=os.open(fn,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=df)',
+  '   with os.fdopen(ff,"rb") as f:',
+  '    fs=os.fstat(f.fileno())',
+  '    if not (stat.S_ISREG(fs.st_mode) and fs.st_uid==u and (fs.st_mode&0o077)==0 and fs.st_nlink==1):continue',
+  '    src=f.read(1048577)',
+  '  finally:os.close(df)',
+  '  if len(src)>1048576 or hashlib.sha256(src).hexdigest() not in (h,):continue',
+  '  sys.argv=[fn,sys.argv[2]];exec(compile(src,"<dsh-better-ssh>","exec"),{"__name__":"__main__"});sys.exit(0)',
+  ' except OSError:pass',
+  'sys.exit(2)',
+].join('\n');
+export const cachedBoot = `exec(${JSON.stringify(cachedBootSource)})`;
+export const buildCachedCommand = encoded => `python3 -I -B -c '${cachedBoot}' ${helperSha256} ${encoded}`;
 const hostSessions = new WeakMap();
 const frame = 'DSH_REMOTE_1\n';
 const outputLimit = 2 * 1024 * 1024;
@@ -64,7 +91,7 @@ export async function runRemote(ssh, alias, input, signal) {
   let usedBootstrap = !useCached;
   let response;
   try {
-    response = await ssh.exec(alias, useCached ? `python3 -I -B ${helperCachePath} ${encoded}` : bootstrapCommand, {
+    response = await ssh.exec(alias, useCached ? buildCachedCommand(encoded) : bootstrapCommand, {
       signal, timeoutMs: 60_000,
     });
     if (useCached && !signal?.aborted && !response?.cancelled && !response?.timedOut && !response?.signal &&

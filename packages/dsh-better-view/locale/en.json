@@ -1,5 +1,11 @@
 {
   "ui": {
+    "previewFailureTitle": "Preview couldn’t render",
+    "previewFailureDescription": "Retry this preview without changing the document.",
+    "previewFailureRetry": "Retry preview",
+    "previewFailureCopy": "Copy diagnostic",
+    "previewFailureCopied": "Diagnostic copied.",
+    "previewFailureCopyFailed": "Could not copy. Check clipboard permissions.",
     "viewerTitle": "Antigravity Document & Workflow Preview",
     "htmlViewerTitle": "Antigravity Interactive HTML & Diagram Preview",
     "htmlViewerBadge": "Interactive Preview",

@@ -215,6 +215,8 @@ export type GitScmErrorCode =
   | 'git-scm/commit-unreachable'
   /** The named commit is not one this repository has. */
   | 'git-scm/commit-not-found'
+  /** Staged diff triggered the pre-commit privacy or local-path guard. */
+  | 'git-scm/privacy-findings'
   /** Anything the Host could not classify. */
   | 'git-scm/internal'
 
@@ -556,6 +558,8 @@ export interface GitCommitRequest {
   readonly repoId: string
   /** Commit message; must be non-empty after trimming. */
   readonly message: string
+  /** Explicit second-step confirmation to proceed past a pre-commit privacy warning. */
+  readonly allowPrivacyBypass?: boolean
 }
 
 /** Separate route: an old Host cannot silently ignore the selection. */

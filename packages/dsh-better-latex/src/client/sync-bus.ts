@@ -40,67 +40,103 @@ function injectScriptTag(src: string): Promise<void> {
   });
 }
 
-export function loadLatexChunk<T = any>(chunkName: 'editor' | 'pdf', betterSidebar: any): Promise<T> {
-  if (resolvedChunks.has(chunkName)) {
-    return Promise.resolve(resolvedChunks.get(chunkName) as T);
+type LatexChunkName = 'editor' | 'pdf';
+type ChunkFactory = (require: (id: string) => unknown) => unknown;
+
+type SharedLatexMath = {
+  katex: { renderToString(latex: string, options?: unknown): string };
+  mathCss: string;
+};
+
+async function loadSharedLatexMath(): Promise<SharedLatexMath> {
+  if (typeof __dshLoadChunk !== 'function') {
+    throw new Error('DSH module loader unavailable for shared LaTeX KaTeX v1');
   }
+  const suite = await __dshLoadChunk('@local/dsh-better-experience') as {
+    loadSharedPreviewChunkV1?: (kind: 'math') => Promise<Partial<SharedLatexMath> | undefined>;
+  } | undefined;
+  if (typeof suite?.loadSharedPreviewChunkV1 !== 'function') {
+    throw new Error('Missing suite preview v1 loader for the LaTeX editor');
+  }
+  const math = await suite.loadSharedPreviewChunkV1('math');
+  if (typeof math?.katex?.renderToString !== 'function' || typeof math.mathCss !== 'string') {
+    throw new Error('Invalid shared LaTeX KaTeX v1 chunk exports');
+  }
+  return { katex: math.katex, mathCss: math.mathCss };
+}
+
+async function getLatexChunkRegistration(chunkName: LatexChunkName, betterSidebar: any): Promise<unknown> {
+  const readRegistration = () => {
+    const entry: unknown = (globalThis as any).__dshBetterLatexChunks__?.[chunkName];
+    if (entry == null) throw new Error('Chunk factory "' + chunkName + '" did not register.');
+    return entry;
+  };
+  if ((globalThis as any).__dshBetterLatexChunks__?.[chunkName] != null) return readRegistration();
+
+  if (typeof document === 'undefined' || !document.head) {
+    throw new Error('DOM unavailable for chunk script loading');
+  }
+
+  const fileName = chunkName === 'editor' ? 'client-editor.js' : 'client-pdf.js';
+  const routeRel = 'better-latex/bundle/' + fileName;
+  const primaryUrl = resolveLatexHostUrl(betterSidebar, routeRel);
+  try {
+    await injectScriptTag(primaryUrl);
+    return readRegistration();
+  } catch {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      const rootUrl = window.location.origin + '/' + routeRel;
+      if (rootUrl !== primaryUrl) {
+        try {
+          await injectScriptTag(rootUrl);
+          return readRegistration();
+        } catch { /* continue to blob fallback */ }
+      }
+    }
+
+    const res = await fetch(primaryUrl, { credentials: 'same-origin' });
+    if (!res.ok) {
+      throw new Error('Failed to fetch chunk ' + fileName + ' (HTTP ' + res.status + ')');
+    }
+    const jsText = await res.text();
+    const blobUrl = URL.createObjectURL(new Blob([jsText], { type: 'text/javascript' }));
+    try {
+      await injectScriptTag(blobUrl);
+      return readRegistration();
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  }
+}
+
+export function loadLatexChunk<T = any>(chunkName: LatexChunkName, betterSidebar: any): Promise<T> {
+  if (resolvedChunks.has(chunkName)) return Promise.resolve(resolvedChunks.get(chunkName) as T);
   const existing = inFlightChunks.get(chunkName);
   if (existing) return existing as Promise<T>;
 
   const promise = (async (): Promise<T> => {
-    const materialize = (): T => {
-      const registry = (globalThis as any).__dshBetterLatexChunks__;
-      const factory = registry?.[chunkName];
-      if (typeof factory !== 'function') {
-        throw new Error(`Chunk factory "${chunkName}" did not register.`);
+    const entry = await getLatexChunkRegistration(chunkName, betterSidebar);
+    let factory: ChunkFactory;
+    let math: SharedLatexMath | undefined;
+    if (typeof entry === 'function') {
+      factory = entry as ChunkFactory;
+    } else {
+      const descriptor = entry as { sharedMathVersion?: unknown; factory?: unknown };
+      if (chunkName !== 'editor' || descriptor.sharedMathVersion !== 1 || typeof descriptor.factory !== 'function') {
+        throw new Error('Unsupported LaTeX chunk registration for ' + chunkName);
       }
-      const exportsObj = factory((spec: string) => {
-        if (spec in CHUNK_EXTERNALS) return CHUNK_EXTERNALS[spec];
-        throw new Error(`Unsupported chunk external "${spec}"`);
-      });
-      resolvedChunks.set(chunkName, exportsObj);
-      return exportsObj as T;
-    };
-
-    if (typeof (globalThis as any).__dshBetterLatexChunks__?.[chunkName] === 'function') {
-      return materialize();
+      factory = descriptor.factory as ChunkFactory;
+      math = await loadSharedLatexMath();
     }
 
-    if (typeof document === 'undefined' || !document.head) {
-      throw new Error('DOM unavailable for chunk script loading');
-    }
-
-    const fileName = chunkName === 'editor' ? 'client-editor.js' : 'client-pdf.js';
-    const routeRel = `better-latex/bundle/${fileName}`;
-    const primaryUrl = resolveLatexHostUrl(betterSidebar, routeRel);
-
-    try {
-      await injectScriptTag(primaryUrl);
-      return materialize();
-    } catch {
-      if (typeof window !== 'undefined' && window.location?.origin) {
-        const rootUrl = `${window.location.origin}/${routeRel}`;
-        if (rootUrl !== primaryUrl) {
-          try {
-            await injectScriptTag(rootUrl);
-            return materialize();
-          } catch { /* continue to blob fallback */ }
-        }
-      }
-
-      const res = await fetch(primaryUrl, { credentials: 'same-origin' });
-      if (!res.ok) {
-        throw new Error(`Failed to fetch chunk ${fileName} (HTTP ${res.status})`);
-      }
-      const jsText = await res.text();
-      const blobUrl = URL.createObjectURL(new Blob([jsText], { type: 'text/javascript' }));
-      try {
-        await injectScriptTag(blobUrl);
-        return materialize();
-      } finally {
-        URL.revokeObjectURL(blobUrl);
-      }
-    }
+    const exportsObj = factory(spec => {
+      if (Object.hasOwn(CHUNK_EXTERNALS, spec)) return CHUNK_EXTERNALS[spec];
+      if (math && spec === 'katex') return math.katex;
+      if (math && spec === 'virtual:katex-css') return math.mathCss;
+      throw new Error('Unsupported chunk external "' + spec + '"');
+    });
+    resolvedChunks.set(chunkName, exportsObj);
+    return exportsObj as T;
   })().finally(() => {
     inFlightChunks.delete(chunkName);
   });

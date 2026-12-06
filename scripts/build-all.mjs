@@ -33,13 +33,13 @@ function runStep(args, cwd, label, capture = false) {
 }
 
 const PARALLEL_BUILD_TARGETS = [
-  { name: 'dsh-better-grill', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-view', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-latex', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-plan', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-ssh', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-git', script: null },
   { name: 'dsh-better-toolkit', script: ['scripts/build.mjs'] },
+  { name: 'dsh-better-tools-ctrl', script: ['scripts/build.mjs'] },
   { name: 'dsh-better-automation', script: ['scripts/build.mjs'] },
 ].filter(t => t.script);
 

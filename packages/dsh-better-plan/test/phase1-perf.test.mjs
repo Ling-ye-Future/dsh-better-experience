@@ -701,3 +701,97 @@ test('PlanAnnotations coalesces pointermove via rAF, short-circuits same-block h
     act(() => root.unmount());
   });
 });
+
+test('Plan slots isolate failures, retry locally, and never copy the original exception', async context => {
+  context.mock.method(console, 'error', () => {});
+  const doc = createFakeDom();
+  const { mod } = await loadBundledModule('../lib/client.js', { externals: clientExternals });
+  const slots = new Map();
+  const locale = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'));
+  const t = k => locale.ui[k] ?? k;
+  const scope = {
+    betterSidebar: { version: '0.32.1', fileIcon: () => null, openFile() {} },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    locale: { register: () => () => {}, bind: () => t },
+    effect: fn => fn(),
+    sidebarRightTabs: {
+      get: () => ({ id: '@deepseek-ai/dsh-client-ui-plan' }),
+      subscribe: () => () => {},
+      register: () => () => {},
+    },
+    slots: {
+      inject: (_name, fn) => fn(),
+      register(meta, component) { slots.set(meta.name, { component, inject: meta.inject }); return () => {}; },
+    },
+  };
+  mod.apply({ inject: (_deps, fn) => fn(scope) });
+  const body = slots.get('sidebar.right.pane.tab');
+  const title = slots.get('sidebar.right.pane.tab.title');
+  const failure = new Error('PRIVATE_PLAN_PATH should not be public');
+  let checkpoint = 'c1';
+  let brokenBody = true;
+  let brokenTitle = true;
+  const makeProps = (slot, shouldThrow) => ({
+    ...slot.inject('s1'), t,
+    useTabInfo: () => ({ tab: { visible: true, title: 'Plan', navigation: { address: 'dsh-resource://plan/s1/' + checkpoint } } }),
+    useResource: () => {
+      if (shouldThrow()) throw failure;
+      return { status: 'live', value: { title: 'Restored title', markdown: 'Restored plan text' } };
+    },
+  });
+  const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let rejectCopy = false;
+  const copied = [];
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { async writeText(text) {
+      if (rejectCopy) throw new Error('clipboard denied');
+      copied.push(text);
+    } } },
+  });
+  try {
+    await withFakeGlobals(doc, {}, async () => {
+      const container = doc.createElement('div');
+      doc.body.appendChild(container);
+      const root = createRoot(container);
+      const draw = () => act(() => root.render(React.createElement(React.Fragment, null,
+        React.createElement('div', { className: 'plan-title-host' }, React.createElement(title.component, makeProps(title, () => brokenTitle))),
+        React.createElement('aside', { className: 'other-panel' }, 'Other panel stays live'),
+        React.createElement(body.component, makeProps(body, () => brokenBody)),
+      )));
+      try {
+        draw();
+        const sibling = container.querySelector('.other-panel');
+        assert.equal(container.querySelector('.plan-title-host').textContent, '实施计划');
+        assert.ok(container.querySelector('.dsh-preview-fault'));
+        assert.match(container.textContent, /预览未能正常显示/);
+        assert.doesNotMatch(container.textContent, /PRIVATE_PLAN_PATH/);
+        const copyButton = () => container.querySelector('.dsh-preview-fault-actions').querySelectorAll('button')[1];
+        await act(async () => copyButton().click());
+        assert.deepEqual(copied, ['PREVIEW_RENDER_FAILED · better-plan:body']);
+        assert.equal(container.querySelector('.dsh-preview-fault-status').textContent, '已复制诊断。');
+        rejectCopy = true;
+        await act(async () => copyButton().click());
+        assert.equal(container.querySelector('.dsh-preview-fault-status').textContent, '未能复制，请检查剪贴板权限。');
+        act(() => container.querySelector('.dsh-preview-fault-retry').click());
+        assert.ok(container.querySelector('.dsh-preview-fault'), 'recurring error stays isolated');
+        brokenBody = false;
+        act(() => container.querySelector('.dsh-preview-fault-retry').click());
+        assert.match(container.querySelector('.dbp-document').textContent, /Restored plan text/);
+        assert.equal(container.querySelector('.plan-title-host').textContent, '实施计划');
+        assert.equal(container.querySelector('.other-panel'), sibling);
+        checkpoint = 'c2';
+        brokenTitle = false;
+        draw();
+        assert.match(container.querySelector('.plan-title-host').textContent, /Restored title/);
+        assert.equal(container.querySelector('.dsh-preview-fault'), null);
+        assert.equal(container.querySelector('.other-panel'), sibling);
+      } finally {
+        act(() => root.unmount());
+      }
+    });
+  } finally {
+    if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator);
+    else delete globalThis.navigator;
+  }
+});

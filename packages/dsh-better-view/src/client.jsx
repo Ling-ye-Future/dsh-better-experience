@@ -5,6 +5,8 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { common } from 'lowlight';
 import { ensureStyles, readClientService, resolveHostApiUrl } from '@local/dsh-better-shared/client';
+import { createPreviewChunkLoaders, useLazyChunkStore, useSubscribedChunk } from '@local/dsh-better-shared/chunk-loader';
+import { PluginErrorBoundary, readPreviewFailureLabels } from '@local/dsh-better-shared/error-boundary';
 import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
@@ -22,6 +24,7 @@ import {
   remarkDocBadges,
   remarkDocHeadingSlugs,
 } from './markdown-plugins.js';
+import { parseAbsPath } from '@local/dsh-better-shared/workspace-path';
 import { resolveDocImageSrc, resolveDocLink } from './workspace-media.js';
 import {
   copyTextFallback,
@@ -35,9 +38,9 @@ import {
   computeWholeBlockHoverPosition,
   resolveHoverAnnotationBlock,
 } from './doc-annotations.jsx';
-import { HtmlPreviewSurface, buildAugmentedHtmlDocument, formatHtmlFixPrompt } from './html-viewer.jsx';
+import { HtmlPreviewSurface, MAX_HTML_HEIGHT, buildAugmentedHtmlDocument, formatHtmlFixPrompt } from './html-viewer.jsx';
 
-export { HOVERABLE_KINDS, buildAugmentedHtmlDocument, computeWholeBlockHoverPosition, formatHtmlFixPrompt, resolveHoverAnnotationBlock };
+export { HOVERABLE_KINDS, MAX_HTML_HEIGHT, buildAugmentedHtmlDocument, computeRelativeWorkspacePath, computeWholeBlockHoverPosition, formatHtmlFixPrompt, resolveHoverAnnotationBlock };
 
 export const VIEWER_ID = 'better-view:markdown';
 export const VIEWER_HTML_ID = 'better-view:html';
@@ -68,138 +71,9 @@ function docUrlTransform(url, key, node) {
   return defaultUrlTransform(url);
 }
 
-function createChunkLoader(chunkPath, accepts) {
-  let pending;
-  return () => {
-    if (!pending) {
-      pending = Promise.resolve().then(() => {
-        if (typeof __dshLoadChunk !== 'function') throw new Error('Chunk loader unavailable: ' + chunkPath);
-        return __dshLoadChunk(chunkPath);
-      }).then((chunk) => {
-        if (!accepts(chunk)) throw new Error('Invalid preview chunk: ' + chunkPath);
-        return chunk;
-      }).catch((err) => {
-        pending = undefined;
-        throw err;
-      });
-    }
-    return pending;
-  };
-}
-
-let loadedMermaidModule;
-const loadMathChunk = createChunkLoader('./client.math.js', chunk =>
-  typeof chunk?.rehypeKatex === 'function' && typeof chunk.mathCss === 'string');
-const loadMermaidChunkRaw = createChunkLoader('./client.mermaid.js', chunk =>
-  typeof chunk?.MermaidBlock === 'function' && typeof chunk.mermaidCss === 'string');
-const loadMermaidChunk = () => loadMermaidChunkRaw().then((chunk) => {
-  loadedMermaidModule = chunk;
-  return chunk;
-});
-const loadFlowChunk = createChunkLoader('./client.flow.js', chunk =>
-  typeof chunk?.FlowDiagramBlock === 'function' && typeof chunk.flowDiagramCss === 'string');
-
-function createLazyChunkStore(load) {
-  let contentKey;
-  let visible = false;
-  let requestedKey;
-  let resolved;
-  let inflightKey;
-  let demandCount = 0;
-  let version = 0;
-  let active = true;
-  const listeners = new Set();
-
-  const notify = () => {
-    for (const listener of listeners) listener();
-  };
-
-  const settle = (key, reqVersion, chunk) => {
-    if (inflightKey === key) inflightKey = undefined;
-    if (!active || reqVersion !== version || contentKey !== key) return;
-    resolved = { key, chunk };
-    notify();
-  };
-
-  const triggerIfNeeded = () => {
-    if (!active || !visible || (requestedKey !== contentKey && demandCount === 0)) return;
-    if (resolved && resolved.key === contentKey) return;
-    if (inflightKey === contentKey) return;
-    const key = contentKey;
-    const reqVersion = ++version;
-    inflightKey = key;
-    load().then(
-      loaded => settle(key, reqVersion, loaded),
-      () => settle(key, reqVersion, false),
-    );
-  };
-
-  return {
-    prepare(nextKey, nextVisible) {
-      if (contentKey !== nextKey) {
-        contentKey = nextKey;
-        inflightKey = undefined;
-        version += 1;
-      }
-      visible = Boolean(nextVisible);
-    },
-    activate() {
-      active = true;
-      triggerIfNeeded();
-    },
-    commit() {
-      if (demandCount > 0) requestedKey = contentKey;
-      triggerIfNeeded();
-    },
-    retain() {
-      demandCount += 1;
-      requestedKey = contentKey;
-      triggerIfNeeded();
-      return () => {
-        demandCount = Math.max(0, demandCount - 1);
-      };
-    },
-    getSnapshot() {
-      const needed = requestedKey === contentKey || demandCount > 0;
-      return needed && resolved?.key === contentKey ? resolved.chunk : undefined;
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    dispose() {
-      active = false;
-      inflightKey = undefined;
-      version += 1;
-    },
-  };
-}
-
-function useLazyChunkStore(contentKey, visible, load) {
-  const storeRef = useRef(null);
-  if (!storeRef.current || storeRef.current.load !== load) {
-    storeRef.current = { load, store: createLazyChunkStore(load) };
-  }
-  const { store } = storeRef.current;
-  store.prepare(contentKey, visible);
-
-  useEffect(() => {
-    store.activate();
-    return () => store.dispose();
-  }, [store]);
-
-  useEffect(() => {
-    store.commit();
-  }, [store, contentKey, visible]);
-
-  return store;
-}
-
-function useSubscribedChunk(store) {
-  const chunk = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  useEffect(() => store.retain(), [store]);
-  return chunk;
-}
+const { math: loadMathChunk, mermaid: loadMermaidChunk, flow: loadFlowChunk } = createPreviewChunkLoaders(
+  typeof __dshLoadChunk === 'function' ? __dshLoadChunk : undefined,
+);
 
 function ChunkManagedStyle({ store, styleId, selectCss }) {
   const chunk = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
@@ -522,7 +396,7 @@ function DocAnchor({ href, children, title, id: anchorId, ...props }) {
     return <DocFileLink link={link} openFile={openFile} errorLabel={fileErrorLabel}>{children}</DocFileLink>;
   }
   if (anchorId && anchorId.startsWith(prefix)) {
-    return <a id={anchorId} href={href}>{children}</a>;
+    return <span id={anchorId}>{children}</span>;
   }
   return <span>{children}</span>;
 }
@@ -664,27 +538,44 @@ function AgentDocMetaCard({ docInfo, companions, onInsertSlash, onInsertDocRef, 
   const [showRawFm, setShowRawFm] = useState(false);
   const slashTimerRef = useRef(0);
   const refTimerRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    if (slashTimerRef.current) clearTimeout(slashTimerRef.current);
-    if (refTimerRef.current) clearTimeout(refTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (slashTimerRef.current) {
+        clearTimeout(slashTimerRef.current);
+        slashTimerRef.current = 0;
+      }
+      if (refTimerRef.current) {
+        clearTimeout(refTimerRef.current);
+        refTimerRef.current = 0;
+      }
+    };
   }, []);
 
   if (docInfo.kind === 'markdown' && docInfo.frontmatterEntries.length === 0) return null;
 
   const flashButton = (setter, timerRef, result) => {
+    const applyState = (state) => {
+      if (!mountedRef.current) return;
+      setter(state);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = 0;
+        if (mountedRef.current) setter('');
+      }, 1400);
+    };
     Promise.resolve(result).then((outcome) => {
       const state = outcome === true || outcome === 'inserted'
         ? 'inserted'
         : outcome === 'copied'
           ? 'copied'
           : 'failed';
-      setter(state);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => {
-        timerRef.current = 0;
-        setter('');
-      }, 1400);
+      applyState(state);
+    }, () => {
+      applyState('failed');
     });
   };
 
@@ -823,9 +714,24 @@ function computeRelativeWorkspacePath(filePath, cwd) {
   if (!filePath) return 'document.md';
   const normFile = String(filePath).replaceAll('\\', '/');
   if (!cwd) return normFile;
-  const normCwd = String(cwd).replaceAll('\\', '/').replace(/\/+$/, '');
-  if (normFile.toLowerCase().startsWith((normCwd + '/').toLowerCase())) {
-    return normFile.slice(normCwd.length + 1);
+  const cwdParsed = parseAbsPath(String(cwd));
+  const fileParsed = parseAbsPath(normFile);
+  if (cwdParsed && fileParsed && cwdParsed.authority === fileParsed.authority) {
+    if (fileParsed.segments.length > cwdParsed.segments.length) {
+      let matches = true;
+      for (let i = 0; i < cwdParsed.segments.length; i += 1) {
+        const a = cwdParsed.segments[i];
+        const b = fileParsed.segments[i];
+        if (cwdParsed.caseInsensitive ? a.toLowerCase() !== b.toLowerCase() : a !== b) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        return fileParsed.segments.slice(cwdParsed.segments.length).join('/');
+      }
+    }
+    return normFile;
   }
   return normFile;
 }
@@ -1038,16 +944,22 @@ export function BetterHtmlViewer(props) {
           onToolbarControls={onEditToolbarControls}
         />
       ) : (
-        <HtmlPreviewSurface
-          content={content}
-          filePath={filePath}
-          relativePath={relativePath}
-          scope={scope}
-          betterSidebar={betterSidebar}
-          onRequestFix={deliverTextOrCopy}
-          hidden={false}
-          t={t}
-        />
+        <PluginErrorBoundary
+          surfaceId="better-view:html"
+          resetKey={filePath ?? ''}
+          labels={readPreviewFailureLabels(t)}
+        >
+          <HtmlPreviewSurface
+            content={content}
+            filePath={filePath}
+            relativePath={relativePath}
+            scope={scope}
+            betterSidebar={betterSidebar}
+            onRequestFix={deliverTextOrCopy}
+            hidden={false}
+            t={t}
+          />
+        </PluginErrorBoundary>
       )}
     </>
   );
@@ -1108,7 +1020,6 @@ export function BetterDocViewer(props) {
       body: JSON.stringify({
         sessionId: scope?.sessionId,
         path: filePath,
-        cwd: scope?.cwd,
         kind: docInfo.kind,
       }),
     })
@@ -1198,56 +1109,62 @@ export function BetterDocViewer(props) {
         />
       )}
       <section className="dbv-preview" ref={previewRef} tabIndex={0} aria-label={docInfo.title} hidden={isEdit}>
-        {showAnnotations ? (
-          <DocAnnotationsBar
-            articleRef={articleRef}
-            previewRef={previewRef}
-            rawMarkdown={content}
-            relativePath={relativePath}
-            onQuoteAnchor={anchor => deliverRefOrCopy({
-              relativePath,
-              lineStart: anchor.lineStart,
-              lineEnd: anchor.lineEnd,
-              quote: anchor.quote,
-            })}
-            onInsertBatch={batchText => deliverTextOrCopy(batchText)}
-            trailingSlot={tocControl}
-            suppressHover={tocOpen || isEdit}
-            t={t}
-          />
-        ) : (tocControl && (
-          <div className="dbv-annotations dbv-toc-only-bar">
-            <div className="dbv-annotation-toolbar dbv-toc-only-inner">
-              {tocControl}
-            </div>
-          </div>
-        ))}
-        <div className="dbv-layout">
-          <div className="dbv-main" data-annotations={String(showAnnotations)}>
-            {showAgentCards && (
-              <AgentDocMetaCard
-                docInfo={docInfo}
-                companions={companions}
-                onInsertSlash={cmd => deliverTextOrCopy(`${cmd} `)}
-                onInsertDocRef={() => deliverRefOrCopy({ relativePath })}
-                t={t}
-              />
-            )}
-            <RenderedDocument
-              prefix={prefix}
+        <PluginErrorBoundary
+          surfaceId="better-view:markdown"
+          resetKey={filePath ?? ''}
+          labels={readPreviewFailureLabels(t)}
+        >
+          {showAnnotations ? (
+            <DocAnnotationsBar
               articleRef={articleRef}
-              docInfo={docInfo}
-              filePath={filePath}
-              scope={scope}
-              betterSidebar={betterSidebar}
-              visible={visible && !isEdit}
-              enableCarousel={enableCarousel}
-              openFile={openFile}
-              scrollToFragment={scrollToFragment}
+              previewRef={previewRef}
+              rawMarkdown={content}
+              relativePath={relativePath}
+              onQuoteAnchor={anchor => deliverRefOrCopy({
+                relativePath,
+                lineStart: anchor.lineStart,
+                lineEnd: anchor.lineEnd,
+                quote: anchor.quote,
+              })}
+              onInsertBatch={batchText => deliverTextOrCopy(batchText)}
+              trailingSlot={tocControl}
+              suppressHover={tocOpen || isEdit}
               t={t}
             />
+          ) : (tocControl && (
+            <div className="dbv-annotations dbv-toc-only-bar">
+              <div className="dbv-annotation-toolbar dbv-toc-only-inner">
+                {tocControl}
+              </div>
+            </div>
+          ))}
+          <div className="dbv-layout">
+            <div className="dbv-main" data-annotations={String(showAnnotations)}>
+              {showAgentCards && (
+                <AgentDocMetaCard
+                  docInfo={docInfo}
+                  companions={companions}
+                  onInsertSlash={cmd => deliverTextOrCopy(`${cmd} `)}
+                  onInsertDocRef={() => deliverRefOrCopy({ relativePath })}
+                  t={t}
+                />
+              )}
+              <RenderedDocument
+                prefix={prefix}
+                articleRef={articleRef}
+                docInfo={docInfo}
+                filePath={filePath}
+                scope={scope}
+                betterSidebar={betterSidebar}
+                visible={visible && !isEdit}
+                enableCarousel={enableCarousel}
+                openFile={openFile}
+                scrollToFragment={scrollToFragment}
+                t={t}
+              />
+            </div>
           </div>
-        </div>
+        </PluginErrorBoundary>
       </section>
     </>
   );
@@ -1414,11 +1331,6 @@ export function apply(ctx) {
     if (!isCompatibleBetterSidebar(betterSidebar)) return;
 
     scope.effect(() => scope.locale.register(LOCALE_NS, { en: en.ui, zh: zh.ui }), 'dsh-better-view: dictionaries');
-    scope.effect(() => () => {
-      const mod = loadedMermaidModule;
-      loadedMermaidModule = undefined;
-      mod?.disposeMermaidFrame?.();
-    }, 'dsh-better-view: mermaid sandbox cleanup');
 
     const t = scope.locale.bind(LOCALE_NS);
     scope.effect(() => betterSidebar.registerFileViewer({

@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-better-plan",
-  "version": "0.1.20",
+  "version": "0.3.1",
   "private": true,
-  "description": "Antigravity-inspired plan previews for DSH with Better Sidebar, including Flow Diagrams, Mermaid, math, syntax highlighting, safe workspace links, declarative ui-preview drafts shared with Chat, and tiered plan-mode structure guidance.",
+  "description": "Antigravity-inspired /grill-me interviewing, P&G composer controls, in-place plan revision reuse, Walkthrough work trajectory reports, and Better Sidebar plan previews with Flow Diagrams, Mermaid, math, syntax highlighting, safe workspace links, and inline review comments.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -48,11 +48,16 @@
       "platform": "web",
       "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-plan",
         "@deepseek-ai/dsh-client-ui-sidebar-right",
         "@deepseek-ai/dsh-client-resources",
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-session"
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-connection"
       ]
     }
   },

@@ -1,5 +1,11 @@
 {
   "ui": {
+    "previewFailureTitle": "预览未能正常显示",
+    "previewFailureDescription": "可重试当前预览；这不会修改文件。",
+    "previewFailureRetry": "重试预览",
+    "previewFailureCopy": "复制诊断",
+    "previewFailureCopied": "已复制诊断。",
+    "previewFailureCopyFailed": "未能复制，请检查剪贴板权限。",
     "viewerTitle": "Antigravity 文档与工作流预览",
     "htmlViewerTitle": "Antigravity 交互式 HTML 与架构图预览",
     "htmlViewerBadge": "交互式视图预览",

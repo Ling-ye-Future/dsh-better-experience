@@ -7,6 +7,7 @@ import path from 'node:path';
 
 const MAX_DIFF_BYTES = 65_536;
 const DEFAULT_MAX_STDOUT_BYTES = 512 * 1024;
+const MAX_STATUS_STDOUT_BYTES = 4 * 1024 * 1024;
 const MAX_FILELIST_STDOUT_BYTES = 8 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 const GIT_META_TTL_MS = 30_000;
@@ -456,7 +457,7 @@ async function readWorkingTreeStatusFingerprint(repoRoot, prevFileStats, { signa
     const capturedAt = Date.now();
     const { stdout, truncated } = await runGitRaw(
       ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'],
-      { cwd: repoRoot, signal },
+      { cwd: repoRoot, signal, maxStdoutBytes: MAX_STATUS_STDOUT_BYTES },
     );
     const parsed = parsePorcelainV2Status(stdout, truncated);
     if (!parsed) return null;

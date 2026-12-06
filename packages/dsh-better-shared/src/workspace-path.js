@@ -235,6 +235,10 @@ export function resolveWorkspaceLink(href, options = {}) {
   return resolveRelativeLinkTarget(raw, lines, { cwd, filePath: options?.filePath });
 }
 
+/**
+ * @param {unknown} src
+ * @param {{ filePath?: string, scope?: { cwd?: string, sessionId?: string }, betterSidebar?: { hostRouteUrl?: (route: string) => string }, pageHref?: string }} [options]
+ */
 export function resolveWorkspaceImageSrc(src, { filePath, scope, betterSidebar, pageHref } = {}) {
   if (typeof src !== 'string' || !src.trim()) return undefined;
   const trimmed = src.trim();

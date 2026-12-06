@@ -4,6 +4,9 @@ import { createRafCoalescer } from '@local/dsh-better-shared/client';
 import { useHostDarkTheme } from '@local/dsh-better-shared/stage-modal';
 import { resolveDocImageSrc } from './workspace-media.js';
 
+export const MAX_HTML_WIDTH = 2400;
+export const MAX_HTML_HEIGHT = 24_000;
+
 const THEME_TOKEN_CSS = `
 :where(:root) {
   color-scheme: light;
@@ -215,7 +218,7 @@ function buildBridgeScript(channelId, initialDark, surfaceMode = 'inline') {
       }
     }
     var rawH=docH>winH+2?Math.max(docH,bodyH):(bodyH>0?bodyH:docH);
-    var natH=Math.ceil(rawH>0?rawH:0);
+    var natH=Math.min(${MAX_HTML_HEIGHT},Math.ceil(rawH>0?rawH:0));
     var wChanged=natW>0&&Math.abs(natW-lastSentW)>1;
     var hChanged=natH>0&&Math.abs(natH-lastSentH)>2;
     if(wChanged||hChanged){
@@ -245,14 +248,164 @@ function buildBridgeScript(channelId, initialDark, surfaceMode = 'inline') {
   return raw.replace(/\r?\n\s*/g, ' ').replace(/<\/script/gi, '\\x3C/script').trim();
 }
 
+function extractSafeLocalImgSource(resolvedUrl) {
+  if (typeof resolvedUrl !== 'string' || !resolvedUrl) return null;
+  if (/^dsh-app:/i.test(resolvedUrl)) return 'dsh-app:';
+  if (resolvedUrl.startsWith('/')) {
+    const loc = typeof window !== 'undefined' ? window.location : null;
+    if (loc?.protocol === 'dsh-app:') return 'dsh-app:';
+    if (loc?.origin && /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(loc.origin)) {
+      return loc.origin;
+    }
+    return "'self'";
+  }
+  try {
+    const parsed = new URL(resolvedUrl);
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]')
+    ) {
+      return parsed.origin;
+    }
+  } catch {
+    // Ignore malformed URLs.
+  }
+  return null;
+}
+
+function buildOfflineCsp(extraImgSources = []) {
+  const imgSrc = ['data:', 'blob:', ...extraImgSources].join(' ');
+  return [
+    "default-src 'none'",
+    "script-src 'unsafe-inline'",
+    "style-src 'unsafe-inline'",
+    `img-src ${imgSrc}`,
+    'font-src data: blob:',
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'",
+  ].join('; ') + ';';
+}
+
 function rewriteLocalHtmlImages(rawHtml, mediaOpts) {
-  if (!mediaOpts?.scope?.cwd || !mediaOpts?.scope?.sessionId) return rawHtml;
-  return rawHtml.replace(/(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi, (full, prefix, quote, rawSrc) => {
+  const imgSources = new Set();
+  if (!mediaOpts?.scope?.cwd || !mediaOpts?.scope?.sessionId) {
+    return { html: rawHtml, imgSources: [] };
+  }
+  const html = rawHtml.replace(/(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi, (full, prefix, quote, rawSrc) => {
     const trimmed = rawSrc.trim();
     if (!trimmed || /^(?:https?:|data:|blob:|#|\/\/|javascript:)/i.test(trimmed)) return full;
     const resolved = resolveDocImageSrc(trimmed, mediaOpts);
-    return resolved ? `${prefix}${quote}${resolved}${quote}` : full;
+    if (!resolved) return full;
+    const localOrigin = extractSafeLocalImgSource(resolved);
+    if (localOrigin) imgSources.add(localOrigin);
+    return `${prefix}${quote}${resolved}${quote}`;
   });
+  return { html, imgSources: [...imgSources] };
+}
+
+function findTagEnd(source, start) {
+  let quote = 0;
+  for (let i = start; i < source.length; i += 1) {
+    const ch = source.charCodeAt(i);
+    if (quote) {
+      if (ch === quote) quote = 0;
+    } else if (ch === 0x22 || ch === 0x27) {
+      quote = ch;
+    } else if (ch === 0x3e) {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+function findHtmlInjectionTargets(source) {
+  const lower = source.toLowerCase();
+  let headEnd = -1;
+  let htmlEnd = -1;
+  let doctypeEnd = -1;
+  let i = 0;
+  const len = source.length;
+
+  while (i < len) {
+    const lt = source.indexOf('<', i);
+    if (lt === -1) break;
+
+    if (source.startsWith('<!--', lt)) {
+      const close = source.indexOf('-->', lt + 4);
+      i = close === -1 ? len : close + 3;
+      continue;
+    }
+
+    if (lower.startsWith('<!doctype', lt)) {
+      const after = lt + 9;
+      if (after >= len || /[\s>]/.test(lower[after])) {
+        const end = findTagEnd(source, after);
+        if (end === -1) break;
+        if (doctypeEnd === -1) doctypeEnd = end;
+        i = end;
+        continue;
+      }
+    }
+
+    const nameStart = lt + 1;
+    if (nameStart >= len) break;
+    const firstCode = lower.charCodeAt(nameStart);
+    if (firstCode < 0x61 || firstCode > 0x7a) {
+      i = lt + 1;
+      continue;
+    }
+
+    let nameEnd = nameStart + 1;
+    while (nameEnd < len) {
+      const c = lower.charCodeAt(nameEnd);
+      if ((c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x3a) {
+        nameEnd += 1;
+      } else {
+        break;
+      }
+    }
+    if (nameEnd < len && !/[\s/>]/.test(source[nameEnd])) {
+      i = nameEnd;
+      continue;
+    }
+
+    const tagName = lower.slice(nameStart, nameEnd);
+    const tagEnd = findTagEnd(source, nameEnd);
+    if (tagEnd === -1) break;
+
+    if (tagName === 'script' || tagName === 'style' || tagName === 'textarea' || tagName === 'title') {
+      const closeNeedle = `</${tagName}`;
+      let search = tagEnd;
+      let closedAt = len;
+      while (search < len) {
+        const idx = lower.indexOf(closeNeedle, search);
+        if (idx === -1) break;
+        const after = idx + closeNeedle.length;
+        if (after >= len || /[\s>]/.test(lower[after])) {
+          const endClose = source.indexOf('>', after);
+          closedAt = endClose === -1 ? len : endClose + 1;
+          break;
+        }
+        search = after;
+      }
+      i = closedAt;
+      continue;
+    }
+
+    if (tagName === 'head') {
+      headEnd = tagEnd;
+      break;
+    }
+    if (tagName === 'html' && htmlEnd === -1) {
+      htmlEnd = tagEnd;
+    }
+    i = tagEnd;
+  }
+
+  return { headEnd, htmlEnd, doctypeEnd };
 }
 
 export function buildAugmentedHtmlDocument(rawHtml, {
@@ -262,25 +415,25 @@ export function buildAugmentedHtmlDocument(rawHtml, {
   filePath,
   scope,
   betterSidebar,
+  pageHref,
 } = {}) {
-  const source = rewriteLocalHtmlImages(typeof rawHtml === 'string' ? rawHtml : '', { filePath, scope, betterSidebar });
+  const { html: source, imgSources } = rewriteLocalHtmlImages(
+    typeof rawHtml === 'string' ? rawHtml : '',
+    { filePath, scope, betterSidebar, pageHref },
+  );
   // Zero-newline single-line injection keeps original HTML source line numbers 1:1 intact for error reporting.
-  const injection = `<style data-dbv-theme>${THEME_TOKEN_CSS}</style><script data-dbv-bridge>${buildBridgeScript(channelId, dark, surfaceMode)}</script>`;
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${buildOfflineCsp(imgSources)}">`;
+  const injection = `${cspMeta}<style data-dbv-theme>${THEME_TOKEN_CSS}</style><script data-dbv-bridge>${buildBridgeScript(channelId, dark, surfaceMode)}</script>`;
 
-  const headMatch = /<head\b[^>]*>/i.exec(source);
-  if (headMatch) {
-    const at = headMatch.index + headMatch[0].length;
-    return source.slice(0, at) + injection + source.slice(at);
+  const { headEnd, htmlEnd, doctypeEnd } = findHtmlInjectionTargets(source);
+  if (headEnd !== -1) {
+    return source.slice(0, headEnd) + injection + source.slice(headEnd);
   }
-  const htmlMatch = /<html\b[^>]*>/i.exec(source);
-  if (htmlMatch) {
-    const at = htmlMatch.index + htmlMatch[0].length;
-    return `${source.slice(0, at)}<head>${injection}</head>${source.slice(at)}`;
+  if (htmlEnd !== -1) {
+    return `${source.slice(0, htmlEnd)}<head>${injection}</head>${source.slice(htmlEnd)}`;
   }
-  const doctypeMatch = /<!doctype\b[^>]*>/i.exec(source);
-  if (doctypeMatch) {
-    const at = doctypeMatch.index + doctypeMatch[0].length;
-    return `${source.slice(0, at)}<html><head><meta charset="utf-8">${injection}</head><body>${source.slice(at)}</body></html>`;
+  if (doctypeEnd !== -1) {
+    return `${source.slice(0, doctypeEnd)}<html><head><meta charset="utf-8">${injection}</head><body>${source.slice(doctypeEnd)}</body></html>`;
   }
   return `<!doctype html><html><head><meta charset="utf-8">${injection}</head><body>${source}</body></html>`;
 }
@@ -370,8 +523,12 @@ function HtmlSandboxedStage({
       if (event.origin !== 'null' && event.origin !== '') return;
       const data = event.data;
       if (data?.type === 'dbv-html-metrics' && data.channel === channelId) {
-        const nextW = Number.isFinite(data.naturalWidth) ? Math.round(data.naturalWidth) : 0;
-        const nextH = Number.isFinite(data.naturalHeight) ? Math.round(data.naturalHeight) : 0;
+        const nextW = Number.isFinite(data.naturalWidth)
+          ? Math.min(MAX_HTML_WIDTH, Math.max(0, Math.round(data.naturalWidth)))
+          : 0;
+        const nextH = Number.isFinite(data.naturalHeight)
+          ? Math.min(MAX_HTML_HEIGHT, Math.max(0, Math.round(data.naturalHeight)))
+          : 0;
         setMetrics((prev) => {
           const width = nextW > 0 ? nextW : prev.width;
           const height = nextH > 0 ? nextH : prev.height;
@@ -528,11 +685,19 @@ export function HtmlPreviewSurface({
   const [errors, setErrors] = useState([]);
   const [fixFeedback, setFixFeedback] = useState('');
   const fixTimerRef = useRef(0);
+  const mountedRef = useRef(true);
   const modalRef = useRef(null);
   const closeBtnRef = useRef(null);
 
-  useEffect(() => () => {
-    if (fixTimerRef.current) clearTimeout(fixTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (fixTimerRef.current) {
+        clearTimeout(fixTimerRef.current);
+        fixTimerRef.current = 0;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -556,12 +721,16 @@ export function HtmlPreviewSurface({
     if (!onRequestFix || errors.length === 0) return;
     const prompt = formatHtmlFixPrompt(relativePath || filePath?.split(/[\\/]/).pop() || 'preview.html', errors);
     const status = await onRequestFix(prompt);
+    if (!mountedRef.current) return;
     const msg = status === 'inserted'
       ? t('insertedFeedback')
       : (status === 'copied' ? t('copied') : t('composerUnavailable'));
     setFixFeedback(msg);
     if (fixTimerRef.current) clearTimeout(fixTimerRef.current);
-    fixTimerRef.current = window.setTimeout(() => setFixFeedback(''), 1600);
+    fixTimerRef.current = window.setTimeout(() => {
+      fixTimerRef.current = 0;
+      if (mountedRef.current) setFixFeedback('');
+    }, 1600);
   }, [onRequestFix, relativePath, filePath, errors, t]);
 
   const closeZoom = useCallback(() => setZoomOpen(false), []);

@@ -1,18 +1,21 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import YAML from 'yaml';
+import { previewChunkNames } from '@local/dsh-better-shared/chunk-loader';
+import { buildLatexEditor } from '../packages/dsh-better-latex/scripts/build-editor.mjs';
 import { SUBPACKAGE_DIRS, distDir, packWorkspacePackage, repoRoot } from './lib/pack-helper.mjs';
 
 const execFileAsync = promisify(execFile);
 const suiteDir = path.join(repoRoot, 'packages', 'dsh-better-experience');
 const suiteNodeModules = path.join(suiteDir, 'node_modules');
+const suiteName = '@local/dsh-better-experience';
+const previewConsumers = new Set(['@local/dsh-better-plan', '@local/dsh-better-view']);
 
-// Only the 3 external npm registry plugins — all @local/* hosts are now self-bundled!
+// Only the 2 external npm registry plugins — all @local/* hosts are now self-bundled!
 const NPM_DEPENDENCIES = {
   'dsh-better-sidebar': '^0.33.0',
-  'dsh-capability-panel': '^1.4.2',
   'dsh-context': '^0.87.2',
 };
 
@@ -21,6 +24,32 @@ async function extractTarballIntoBundledModule(tgzPath, pkgName) {
   await rm(targetDir, { recursive: true, force: true });
   await mkdir(targetDir, { recursive: true });
   await execFileAsync('tar', ['-xzf', tgzPath, '--strip-components=1', '-C', targetDir]);
+  if (pkgName === '@local/dsh-better-latex') {
+    const outfile = path.join(targetDir, 'lib', 'client-editor.js');
+    const { size } = await stat(outfile);
+    await buildLatexEditor({ outfile, sharedMath: true });
+    const saved = size - (await stat(outfile)).size;
+    console.log(`[suite] ${pkgName}: externalized KaTeX (${saved} uncompressed bytes saved)`);
+    return;
+  }
+  if (!previewConsumers.has(pkgName)) return;
+
+  let saved = 0;
+  for (const [kind, name] of Object.entries(previewChunkNames)) {
+    const entry = path.join(targetDir, 'lib', name);
+    const { size } = await stat(entry);
+    const bridge = [
+      `window.__ModuleLoader__.load({id:${JSON.stringify(pkgName)},chunk:${JSON.stringify(name)},factory(require){`,
+      'return {suitePreviewBridgeVersion:1, async load(){',
+      `const suite=await require.async(${JSON.stringify(suiteName)});`,
+      `if(typeof suite?.loadSharedPreviewChunkV1!=="function")throw new Error(${JSON.stringify(`Missing suite preview v1 loader for ${pkgName}/${name}`)});`,
+      `return suite.loadSharedPreviewChunkV1(${JSON.stringify(kind)});`,
+      '}};}});',
+    ].join('\n') + '\n';
+    await writeFile(entry, bridge);
+    saved += size - Buffer.byteLength(bridge);
+  }
+  console.log(`[suite] ${pkgName}: replaced duplicate preview assets (${saved} uncompressed bytes saved)`);
 }
 
 function jsExpr(expr) {
@@ -88,11 +117,6 @@ const outDoc = new YAML.Document([
         disabled: guardForModule('dsh-better-sidebar', 'exp-better-sidebar'),
       },
       {
-        id: 'exp-better-grill',
-        name: '@local/dsh-better-grill',
-        disabled: guardForModule('@local/dsh-better-grill', 'exp-better-grill', ['@local/dsh-grill-me']),
-      },
-      {
         id: 'exp-better-toolkit',
         name: '@local/dsh-better-toolkit',
         disabled: guardForModule('@local/dsh-better-toolkit', 'exp-better-toolkit', ['@local/dsh-agent-toolkit']),
@@ -101,6 +125,11 @@ const outDoc = new YAML.Document([
         id: 'exp-better-automation',
         name: '@local/dsh-better-automation',
         disabled: guardForModule('@local/dsh-better-automation', 'exp-better-automation', ['@local/dsh-better-debate', '@local/dsh-agents-debate']),
+      },
+      {
+        id: 'exp-better-tools-ctrl',
+        name: '@local/dsh-better-tools-ctrl',
+        disabled: guardForModule('@local/dsh-better-tools-ctrl', 'exp-better-tools-ctrl'),
       },
       {
         id: 'exp-better-view',
@@ -127,11 +156,6 @@ const outDoc = new YAML.Document([
         name: '@local/dsh-better-git',
         disabled: guardForModule('@local/dsh-better-git', 'exp-better-git', ['@local/dsh-git-scm']),
         config: { maxDiffBytes: 262144 },
-      },
-      {
-        id: 'exp-capability-panel',
-        name: 'dsh-capability-panel',
-        disabled: guardForModule('dsh-capability-panel', 'exp-capability-panel'),
       },
       {
         id: 'exp-context',
@@ -162,7 +186,7 @@ const outDoc = new YAML.Document([
 
 outDoc.commentBefore = [
   ` @local/dsh-better-experience aggregate bundle patch (v${suitePkg.version})`,
-  ' Mounts all 13 included experience modules plus the suite status overview & composer hub,',
+  ' Mounts all 12 included experience modules plus the suite status overview & composer hub,',
   ' with automatic double-mount guards when any module (current or legacy ID) is already active standalone.',
 ].join('\n');
 

@@ -15,6 +15,8 @@ await esbuild.build({
   format: 'esm',
   bundle: true,
   external: ['node:*', '@deepseek-ai/*'],
+  minify: true,
+  legalComments: 'eof',
   banner: {
     js: "import { createRequire as __dshCreateRequire } from 'node:module'; const require = __dshCreateRequire(import.meta.url);",
   },

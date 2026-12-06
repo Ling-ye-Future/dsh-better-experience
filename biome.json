@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "linter": {
+    "rules": {
+      "preset": "none",
+      "suspicious": {
+        "noDebugger": "error",
+        "noEmptyBlockStatements": "error"
+      }
+    }
+  }
+}

@@ -1,0 +1,639 @@
+/* ==================== 1. ORCHESTRATION VIEWPORT & MINIMALIST GRAPH ==================== */
+.dad-orch-shell {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dad-wf-shell {
+  position: relative;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  inline-size: 100%;
+  overflow: hidden;
+  background-color: var(--dsw-alias-bg-base, transparent);
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.32)) 65%, transparent) 0.9px,
+    transparent 0.9px
+  );
+  background-size: 18px 18px;
+  user-select: none;
+  touch-action: none;
+  cursor: grab;
+}
+
+.dad-wf-shell[data-panning="true"] {
+  cursor: grabbing;
+}
+
+.dad-wf-toolbar {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 10px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--dad-hairline);
+  background: color-mix(in srgb, var(--dsw-alias-bg-base, rgba(24, 24, 26, 0.9)) 92%, transparent);
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dad-wf-zoom-readout {
+  min-inline-size: 34px;
+  text-align: center;
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: 11px;
+}
+
+.dad-wf-stage {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  transform-origin: 0 0;
+}
+
+.dad-wf-edges {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.dad-wf-edge-path {
+  fill: none;
+  stroke: var(--dad-item-color, color-mix(in srgb, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.48)) 80%, transparent));
+  stroke-width: 1.45;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.dad-wf-edge-path[data-dashed="true"] {
+  stroke-dasharray: 4 4;
+}
+
+@keyframes dad-wf-dash {
+  from { stroke-dashoffset: 18; }
+  to { stroke-dashoffset: 0; }
+}
+
+.dad-wf-edge-path[data-animated="true"] {
+  stroke-dasharray: 5 4;
+  animation: dad-wf-dash 0.95s linear infinite;
+}
+
+.dad-wf-edge-path[data-trunk="true"] {
+  stroke-width: 2.35;
+}
+
+.dad-wf-edge-path[data-dim="true"] {
+  opacity: 0.16;
+}
+
+.dad-wf-edge-path[data-spotlight="true"] {
+  stroke-width: 3;
+  opacity: 1;
+}
+
+.dad-wf-orbit-guide {
+  fill: none;
+  stroke: color-mix(in srgb, var(--dad-role-collab) 32%, var(--dad-hairline));
+  stroke-width: 1.2;
+  stroke-dasharray: 5 5;
+}
+
+.dad-wf-cluster-pod {
+  position: absolute;
+  z-index: 1;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--dad-role-main) 34%, var(--dad-hairline));
+  background: color-mix(in srgb, var(--dad-role-main) calc(var(--dad-wash-alpha) * 0.42), transparent);
+  pointer-events: none;
+}
+
+.dad-wf-cluster-pod[data-current="true"] {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--dad-role-main) 52%, var(--dad-hairline));
+}
+
+.dad-wf-cluster-pod[data-dim="true"] {
+  opacity: 0.28;
+}
+
+.dad-wf-cluster-pod[data-spotlight="true"] {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--dad-role-main) 72%, var(--dad-hairline));
+  background: color-mix(in srgb, var(--dad-role-main) calc(var(--dad-wash-alpha) * 0.72), transparent);
+}
+
+.dad-wf-cluster-label {
+  position: absolute;
+  inset-block-start: -9px;
+  inset-inline-start: 10px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--dsw-alias-bg-base, rgba(24, 24, 26, 0.96));
+  border: 1px solid var(--dad-hairline);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.dad-wf-node[data-orbital-tier="sun"] {
+  background: color-mix(in srgb, var(--dad-role-collab) calc(var(--dad-wash-alpha) * 1.35), var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.98)));
+  border-color: color-mix(in srgb, var(--dad-role-collab) 78%, var(--dad-hairline));
+  border-inline-start-width: 3.5px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--dad-role-collab) calc(var(--dad-wash-alpha) * 0.7), transparent);
+}
+
+.dad-wf-node[data-kind="peer-main"] {
+  background: color-mix(in srgb, var(--dad-role-main) calc(var(--dad-wash-alpha) * 0.85), var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.96)));
+  border-color: color-mix(in srgb, var(--dad-role-main) 62%, var(--dad-hairline));
+  border-inline-start-width: 3px;
+}
+
+/* Clean 2-Line Canvas Node with Role Accent Stripe & Hero Hub Wash */
+.dad-wf-node {
+  position: absolute;
+  z-index: 3;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--dad-item-color, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28))) 46%, var(--dad-hairline));
+  border-inline-start: 2.6px solid var(--dad-item-color, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)));
+  background: var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.96));
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  cursor: grab;
+  touch-action: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.dad-wf-node[data-kind="main"] {
+  background: color-mix(in srgb, var(--dad-item-color, var(--dad-role-main)) var(--dad-wash-alpha), var(--dsw-alias-bg-base, rgba(26, 26, 28, 0.96)));
+  border-color: color-mix(in srgb, var(--dad-item-color, var(--dad-role-main)) 72%, var(--dad-hairline));
+  border-inline-start-width: 3px;
+}
+
+.dad-wf-node:hover {
+  border-color: var(--dad-item-color, var(--dsw-alias-label-secondary));
+}
+
+.dad-wf-node[data-dragging="true"] {
+  cursor: grabbing;
+  z-index: 8;
+  border-color: var(--dsw-alias-label-primary);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+}
+
+.dad-wf-node[data-selected="true"],
+.dad-wf-node[data-current="true"] {
+  border-color: var(--dsw-alias-label-primary);
+}
+
+.dad-wf-node[data-dim="true"] {
+  opacity: 0.3;
+}
+
+.dad-wf-node[data-spotlight="true"] {
+  border-color: color-mix(in srgb, var(--dad-item-color, var(--dad-role-main)) 86%, var(--dad-hairline));
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--dad-item-color, var(--dad-role-main)) calc(var(--dad-wash-alpha) * 1.4), transparent);
+}
+
+.dad-wf-node[data-placeholder="true"] {
+  border-style: dashed;
+  border-inline-start-width: 1px;
+  background: transparent;
+}
+
+.dad-wf-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.dad-wf-node-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.dad-wf-node[data-kind="main"] .dad-wf-node-title {
+  font-weight: 600;
+}
+
+.dad-wf-node-open {
+  appearance: none;
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  border-radius: 4px;
+  border: 1px solid var(--dad-hairline);
+  background: var(--dad-soft-bg);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.dad-wf-node-open:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dad-hover-bg);
+  border-color: var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.42));
+}
+
+.dad-wf-node-sub {
+  padding-inline-start: 12.5px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dad-wf-port {
+  position: absolute;
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-base, rgba(28, 28, 30, 1));
+  border: 1px solid var(--dad-item-color, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.55)));
+  pointer-events: none;
+}
+
+.dad-wf-port-in {
+  inset-block-start: 50%;
+  inset-inline-start: -3px;
+  transform: translateY(-50%);
+}
+
+.dad-wf-port-out {
+  inset-block-start: 50%;
+  inset-inline-end: -3px;
+  transform: translateY(-50%);
+}
+
+.dad-wf-port-top {
+  inset-inline-start: 50%;
+  inset-block-start: -3px;
+  transform: translateX(-50%);
+}
+
+.dad-wf-port-bottom {
+  inset-inline-start: 50%;
+  inset-block-end: -3px;
+  transform: translateX(-50%);
+}
+
+/* Selected Node Detail Strip */
+.dad-wf-inspector {
+  position: absolute;
+  inset-inline: 10px;
+  inset-block-end: 10px;
+  z-index: 12;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.3));
+  border-inline-start: 3px solid var(--dad-item-color, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)));
+  background: var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-base, rgba(28, 28, 30, 0.97)));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* ==================== 1B. ROLE-STATE PALETTE CASCADE, MONOCHROME TOGGLE & MULTI-PARADIGM VIEWS ==================== */
+/* Monochrome Ink Override when user turns off "彩色" switch */
+.dad-orch-shell[data-colorful="false"] {
+  --dad-role-main: var(--dsw-alias-label-primary);
+  --dad-role-driver: var(--dsw-alias-label-secondary);
+  --dad-role-sidechat: var(--dsw-alias-label-secondary);
+  --dad-role-subagent: var(--dsw-alias-label-secondary);
+  --dad-role-collab: var(--dsw-alias-label-secondary);
+  --dad-role-supervise: var(--dsw-alias-label-primary);
+  --dad-wash-alpha: 4.5%;
+  --dad-badge-alpha: 7%;
+  --dad-aura-alpha: 0%;
+}
+
+.dad-orch-shell[data-colorful="false"] .dad-sdot {
+  background: var(--dsw-alias-label-tertiary);
+  box-shadow: none;
+  opacity: 0.42;
+}
+
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-tone="pass"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-tone="accent"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-tone="warn"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-tone="critical"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-verdict="PASS"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-verdict="WARN"],
+.dad-orch-shell[data-colorful="false"] .dad-sdot[data-verdict="CRITICAL"] {
+  background: var(--dsw-alias-label-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent);
+  opacity: 0.92;
+}
+
+/* Scoped Role -> State Derived Tokens (Shared across Metro, Sequencer, Synapse, Graph, List & HUD) */
+.dad-orch-shell [data-role="main"] { --dad-item-base: var(--dad-role-main); }
+.dad-orch-shell [data-role="driver"] { --dad-item-base: var(--dad-role-driver); }
+.dad-orch-shell [data-role="sidechat"] { --dad-item-base: var(--dad-role-sidechat); }
+.dad-orch-shell [data-role="subagent"] { --dad-item-base: var(--dad-role-subagent); }
+.dad-orch-shell [data-role="collab"] { --dad-item-base: var(--dad-role-collab); }
+.dad-orch-shell [data-role="supervise"] { --dad-item-base: var(--dad-role-supervise); }
+
+.dad-orch-shell [data-role] {
+  --dad-item-color: var(--dad-item-base);
+  --dad-item-wash: color-mix(in srgb, var(--dad-item-color) var(--dad-wash-alpha), transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-item-color) var(--dad-badge-alpha), transparent);
+}
+
+.dad-orch-shell [data-role][data-state="main-idle"] {
+  --dad-item-color: color-mix(in srgb, var(--dad-item-base) 74%, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)));
+  --dad-item-wash: color-mix(in srgb, var(--dad-item-base) 6.5%, transparent);
+}
+
+.dad-orch-shell [data-role][data-state="muted"] {
+  --dad-item-color: color-mix(in srgb, var(--dad-item-base) 52%, var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.45)));
+  --dad-item-wash: color-mix(in srgb, var(--dad-item-base) 5%, transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-item-base) 9%, transparent);
+}
+
+.dad-orch-shell [data-role][data-state="off"] {
+  --dad-item-color: color-mix(in srgb, var(--dsw-alias-label-tertiary) 68%, transparent);
+  --dad-item-wash: transparent;
+  --dad-item-badge: var(--dad-soft-bg);
+}
+
+.dad-orch-shell[data-colorful="true"] [data-role="supervise"][data-state="pass"] {
+  --dad-item-color: hsl(214 42% 42%);
+  --dad-item-wash: color-mix(in srgb, hsl(214 42% 42%) var(--dad-wash-alpha), transparent);
+  --dad-item-badge: color-mix(in srgb, hsl(214 42% 42%) var(--dad-badge-alpha), transparent);
+}
+
+.dad-orch-shell[data-colorful="true"] [data-role][data-state="warn"] {
+  --dad-item-color: var(--dad-role-supervise);
+  --dad-item-wash: color-mix(in srgb, var(--dad-role-supervise) var(--dad-wash-alpha), transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-role-supervise) var(--dad-badge-alpha), transparent);
+}
+
+.dad-orch-shell[data-colorful="true"] [data-role][data-state="critical"] {
+  --dad-item-color: var(--dad-neon-critical, var(--dsh-dot-critical));
+  --dad-item-wash: color-mix(in srgb, var(--dad-neon-critical, var(--dsh-dot-critical)) var(--dad-wash-alpha), transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-neon-critical, var(--dsh-dot-critical)) var(--dad-badge-alpha), transparent);
+}
+
+/* B4 Cold-Light Cyber Neon Tube Theme (Scoped to Dark + Colorful Metro & Synapse Stages + HUD) */
+:where(body[data-ds-dark-theme]) .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap,
+.dad-panel[data-dark="true"] .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap {
+  --dad-role-main: rgb(61 149 255);
+  --dad-role-driver: rgb(0 240 255);
+  --dad-role-sidechat: rgb(126 166 255);
+  --dad-role-subagent: rgb(0 255 157);
+  --dad-role-collab: rgb(192 102 255);
+  --dad-role-supervise: rgb(255 208 40);
+  --dad-neon-sup-pass: rgb(207 230 255);
+  --dad-neon-sup-pass-glow: rgb(120 184 255);
+  --dad-neon-critical: rgb(255 59 107);
+  --dad-neon-surface: rgb(11 13 20);
+  --dad-neon-filament: rgba(238, 247, 255, 0.74);
+  --dad-wash-alpha: 15%;
+  --dad-badge-alpha: 20%;
+  --dad-aura-alpha: 6%;
+}
+
+:where(body[data-ds-dark-theme]) .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role][data-state="main-idle"],
+.dad-panel[data-dark="true"] .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role][data-state="main-idle"] {
+  --dad-item-color: color-mix(in srgb, var(--dad-item-base) 76%, rgb(31 43 66));
+  --dad-item-wash: color-mix(in srgb, var(--dad-item-base) 11%, transparent);
+}
+
+:where(body[data-ds-dark-theme]) .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role="main"][data-current-session="true"],
+.dad-panel[data-dark="true"] .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role="main"][data-current-session="true"] {
+  --dad-item-color: var(--dad-role-main);
+  --dad-item-wash: color-mix(in srgb, var(--dad-role-main) 18%, transparent);
+}
+
+:where(body[data-ds-dark-theme]) .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role][data-state="muted"],
+.dad-panel[data-dark="true"] .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role][data-state="muted"] {
+  --dad-item-color: color-mix(in srgb, var(--dad-item-base) 52%, rgb(29 36 54));
+  --dad-item-wash: color-mix(in srgb, var(--dad-item-base) 7%, transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-item-base) 13%, transparent);
+}
+
+:where(body[data-ds-dark-theme]) .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role][data-state="off"],
+.dad-panel[data-dark="true"] .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role][data-state="off"] {
+  --dad-item-color: rgb(86 101 128);
+  --dad-item-wash: transparent;
+  --dad-item-badge: var(--dad-soft-bg);
+}
+
+:where(body[data-ds-dark-theme]) .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role="supervise"][data-state="pass"],
+.dad-panel[data-dark="true"] .dad-orch-shell[data-colorful="true"] .dad-orch-stage-wrap [data-role="supervise"][data-state="pass"] {
+  --dad-item-color: var(--dad-neon-sup-pass);
+  --dad-item-glow: var(--dad-neon-sup-pass-glow);
+  --dad-item-wash: color-mix(in srgb, var(--dad-neon-sup-pass-glow) 14%, transparent);
+  --dad-item-badge: color-mix(in srgb, var(--dad-neon-sup-pass-glow) 20%, transparent);
+}
+
+.dad-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5px 5.5px;
+  border-radius: 4px;
+  background: var(--dad-item-badge, var(--dad-soft-bg));
+  color: var(--dad-item-color, var(--dsw-alias-label-secondary));
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex: none;
+}
+
+.dad-filter-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--dad-hairline);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.dad-filter-chip:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dad-hover-bg);
+}
+
+.dad-filter-chip[data-active="true"] {
+  color: var(--dsw-alias-label-primary);
+  border-color: color-mix(in srgb, var(--dad-role-main) 55%, var(--dad-hairline));
+  background: color-mix(in srgb, var(--dad-role-main) 12%, transparent);
+  font-weight: 500;
+}
+
+.dad-orch-stage-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-base, transparent);
+}
+
+.dad-orch-stage-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-block-size: 180px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dad-orch-stage-body[data-aura="true"] {
+  background-image: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--dad-role-main) var(--dad-aura-alpha), transparent),
+    transparent 70%
+  );
+}
+
+:where(body[data-ds-dark-theme]) .dad-orch-shell[data-colorful="true"] .dad-orch-stage-body[data-aura="true"],
+.dad-panel[data-dark="true"] .dad-orch-shell[data-colorful="true"] .dad-orch-stage-body[data-aura="true"],
+:where(body[data-ds-dark-theme]) .dad-orch-shell[data-colorful="true"] .dad-syn-stage,
+.dad-panel[data-dark="true"] .dad-orch-shell[data-colorful="true"] .dad-syn-stage {
+  background-color: var(--dad-neon-surface, rgb(11 13 20));
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(0, 240, 255, 0.05), transparent 68%),
+    radial-gradient(rgba(105, 165, 255, 0.165) 0.9px, transparent 0.9px);
+  background-size: 100% 100%, 22px 22px;
+}
+
+.dad-orch-shell[data-colorful="false"] .dad-orch-stage-body[data-aura="true"],
+.dad-orch-shell[data-colorful="false"] .dad-syn-stage {
+  background-image: none;
+}
+
+.dad-hud-bar {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 10;
+  padding: 6px 10px;
+  border-block-start: 1px solid var(--dad-hairline);
+  border-inline-start: 3px solid var(--dad-item-color, var(--dad-role-main));
+  background: var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-base, rgba(28, 28, 30, 0.96)));
+  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dad-hud-linked-sessions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  margin-top: 2px;
+  padding-top: 4px;
+  border-block-start: 1px dashed var(--dad-hairline);
+}
+
+.dad-hud-linked-label {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  flex: none;
+}
+
+.dad-hud-linked-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.dad-hud-session-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 210px;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--dad-hairline);
+  background: var(--dsw-alias-bg-module-platform, transparent);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--dsw-alias-label-primary);
+}
+
+.dad-hud-session-chip[data-current="true"] {
+  border-color: color-mix(in srgb, var(--dad-role-main) 58%, var(--dad-hairline));
+  background: color-mix(in srgb, var(--dad-role-main) calc(var(--dad-wash-alpha) * 0.85), transparent);
+}
+
+.dad-hud-session-ws {
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary);
+  flex: none;
+}
+
+.dad-hud-session-cur {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--dad-role-main);
+  flex: none;
+}
+
+.dad-hud-lock-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--dad-hairline);
+  background: var(--dsw-alias-bg-base, transparent);
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-secondary);
+  flex: none;
+}
+
+.dad-hud-archive-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  padding-block-start: 1px;
+}
+

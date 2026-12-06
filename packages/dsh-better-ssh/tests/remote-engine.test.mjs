@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { helperCachePath, runRemote } from '../remote/index.js';
+import { buildCachedCommand, cachedBoot, helperCachePath, helperHash, helperSha256, runRemote } from '../remote/index.js';
 
 const helperPath = fileURLToPath(new URL('../remote/helper.py', import.meta.url));
 const python = process.platform === 'win32' ? 'python' : 'python3';
@@ -79,20 +79,25 @@ test('Node sanitizes denied, timeout, malformed, signal, dropped, and clipped ex
     expectedFailure('cancelled'));
 });
 
-test('real SSH sessions cache /tmp helper after bootstrap and fall back cleanly when /tmp is wiped or read-only', async () => {
+test('real SSH sessions use per-user verified helper cache after bootstrap and fall back cleanly when wiped or read-only', async () => {
+  assert.ok(!helperCachePath.startsWith('/tmp/.dsh-better-ssh-helper-'), 'must never use shared UID-less /tmp path');
+  assert.ok(helperCachePath.includes(`dsh-better-ssh/helper-${helperHash}.py`));
+  assert.ok(!cachedBoot.includes('\n') && !cachedBoot.includes("'"), 'cachedBoot must be single-line and single-quote-free');
+
   const result = { kind: 'file', size: 12, version: 'v1' };
   const commands = [];
   let failCachedOnce = false;
+  const cachedPrefix = `python3 -I -B -c '${cachedBoot}' ${helperSha256} `;
   const ssh = {
     apiVersion: 1,
     async exec(alias, command) {
       commands.push([alias, command]);
-      if (command.startsWith(`python3 -I -B ${helperCachePath} `)) {
+      if (command.startsWith(cachedPrefix)) {
         if (failCachedOnce) {
           failCachedOnce = false;
-          return { exitCode: 2, stdout: '', stderr: "python3: can't open file" };
+          return { exitCode: 2, stdout: '', stderr: '' };
         }
-        const encoded = command.split(' ').at(-1);
+        const encoded = command.slice(cachedPrefix.length);
         assert.deepEqual(JSON.parse(Buffer.from(encoded, 'base64')), requested);
         return success(result);
       }
@@ -103,20 +108,22 @@ test('real SSH sessions cache /tmp helper after bootstrap and fall back cleanly 
   };
   assert.deepEqual(await runRemote(ssh, 'gpu-1', requested), result);
   assert.equal(commands.length, 1);
+  assert.ok(!commands[0][1].startsWith(cachedPrefix));
   assert.ok(commands[0][1].startsWith("python3 -I -B -c '"));
 
   assert.deepEqual(await runRemote(ssh, 'gpu-1', requested), result);
   assert.equal(commands.length, 2);
-  assert.ok(commands[1][1].startsWith(`python3 -I -B ${helperCachePath} `));
+  assert.equal(commands[1][1], buildCachedCommand(Buffer.from(JSON.stringify(requested)).toString('base64')));
 
-  // Simulated /tmp cleanup mid-session transparently re-bootstraps in the same call.
+  // Simulated cache eviction or rejected ownership/mode mid-session transparently re-bootstraps in the same call.
   failCachedOnce = true;
   assert.deepEqual(await runRemote(ssh, 'gpu-1', requested), result);
   assert.equal(commands.length, 4);
-  assert.ok(commands[2][1].startsWith(`python3 -I -B ${helperCachePath} `));
+  assert.ok(commands[2][1].startsWith(cachedPrefix));
+  assert.ok(!commands[3][1].startsWith(cachedPrefix));
   assert.ok(commands[3][1].startsWith("python3 -I -B -c '"));
 
-  // Read-only /tmp reporting cached:false disables cached path for that host immediately.
+  // Read-only cache reporting cached:false disables cached path for that host immediately.
   const roCommands = [];
   const roSsh = {
     apiVersion: 1,
@@ -128,7 +135,7 @@ test('real SSH sessions cache /tmp helper after bootstrap and fall back cleanly 
   assert.deepEqual(await runRemote(roSsh, 'ro-host', requested), result);
   assert.deepEqual(await runRemote(roSsh, 'ro-host', requested), result);
   assert.equal(roCommands.length, 2);
-  assert.ok(roCommands.every(cmd => cmd.startsWith("python3 -I -B -c '")));
+  assert.ok(roCommands.every(cmd => !cmd.startsWith(cachedPrefix) && cmd.startsWith("python3 -I -B -c '")));
 });
 
 test('fixed helper parses with local Python 3', t => {
@@ -222,6 +229,126 @@ req['expectedVersion'] = version(original)
 check(original, original)
 `;
   const p = spawnSync(python, ['-I', '-B', '-c', script, helperPath], { encoding: 'utf8' });
+  if (p.error?.code === 'ENOENT') return t.skip('Python 3 not installed');
+  assert.ifError(p.error);
+  assert.equal(p.status, 0, p.stderr);
+});
+
+test('portable Python verifies cached helper ownership/mode/hash and prunes .dsh-better-ssh records & trash', t => {
+  const script = String.raw`
+import contextlib, hashlib, io, os, runpy, stat, sys
+from types import SimpleNamespace as Obj
+from unittest.mock import patch
+
+helper_path, cached_boot_code = sys.argv[1], sys.argv[2]
+m = runpy.run_path(helper_path)
+
+# 1. Verify cachedBoot rejects wrong UID, group/world-writable modes, hardlinks, and hash mismatches,
+#    and accepts only owner-only 0700 dir + 0600 regular file with matching SHA-256.
+payload_src = b'import sys; print("EXECUTED:" + sys.argv[1])'
+good_hash = hashlib.sha256(payload_src).hexdigest()
+good_fname = 'helper-' + good_hash[:16] + '.py'
+
+def run_cached_boot(dir_st, file_st, file_bytes, expect_code):
+    opened_fds = {10: dir_st, 11: file_st}
+    def fake_open(path, flags, *args, **kwargs):
+        if kwargs.get('dir_fd') == 10 and path == good_fname:
+            return 11
+        if path == '/run/user/1000/dsh-better-ssh':
+            return 10
+        raise FileNotFoundError(path)
+    def fake_fstat(fd):
+        return opened_fds[fd]
+    class FakeFile(io.BytesIO):
+        def fileno(self): return 11
+    def fake_fdopen(fd, mode):
+        assert fd == 11
+        return FakeFile(file_bytes)
+    buf = io.StringIO()
+    with patch.dict(os.environ, {'XDG_RUNTIME_DIR': '/run/user/1000', 'HOME': '/home/user'}, clear=True), \
+         patch.object(os, 'geteuid', create=True, return_value=1000), \
+         patch.object(os, 'O_DIRECTORY', create=True, new=0), \
+         patch.object(os, 'O_NOFOLLOW', create=True, new=0), \
+         patch.object(os, 'open', side_effect=fake_open), \
+         patch.object(os, 'fstat', side_effect=fake_fstat), \
+         patch.object(os, 'fdopen', side_effect=fake_fdopen), \
+         patch.object(os, 'close'), \
+         patch.object(sys, 'argv', ['-c', good_hash, 'ARG_PAYLOAD']), \
+         contextlib.redirect_stdout(buf):
+        try:
+            exec(compile(cached_boot_code, '<cached-boot>', 'exec'), {})
+        except SystemExit as exc:
+            assert exc.code == expect_code, (exc.code, expect_code, buf.getvalue())
+        else:
+            raise AssertionError('cachedBoot must exit explicitly')
+    return buf.getvalue()
+
+good_dir = Obj(st_uid=1000, st_mode=stat.S_IFDIR | 0o700)
+good_file = Obj(st_uid=1000, st_mode=stat.S_IFREG | 0o600, st_nlink=1)
+assert run_cached_boot(good_dir, good_file, payload_src, 0).strip() == 'EXECUTED:ARG_PAYLOAD'
+# Wrong owner on dir or file
+assert run_cached_boot(Obj(st_uid=0, st_mode=stat.S_IFDIR | 0o700), good_file, payload_src, 2) == ''
+assert run_cached_boot(good_dir, Obj(st_uid=999, st_mode=stat.S_IFREG | 0o600, st_nlink=1), payload_src, 2) == ''
+# Group/world readable or writable dir/file rejected
+assert run_cached_boot(Obj(st_uid=1000, st_mode=stat.S_IFDIR | 0o755), good_file, payload_src, 2) == ''
+assert run_cached_boot(good_dir, Obj(st_uid=1000, st_mode=stat.S_IFREG | 0o644, st_nlink=1), payload_src, 2) == ''
+assert run_cached_boot(good_dir, Obj(st_uid=1000, st_mode=stat.S_IFREG | 0o666, st_nlink=1), payload_src, 2) == ''
+# Hardlink (st_nlink > 1) rejected
+assert run_cached_boot(good_dir, Obj(st_uid=1000, st_mode=stat.S_IFREG | 0o600, st_nlink=2), payload_src, 2) == ''
+# Tampered bytes (SHA-256 mismatch) rejected
+assert run_cached_boot(good_dir, good_file, b'print("PWNED")', 2) == ''
+
+# 2. Verify prune_private_dir enforces record/trash caps, TTL expiry, and preserves active/pending/pinned entries.
+prune = m['prune_private_dir']
+NOW = 1_000_000 * 1_000_000_000
+DAY = 86_400 * 1_000_000_000
+entries = {
+    'record-old1': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 10 * DAY),
+    'record-old2': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 9 * DAY),
+    'record-pend': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 8 * DAY),
+    'record-stage1': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 7 * DAY),
+    'record-tr_keep': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 6 * DAY),
+    'record-tr_drop': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 5 * DAY),
+    'record-new1': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 2 * DAY),
+    'record-active': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 1 * DAY),
+    'trash-tr_drop': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 5 * DAY),
+    'trash-tr_keep': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 1 * DAY),
+    'upload-stage1': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 7 * DAY),
+    'journal-stale': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 7200 * 1_000_000_000),
+    'journal-fresh': Obj(st_mode=stat.S_IFREG | 0o600, st_mtime_ns=NOW - 60 * 1_000_000_000),
+}
+rec_states = {'pend': {'status': 'pending'}}
+
+@contextlib.contextmanager
+def fake_scandir(fd):
+    yield [Obj(name=n) for n in list(entries.keys())]
+
+def fake_lstat(fd, name):
+    return entries.get(name)
+
+def fake_unlink(name, dir_fd=None):
+    del entries[name]
+
+def fake_read_record(fd, key):
+    return rec_states.get(key, {'status': 'done'})
+
+with patch.object(os, 'scandir', side_effect=fake_scandir), \
+     patch.object(os, 'unlink', side_effect=fake_unlink), \
+     patch.object(os, 'fsync') as fsync_mock, \
+     patch.dict(prune.__globals__, {'lstat': fake_lstat, 'read_record': fake_read_record}):
+    removed = prune(99, active_key='active', max_records=5, max_trash=1, now_ns=NOW)
+
+assert removed == 5, removed
+assert 'journal-stale' not in entries and 'journal-fresh' in entries
+assert 'trash-tr_drop' not in entries and 'trash-tr_keep' in entries
+assert 'record-old1' not in entries and 'record-old2' not in entries and 'record-tr_drop' not in entries
+assert 'record-pend' in entries, 'pending record must never be pruned'
+assert 'record-stage1' in entries, 'active upload stage record must never be pruned'
+assert 'record-tr_keep' in entries, 'surviving trash receipt must never be pruned'
+assert 'record-active' in entries and 'record-new1' in entries
+fsync_mock.assert_called_once_with(99)
+`;
+  const p = spawnSync(python, ['-I', '-B', '-c', script, helperPath, cachedBoot], { encoding: 'utf8' });
   if (p.error?.code === 'ENOENT') return t.skip('Python 3 not installed');
   assert.ifError(p.error);
   assert.equal(p.status, 0, p.stderr);

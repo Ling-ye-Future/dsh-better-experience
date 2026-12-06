@@ -316,7 +316,9 @@ export async function installSuiteInProfile({
     }
     throw fail('No previous suite was installed; cleaned up partial files.');
   } finally {
-    await rm(tempRoot, { recursive: true, force: true }).catch(() => {});
+    await rm(tempRoot, { recursive: true, force: true }).catch(() => {
+      // Best-effort cleanup must not replace the install or rollback result.
+    });
   }
 }
 

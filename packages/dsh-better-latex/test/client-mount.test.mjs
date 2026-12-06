@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import YAML from 'yaml';
 import { transform } from 'esbuild';
+import { createLatexChunkScope } from './helpers/latex-chunk-loader.mjs';
 
 const require = createRequire(import.meta.url);
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -316,6 +317,56 @@ test('LaTeX workbench layout, search panel, and capture-phase zoom regressions',
   assert.match(pdfSrc, /className="dbl-pdf-stage"/);
   assert.match(pdfSrc, /className="dbl-pdf-toc-popover"/);
   assert.match(pdfSrc, /computeOutlineScrollTop\(/);
+});
+
+test('LaTeX editor validates shared math without retrying script transport; PDF stays independent', async () => {
+  const registry = { pdf: () => 'PDF' };
+  const routes = [];
+  let factories = 0;
+  let attempts = 0;
+  const math = { katex: { renderToString: () => 'rendered' }, mathCss: '.dbl-hover-math{}' };
+  const sandbox = await createLatexChunkScope(registry, async name => {
+    assert.equal(name, '@local/dsh-better-experience');
+    switch (++attempts) {
+      case 1: throw new Error('suite transport failed');
+      case 2: return {};
+      case 3: return { loadSharedPreviewChunkV1: async () => ({ mathCss: '' }) };
+      case 4: return { loadSharedPreviewChunkV1: async kind => {
+        assert.equal(kind, 'math');
+        return math;
+      } };
+      default: assert.fail('valid module must be cached');
+    }
+  }, {
+    document: {
+      createElement: () => ({ remove() {} }),
+      head: { appendChild: script => {
+        routes.push(script.src);
+        registry.editor = { sharedMathVersion: 2, factory: () => assert.fail('unknown version ran') };
+        script.onload();
+      } },
+    },
+  });
+  const { loadLatexChunk } = sandbox.module.exports;
+  assert.equal(await loadLatexChunk('pdf'), 'PDF');
+  assert.equal(attempts, 0);
+  await assert.rejects(loadLatexChunk('editor'), /Unsupported LaTeX chunk registration/);
+  registry.editor = { sharedMathVersion: 1, factory: require => {
+    factories++;
+    assert.equal(require('katex'), math.katex);
+    assert.equal(require('virtual:katex-css'), math.mathCss);
+    return require('katex').renderToString();
+  } };
+  const first = loadLatexChunk('editor');
+  assert.equal(loadLatexChunk('editor'), first);
+  await assert.rejects(first, /suite transport failed/);
+  await assert.rejects(loadLatexChunk('editor'), /Missing suite preview v1 loader/);
+  await assert.rejects(loadLatexChunk('editor'), /Invalid shared LaTeX KaTeX v1 chunk exports/);
+  assert.equal(factories, 0);
+  assert.equal(await loadLatexChunk('editor'), 'rendered');
+  assert.equal(await loadLatexChunk('editor'), 'rendered');
+  assert.equal(factories, 1);
+  assert.deepEqual(routes, ['/host/better-latex/bundle/client-editor.js']);
 });
 
 test('PDF zoom accepts Ctrl/Cmd wheel with delta fallback and shares toolbar limits', async () => {

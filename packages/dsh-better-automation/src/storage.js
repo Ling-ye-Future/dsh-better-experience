@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,38 +57,44 @@ function enqueuePathWrite(filePath, task) {
   return next;
 }
 
-export async function writeAtomicText(filePath, content) {
-  return enqueuePathWrite(filePath, async () => {
-    const dir = path.dirname(filePath);
-    await mkdir(dir, { recursive: true });
-    const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const backoffs = [25, 60];
-    try {
-      await writeFile(tmpPath, content, 'utf8');
-      let renamed = false;
-      for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
-        try {
-          await rename(tmpPath, filePath);
-          renamed = true;
-          break;
-        } catch (err) {
-          const retryable = err && (err.code === 'EPERM' || err.code === 'EACCES');
-          if (!retryable || attempt >= backoffs.length) break;
-          await new Promise(resolve => setTimeout(resolve, backoffs[attempt]));
-        }
+async function writeAtomicTextDirect(filePath, content) {
+  const dir = path.dirname(filePath);
+  await mkdir(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const backoffs = [25, 60];
+  try {
+    await writeFile(tmpPath, content, 'utf8');
+    let renamed = false;
+    for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
+      try {
+        await rename(tmpPath, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        const retryable = err && (err.code === 'EPERM' || err.code === 'EACCES');
+        if (!retryable || attempt >= backoffs.length) break;
+        await new Promise(resolve => setTimeout(resolve, backoffs[attempt]));
       }
-      if (!renamed) {
-        await writeFile(filePath, content, 'utf8');
-      }
-    } finally {
-      await rm(tmpPath, { force: true }).catch(() => {});
     }
-  });
+    if (!renamed) {
+      await writeFile(filePath, content, 'utf8');
+    }
+  } finally {
+    await rm(tmpPath, { force: true }).catch(() => {});
+  }
+}
+
+async function writeAtomicJsonDirect(filePath, value) {
+  await writeAtomicTextDirect(filePath, `${JSON.stringify(value, null, 2)}\n`);
+  invalidateStatCaches(filePath);
+}
+
+export async function writeAtomicText(filePath, content) {
+  return enqueuePathWrite(filePath, () => writeAtomicTextDirect(filePath, content));
 }
 
 export async function writeAtomicJson(filePath, value) {
-  await writeAtomicText(filePath, `${JSON.stringify(value, null, 2)}\n`);
-  invalidateStatCaches(filePath);
+  return enqueuePathWrite(filePath, () => writeAtomicJsonDirect(filePath, value));
 }
 
 async function readJsonSafe(filePath, fallback = null) {
@@ -205,26 +212,28 @@ export async function readGlobalSettings({ globalDir = GLOBAL_DIR_DEFAULT, defau
 
 export async function saveGlobalSettings(patch = {}, { globalDir = GLOBAL_DIR_DEFAULT, defaultStepAuditInterval } = {}) {
   const settingsPath = path.join(globalDir, 'settings.json');
-  // Merge the stored form, not the effective view, so unrelated saves never pin a default.
-  const current = normalizeStoredGlobalSettings(await readJsonSafe(settingsPath, {}));
-  const interval = patch.supervisorDefaults?.stepAuditInterval;
-  const merged = normalizeStoredGlobalSettings({
-    ...current,
-    ...patch,
-    roleBindings: patch.roleBindings !== undefined
-      ? { ...current.roleBindings, ...patch.roleBindings }
-      : current.roleBindings,
-    rolePromptOverrides: patch.rolePromptOverrides !== undefined
-      ? { ...current.rolePromptOverrides, ...patch.rolePromptOverrides }
-      : current.rolePromptOverrides,
-    supervisorDefaults: {
-      ...current.supervisorDefaults,
-      ...patch.supervisorDefaults,
-      stepAuditInterval: validAuditInterval(interval) ? interval : current.supervisorDefaults.stepAuditInterval,
-    },
+  return enqueuePathWrite(settingsPath, async () => {
+    // Merge the stored form, not the effective view, so unrelated saves never pin a default.
+    const current = normalizeStoredGlobalSettings(await readJsonSafe(settingsPath, {}));
+    const interval = patch.supervisorDefaults?.stepAuditInterval;
+    const merged = normalizeStoredGlobalSettings({
+      ...current,
+      ...patch,
+      roleBindings: patch.roleBindings !== undefined
+        ? { ...current.roleBindings, ...patch.roleBindings }
+        : current.roleBindings,
+      rolePromptOverrides: patch.rolePromptOverrides !== undefined
+        ? { ...current.rolePromptOverrides, ...patch.rolePromptOverrides }
+        : current.rolePromptOverrides,
+      supervisorDefaults: {
+        ...current.supervisorDefaults,
+        ...patch.supervisorDefaults,
+        stepAuditInterval: validAuditInterval(interval) ? interval : current.supervisorDefaults.stepAuditInterval,
+      },
+    });
+    await writeAtomicJsonDirect(settingsPath, merged);
+    return withEffectiveInterval(merged, defaultStepAuditInterval);
   });
-  await writeAtomicJson(settingsPath, merged);
-  return withEffectiveInterval(merged, defaultStepAuditInterval);
 }
 
 export function workspaceDebateRoot(cwd) {
@@ -743,16 +752,18 @@ export async function appendAuditRecord(cwd, sessionId, audit) {
   const root = workspaceDebateRoot(cwd);
   if (!root) return null;
   const auditsDir = path.join(root, 'audits');
-  await mkdir(auditsDir, { recursive: true });
   const filePath = path.join(auditsDir, `${sanitizeFileSegment(sessionId)}.jsonl`);
-  const entry = {
-    id: audit.id || `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    timestamp: audit.timestamp || new Date().toISOString(),
-    ...audit,
-  };
-  await appendFile(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
-  invalidateStatCaches(filePath);
-  return entry;
+  return enqueuePathWrite(filePath, async () => {
+    await mkdir(auditsDir, { recursive: true });
+    const entry = {
+      id: audit.id || `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: audit.timestamp || new Date().toISOString(),
+      ...audit,
+    };
+    await appendFile(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+    invalidateStatCaches(filePath);
+    return entry;
+  });
 }
 
 export async function readAuditRecords(cwd, sessionId, limit = 30) {
@@ -788,108 +799,165 @@ export async function appendLedgerEntry(cwd, entry) {
   const root = workspaceDebateRoot(cwd);
   if (!root) return null;
   const ledgerDir = path.join(root, 'ledger');
-  await mkdir(ledgerDir, { recursive: true });
   const jsonlPath = path.join(ledgerDir, 'experiments.jsonl');
   const mdPath = path.join(ledgerDir, 'EXPERIMENTS.md');
 
-  const record = {
-    id: entry.id || `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    timestamp: entry.timestamp || new Date().toISOString(),
-    turn: entry.turn ?? null,
-    hypothesisOrChange: String(entry.hypothesisOrChange || '未命名执行步').trim(),
-    metrics: String(entry.metrics || '待验证').trim(),
-    verdict: entry.verdict || 'PASS',
-    logRef: String(entry.logRef || '-').trim(),
-  };
+  return enqueuePathWrite(jsonlPath, async () => {
+    await mkdir(ledgerDir, { recursive: true });
+    const record = {
+      id: entry.id || `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: entry.timestamp || new Date().toISOString(),
+      turn: entry.turn ?? null,
+      hypothesisOrChange: String(entry.hypothesisOrChange || '未命名执行步').trim(),
+      metrics: String(entry.metrics || '待验证').trim(),
+      verdict: entry.verdict || 'PASS',
+      logRef: String(entry.logRef || '-').trim(),
+    };
 
-  await appendFile(jsonlPath, `${JSON.stringify(record)}\n`, 'utf8');
-  invalidateStatCaches(jsonlPath);
-  const allEntries = await readLedgerEntries(cwd, 100);
-  await writeAtomicText(mdPath, formatLedgerMarkdown(allEntries));
-  return record;
+    await appendFile(jsonlPath, `${JSON.stringify(record)}\n`, 'utf8');
+    invalidateStatCaches(jsonlPath);
+    const allEntries = await readLedgerEntries(cwd, 100);
+    await writeAtomicText(mdPath, formatLedgerMarkdown(allEntries));
+    return record;
+  });
 }
 
 const PENDING_HANDOFFS_FILE = 'pending-handoffs.json';
 
-function pendingCacheKey(globalDir) {
-  return normalizeQueuePathKey(path.join(globalDir || GLOBAL_DIR_DEFAULT, PENDING_HANDOFFS_FILE));
+function pendingFilePath(globalDir) {
+  return path.join(globalDir || GLOBAL_DIR_DEFAULT, PENDING_HANDOFFS_FILE);
+}
+
+async function storePendingHandoffsCache(filePath, items) {
+  const key = normalizeQueuePathKey(filePath);
+  const info = await stat(filePath).catch(() => null);
+  pendingHandoffsCacheByDir.set(key, {
+    items,
+    exists: Boolean(info),
+    mtimeMs: info ? info.mtimeMs : 0,
+    size: info ? info.size : 0,
+  });
+}
+
+async function readPendingHandoffsFromDisk(filePath) {
+  const info = await stat(filePath).catch(() => null);
+  if (!info) {
+    pendingHandoffsCacheByDir.set(normalizeQueuePathKey(filePath), {
+      items: [],
+      exists: false,
+      mtimeMs: 0,
+      size: 0,
+    });
+    return [];
+  }
+  const raw = await readJsonStatCached(filePath, { items: [] }, info);
+  const items = Array.isArray(raw?.items)
+    ? raw.items.filter(it => it && typeof it.targetSessionId === 'string')
+    : [];
+  pendingHandoffsCacheByDir.set(normalizeQueuePathKey(filePath), {
+    items,
+    exists: true,
+    mtimeMs: info.mtimeMs,
+    size: info.size,
+  });
+  return items;
 }
 
 /**
- * Zero-I/O fast check for whether `pending-handoffs.json` has been observed to hold items
- * for `targetSessionId`. Returns `false` when the in-memory cache is populated and has no
- * matching items; returns `true` when items exist OR the cache has not been hydrated yet.
+ * Fast stat-validated check for whether `pending-handoffs.json` has been observed to hold items
+ * for `targetSessionId`. Invalidates stale in-memory cache if the file's `mtimeMs`/size/existence
+ * changed externally on disk.
  */
 export function mayHavePendingHandoffs(targetSessionId, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
   const sid = String(targetSessionId ?? '').trim();
   if (!sid) return false;
-  const cached = pendingHandoffsCacheByDir.get(pendingCacheKey(globalDir));
+  const filePath = pendingFilePath(globalDir);
+  const key = normalizeQueuePathKey(filePath);
+  const cached = pendingHandoffsCacheByDir.get(key);
   if (!cached) return true;
+  let info = null;
+  try {
+    info = statSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      if (cached.exists) {
+        pendingHandoffsCacheByDir.delete(key);
+        return true;
+      }
+      return false;
+    }
+    pendingHandoffsCacheByDir.delete(key);
+    return true;
+  }
+  if (!cached.exists || cached.mtimeMs !== info.mtimeMs || cached.size !== info.size) {
+    pendingHandoffsCacheByDir.delete(key);
+    return true;
+  }
   if (cached.items.length === 0) return false;
   return cached.items.some(it => it.targetSessionId === sid);
 }
 
 export async function readPendingHandoffs({ globalDir = GLOBAL_DIR_DEFAULT } = {}) {
-  const filePath = path.join(globalDir, PENDING_HANDOFFS_FILE);
-  const raw = await readJsonStatCached(filePath, { items: [] });
-  const items = Array.isArray(raw?.items)
-    ? raw.items.filter(it => it && typeof it.targetSessionId === 'string')
-    : [];
-  pendingHandoffsCacheByDir.set(pendingCacheKey(globalDir), { items });
-  return items;
+  return readPendingHandoffsFromDisk(pendingFilePath(globalDir));
 }
 
 export async function enqueuePendingHandoff(item, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
   if (!item?.targetSessionId || !item?.prompt) return null;
-  const filePath = path.join(globalDir, PENDING_HANDOFFS_FILE);
-  const current = await readPendingHandoffs({ globalDir });
-  const entry = {
-    id: item.id || `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    targetSessionId: String(item.targetSessionId).trim(),
-    debateId: String(item.debateId || '').trim(),
-    topic: String(item.topic || '').trim(),
-    workspaceLabel: String(item.workspaceLabel || '').trim(),
-    sessionTitle: String(item.sessionTitle || '').trim(),
-    summary: String(item.summary || '').trim(),
-    prompt: String(item.prompt).trim(),
-    createdAt: item.createdAt || new Date().toISOString(),
-  };
-  // Replace any older pending handoff from the same debate to the same session
-  const filtered = current.filter(
-    x => !(x.targetSessionId === entry.targetSessionId && x.debateId && x.debateId === entry.debateId),
-  );
-  const next = [...filtered, entry].slice(-80);
-  await writeAtomicJson(filePath, { version: 1, items: next });
-  pendingHandoffsCacheByDir.set(pendingCacheKey(globalDir), { items: next });
-  return entry;
+  const filePath = pendingFilePath(globalDir);
+  return enqueuePathWrite(filePath, async () => {
+    const current = await readPendingHandoffsFromDisk(filePath);
+    const entry = {
+      id: item.id || `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      targetSessionId: String(item.targetSessionId).trim(),
+      debateId: String(item.debateId || '').trim(),
+      topic: String(item.topic || '').trim(),
+      workspaceLabel: String(item.workspaceLabel || '').trim(),
+      sessionTitle: String(item.sessionTitle || '').trim(),
+      summary: String(item.summary || '').trim(),
+      prompt: String(item.prompt).trim(),
+      createdAt: item.createdAt || new Date().toISOString(),
+    };
+    // Replace any older pending handoff from the same debate to the same session
+    const filtered = current.filter(
+      x => !(x.targetSessionId === entry.targetSessionId && x.debateId && x.debateId === entry.debateId),
+    );
+    const next = [...filtered, entry].slice(-80);
+    await writeAtomicJsonDirect(filePath, { version: 1, items: next });
+    await storePendingHandoffsCache(filePath, next);
+    return entry;
+  });
 }
 
 export async function removePendingHandoff({ id = '', targetSessionId = '', debateId = '' } = {}, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
-  const filePath = path.join(globalDir, PENDING_HANDOFFS_FILE);
-  const current = await readPendingHandoffs({ globalDir });
-  const next = current.filter((x) => {
-    if (id && x.id === id) return false;
-    if (targetSessionId && debateId && x.targetSessionId === targetSessionId && x.debateId === debateId) return false;
-    if (targetSessionId && !debateId && !id && x.targetSessionId === targetSessionId) return false;
-    return true;
+  const filePath = pendingFilePath(globalDir);
+  return enqueuePathWrite(filePath, async () => {
+    const current = await readPendingHandoffsFromDisk(filePath);
+    const next = current.filter((x) => {
+      if (id && x.id === id) return false;
+      if (targetSessionId && debateId && x.targetSessionId === targetSessionId && x.debateId === debateId) return false;
+      if (targetSessionId && !debateId && !id && x.targetSessionId === targetSessionId) return false;
+      return true;
+    });
+    if (next.length !== current.length) {
+      await writeAtomicJsonDirect(filePath, { version: 1, items: next });
+      await storePendingHandoffsCache(filePath, next);
+      return true;
+    }
+    return false;
   });
-  if (next.length !== current.length) {
-    await writeAtomicJson(filePath, { version: 1, items: next });
-    pendingHandoffsCacheByDir.set(pendingCacheKey(globalDir), { items: next });
-    return true;
-  }
-  return false;
 }
 
 export async function consumePendingHandoffsForSession(targetSessionId, { globalDir = GLOBAL_DIR_DEFAULT } = {}) {
   const sid = String(targetSessionId ?? '').trim();
   if (!sid) return [];
-  const filePath = path.join(globalDir, PENDING_HANDOFFS_FILE);
-  const current = await readPendingHandoffs({ globalDir });
-  const matched = current.filter(x => x.targetSessionId === sid);
-  if (matched.length === 0) return [];
-  const remaining = current.filter(x => x.targetSessionId !== sid);
-  await writeAtomicJson(filePath, { version: 1, items: remaining });
-  pendingHandoffsCacheByDir.set(pendingCacheKey(globalDir), { items: remaining });
-  return matched;
+  const filePath = pendingFilePath(globalDir);
+  return enqueuePathWrite(filePath, async () => {
+    const current = await readPendingHandoffsFromDisk(filePath);
+    const matched = current.filter(x => x.targetSessionId === sid);
+    if (matched.length === 0) return [];
+    const remaining = current.filter(x => x.targetSessionId !== sid);
+    await writeAtomicJsonDirect(filePath, { version: 1, items: remaining });
+    await storePendingHandoffsCache(filePath, remaining);
+    return matched;
+  });
 }

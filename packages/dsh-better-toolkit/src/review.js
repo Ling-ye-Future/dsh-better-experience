@@ -1,5 +1,6 @@
-import { readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { resolveRealWorkspacePath } from '@local/dsh-better-shared/host';
 import { resolveGitRepoRoot, runGitRaw } from './checkpoints.js';
 
 const MAX_REVIEW_DIFF_BYTES = 49_152;
@@ -114,12 +115,16 @@ export async function collectReviewContext(cwd, rawArgs = '') {
       for (const rel of untracked.slice(0, 15)) {
         try {
           const abs = path.resolve(repoRoot, ...rel.split('/'));
-          const info = await stat(abs);
+          const linkInfo = await lstat(abs);
+          if (linkInfo.isSymbolicLink()) continue;
+          const checked = await resolveRealWorkspacePath(repoRoot, rel, { rejectSensitive: true });
+          if (!checked.ok) continue;
+          const info = await stat(checked.absPath);
           if (!info.isFile() || info.size > MAX_UNTRACKED_FILE_BYTES || budget <= 0) {
             previews.push(`### [UNTRACKED] ${rel} (${info.size} bytes)`);
             continue;
           }
-          const content = await readFile(abs, 'utf8');
+          const content = await readFile(checked.absPath, 'utf8');
           if (content.includes('\0')) continue;
           budget -= content.length;
           previews.push(`### [UNTRACKED] ${rel}\n\`\`\`\n${content}\n\`\`\``);
@@ -164,9 +169,9 @@ Perform a high-signal, **strictly read-only** code review for: **${reviewCtx.tit
 
 ## Review Rules
 1. **Read-Only**: Do NOT modify, create, format, or stage any files. Inspect surrounding context in the workspace when needed to verify callers, types, and invariants.
-2. **High Signal Only**: Focus on concrete bugs, logic/state regressions, race conditions, security/boundary flaws, and missing error or edge-case handling. Skip nitpick formatting noise.
+2. **High Signal Only**: Focus on concrete bugs, logic/state regressions, race conditions, security/privacy/boundary flaws (including embedded credentials, private keys, tokens, or machine-specific local paths), and missing error or edge-case handling. Skip nitpick formatting noise.
 3. **Severity & Clickable File Anchors**:
-   - Order findings from highest to lowest severity: \`[P0]\` (blocking bug/security/data loss), \`[P1]\` (likely defect or broken edge case), \`[P2]\` (maintainability/test gap).
+   - Order findings from highest to lowest severity: \`[P0]\` (blocking bug, security/privacy/credential or local-path leak, data loss), \`[P1]\` (likely defect or broken edge case), \`[P2]\` (maintainability/test gap, patch-style workarounds or duplicated blocks where existing shared helpers should be reused).
    - Reference exact workspace-relative file links with line numbers, e.g. \`[client.jsx](packages/foo/src/client.jsx#L42-L55)\`, so they open directly in the sidebar editor.
 4. **Clean Verdict**: If no material defects exist, state clearly that the changes look clean and briefly note any residual verification or test coverage gaps.
 ${focusBlock}${commitsBlock}
@@ -185,8 +190,8 @@ ${reviewCtx.diffText || '(no textual diff)'}
 export function buildDirectReviewMessages(reviewCtx) {
   const system = [
     'You are a senior principal engineer performing a high-signal, strictly read-only code review.',
-    'Focus ONLY on concrete bugs, logic/state regressions, concurrency/race conditions, security/boundary flaws, and missing error or edge-case handling. Skip formatting nitpicks.',
-    'Order findings from highest to lowest severity using `[P0]`, `[P1]`, `[P2]`.',
+    'Focus ONLY on concrete bugs, logic/state regressions, concurrency/race conditions, security/privacy/boundary flaws (embedded credentials, tokens, or machine-specific local paths), missing error/edge-case handling, and patch-style duplication where existing helpers should be reused. Skip formatting nitpicks.',
+    'Order findings from highest to lowest severity using `[P0]` (blocking bug, security/privacy/local-path leak, data loss), `[P1]` (likely defect/edge case), `[P2]` (maintainability/reuse/test gap).',
     'Always cite exact workspace-relative file links with line numbers in Markdown format `[file.js](path/to/file.js#L12-L24)` or inline `path/to/file.js#L12` so users can jump directly to the source.',
     'If no material defects exist, explicitly state the changes look clean and briefly list any residual verification or test coverage gaps.',
     'Reply in the same language as the user focus/diff comments (default to Chinese if unclear).',

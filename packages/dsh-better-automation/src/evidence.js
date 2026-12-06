@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
-import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { isSensitiveBasename, resolveRealWorkspacePath } from '@local/dsh-better-shared/host';
 
 const execFileAsync = promisify(execFile);
 
@@ -24,15 +25,6 @@ const IGNORED_DIRS = new Set([
   '.turbo',
 ]);
 
-const SENSITIVE_FILE_PATTERNS = [
-  /^\.env(?:\..+)?$/i,
-  /\.pem$/i,
-  /\.key$/i,
-  /^id_(?:rsa|ed25519|ecdsa)/i,
-  /credentials/i,
-  /secret/i,
-];
-
 const TEXT_EXTENSIONS = new Set([
   '.py', '.ipynb', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx',
   '.json', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf',
@@ -51,56 +43,13 @@ export function toPosixRelPath(rawPath = '') {
     .trim();
 }
 
-function isSensitiveBasename(baseName) {
-  return SENSITIVE_FILE_PATTERNS.some(re => re.test(baseName));
-}
-
-function isInsideRoot(rootResolved, targetResolved) {
-  const rel = path.relative(rootResolved, targetResolved);
-  if (rel === '') return true;
-  return !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
 /**
  * Strictly confine file access inside workspace `cwd`, blocking `..` traversal,
- * symlink escapes outside `cwd`, and sensitive credential files.
+ * symlink escapes outside `cwd`, and sensitive credential files (checked both
+ * before and after symlink resolution).
  */
 export async function resolveSafeWorkspacePath(cwd, rawRelPath = '.') {
-  if (!cwd || typeof cwd !== 'string') {
-    return { ok: false, error: 'missing-workspace-cwd' };
-  }
-  const input = String(rawRelPath ?? '.').trim();
-  if (!input || input.includes('\0')) {
-    return { ok: false, error: 'invalid-path' };
-  }
-  if (path.isAbsolute(input) && !isInsideRoot(path.resolve(cwd), path.resolve(input))) {
-    return { ok: false, error: 'outside-workspace-forbidden' };
-  }
-
-  const rootReal = await realpath(cwd).catch(() => path.resolve(cwd));
-  const candidate = path.resolve(rootReal, input);
-  if (!isInsideRoot(rootReal, candidate)) {
-    return { ok: false, error: 'path-traversal-blocked' };
-  }
-
-  const baseName = path.basename(candidate);
-  if (isSensitiveBasename(baseName)) {
-    return { ok: false, error: 'sensitive-file-blocked' };
-  }
-
-  const targetReal = await realpath(candidate).catch(() => null);
-  if (targetReal && !isInsideRoot(rootReal, targetReal)) {
-    return { ok: false, error: 'symlink-escape-blocked' };
-  }
-
-  const effectiveTarget = targetReal || candidate;
-  const relPosix = toPosixRelPath(path.relative(rootReal, effectiveTarget)) || '.';
-  return {
-    ok: true,
-    rootReal,
-    absPath: effectiveTarget,
-    relPosix,
-  };
+  return resolveRealWorkspacePath(cwd, rawRelPath, { rejectSensitive: true });
 }
 
 export async function listWorkspaceFiles(cwd, { dir = '.', maxEntries = 60 } = {}) {
@@ -319,9 +268,19 @@ export async function inspectGitDiff(cwd, { targetPaths = [] } = {}) {
       .map(line => toPosixRelPath(line.slice(3).trim().replace(/^"(.*)"$/, '$1')))
       .filter(Boolean);
 
-    const safeFilter = Array.isArray(targetPaths)
-      ? targetPaths.map(toPosixRelPath).filter(Boolean)
-      : [];
+    let safeFilter = [];
+    if (Array.isArray(targetPaths) && targetPaths.length > 0) {
+      const rawPaths = targetPaths.filter(p => typeof p === 'string' && p.trim());
+      if (rawPaths.length > 0) {
+        const resolvedList = await Promise.all(rawPaths.map(p => resolveSafeWorkspacePath(cwd, p)));
+        const validResolved = resolvedList.filter(r => r.ok);
+        if (validResolved.length === 0) {
+          const firstErr = resolvedList.find(r => !r.ok)?.error || 'invalid-target-paths';
+          return { ok: false, kind: 'git_diff', changedPaths: [], error: firstErr };
+        }
+        safeFilter = [...new Set(validResolved.map(r => r.relPosix).filter(p => p && p !== '.'))];
+      }
+    }
     const diffArgs = ['diff', 'HEAD', '--', ...safeFilter];
     let patchOut = '';
     try {
@@ -429,20 +388,80 @@ export async function inspectGitLog(cwd, { limit = 8 } = {}) {
 
 const DEFAULT_PROCESS_RE = /(?:python|node|java|cargo|go|rustc|pytest|torch|bash|pwsh|powershell|dotnet|gcc|clang|make|cmake)/i;
 
+function parseCsvRow(line) {
+  const cols = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      cols.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cols.push(cur.trim());
+  return cols;
+}
+
+/**
+ * Extract only safe process metadata (PID, executable name, status) so full
+ * command-line arguments, tokens, or environment secrets are never exposed.
+ */
+export function parseSafeProcessRows(stdout = '', isWin = process.platform === 'win32') {
+  const rows = [];
+  for (const rawLine of String(stdout ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (isWin) {
+      const cols = parseCsvRow(line);
+      const rawName = cols[0] || '';
+      const pid = (cols[1] || '').replace(/[^\d]/g, '');
+      if (!rawName || !pid) continue;
+      const safeName = path.win32.basename(rawName.split(/\s+/)[0]).slice(0, 80);
+      rows.push({ pid, name: safeName, status: 'running' });
+    } else {
+      const match = /^(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/.exec(line);
+      if (!match) continue;
+      const [, pid, statCode, _etime, rawComm] = match;
+      const firstToken = rawComm.trim().split(/\s+/)[0] || '';
+      const safeName = path.posix.basename(firstToken).slice(0, 80);
+      if (!safeName) continue;
+      rows.push({ pid, name: safeName, status: statCode.slice(0, 16) });
+    }
+  }
+  return rows;
+}
+
 export async function inspectProcessList({ filter = '' } = {}) {
-  const needle = String(filter ?? '').trim().toLowerCase();
+  const rawFilter = typeof filter === 'string' ? filter : String(filter ?? '');
+  if (rawFilter.includes('\0') || /[\r\n]/.test(rawFilter)) {
+    return { ok: false, kind: 'process_list', error: 'invalid-process-filter' };
+  }
+  const trimmedFilter = rawFilter.trim();
+  const needle = trimmedFilter.replace(/[^a-zA-Z0-9._\- ]+/g, '').trim().toLowerCase().slice(0, 64);
+  if (trimmedFilter && !needle) {
+    return { ok: false, kind: 'process_list', error: 'invalid-process-filter' };
+  }
+
   const isWin = process.platform === 'win32';
   try {
     const { stdout } = isWin
       ? await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024 })
-      : await execFileAsync('ps', ['-eo', 'pid,etime,comm'], { timeout: 5000, maxBuffer: 1024 * 1024 });
+      : await execFileAsync('ps', ['-eo', 'pid=,stat=,etime=,comm='], { timeout: 5000, maxBuffer: 1024 * 1024 });
 
-    const matched = stdout
-      .split(/\r?\n/)
-      .map(l => l.trim())
-      .filter(Boolean)
-      .filter(line => (needle ? line.toLowerCase().includes(needle) : DEFAULT_PROCESS_RE.test(line)))
-      .slice(0, 35);
+    const matched = parseSafeProcessRows(stdout, isWin)
+      .filter(row => (needle ? row.name.toLowerCase().includes(needle) : DEFAULT_PROCESS_RE.test(row.name)))
+      .slice(0, 35)
+      .map(row => `pid=${row.pid} name=${row.name} status=${row.status}`);
 
     return {
       ok: true,

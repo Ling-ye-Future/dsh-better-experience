@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-better-experience",
-  "version": "0.3.7",
+  "version": "0.3.11",
   "private": true,
-  "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Grill, Better Toolkit, Better Automation, Better View, Better LaTeX, Better Plan, Better SSH, Better Git, Better Notice, Better Presets, Capability Panel, and Context.",
+  "description": "All-in-one DSH experience suite bundling Better Sidebar, Better Toolkit, Better Tools Ctrl, Better Automation, Better View, Better LaTeX, Better Plan (with /grill-me), Better SSH, Better Git, Better Notice, Better Presets, and Context.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -23,6 +23,10 @@
     "index.js",
     "lib/index.js",
     "lib/client.js",
+    "lib/client.math.js",
+    "lib/client.mermaid.js",
+    "lib/client.flow.js",
+    "lib/THIRD-PARTY-NOTICES.txt",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -58,21 +62,19 @@
   },
   "dependencies": {
     "dsh-better-sidebar": "^0.33.0",
-    "dsh-capability-panel": "^1.4.2",
     "dsh-context": "^0.87.2",
-    "@local/dsh-better-grill": "0.2.3",
     "@local/dsh-better-view": "0.1.8",
     "@local/dsh-better-latex": "0.4.5",
-    "@local/dsh-better-plan": "0.1.20",
+    "@local/dsh-better-plan": "0.3.1",
     "@local/dsh-better-ssh": "0.6.8",
     "@local/dsh-better-git": "0.4.10",
     "@local/dsh-better-notice": "0.1.2",
     "@local/dsh-better-presets": "1.0.3",
     "@local/dsh-better-toolkit": "0.2.3",
+    "@local/dsh-better-tools-ctrl": "0.1.2",
     "@local/dsh-better-automation": "0.2.23"
   },
   "bundledDependencies": [
-    "@local/dsh-better-grill",
     "@local/dsh-better-view",
     "@local/dsh-better-latex",
     "@local/dsh-better-plan",
@@ -81,6 +83,7 @@
     "@local/dsh-better-notice",
     "@local/dsh-better-presets",
     "@local/dsh-better-toolkit",
+    "@local/dsh-better-tools-ctrl",
     "@local/dsh-better-automation"
   ]
 }

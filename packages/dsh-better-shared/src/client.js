@@ -91,7 +91,7 @@ export function isDocumentVisible() {
 
 export function subscribeDocumentVisibility(listener) {
   if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
-    return () => {};
+    return () => { /* No subscription was registered. */ };
   }
   let entry = VISIBILITY_STORE_BY_DOC.get(document);
   if (!entry) {
@@ -195,6 +195,7 @@ export async function postHostJson(ctx, routePath, payload) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data?.ok === false) {
+    /** @type {Error & { code?: string }} */
     const err = new Error(data?.error || `HTTP ${res.status}`);
     if (data?.code) err.code = data.code;
     throw err;
@@ -251,6 +252,7 @@ export async function togglePlanGrillModes({
         if (target === 'both' && desired && isMissingPlan) {
           planUnsupported = true;
         } else {
+          /** @type {Error & { code?: string }} */
           const error = new Error(err);
           if (isMissingPlan) error.code = 'plan-unsupported';
           throw error;
@@ -296,7 +298,7 @@ export function setComposerHubActive(active) {
 
 export function subscribeComposerHubActive(onStoreChange) {
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
-    return () => {};
+    return () => { /* No subscription was registered. */ };
   }
   window.addEventListener(HUB_EVENT, onStoreChange);
   return () => window.removeEventListener(HUB_EVENT, onStoreChange);
