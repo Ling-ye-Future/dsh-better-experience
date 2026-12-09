@@ -81,7 +81,7 @@ export async function runRefresh(this: OperationContext, sessionId: string, repo
 export async function runDiscover(this: OperationContext, request: GitSessionRequest, signal?: AbortSignal): Promise<GitDiscoverValue> {
   const sessionId = requireString(request as unknown as Record<string, unknown>, 'sessionId')
   const workspaceRoot = await this.workspace(sessionId, signal)
-  const discovery = await this.runDiscovery(workspaceRoot, signal, true)
+  const discovery = await this.runDiscovery(workspaceRoot, signal, false)
 
   // Snapshots are read concurrently but with a small ceiling: each one is a
   // `git status`, and 32 simultaneous git processes is not a kindness to a

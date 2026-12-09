@@ -9,27 +9,41 @@ export function createChunkLoader(path, accepts) {
 }
 
 // The preview and Chat fences request the same renderers on demand.
-export const { math: loadMathChunk, mermaid: loadMermaidChunk, flow: loadFlowChunk } = createPreviewChunkLoaders(loadLocalChunk);
+export const {
+  markdown: loadMarkdownChunk,
+  math: loadMathChunk,
+  mermaid: loadMermaidChunk,
+  flow: loadFlowChunk,
+} = createPreviewChunkLoaders(loadLocalChunk);
+
+export const loadPanelChunk = createLoader(
+  './client.panel.js',
+  chunk => typeof chunk?.PlanBodySlot === 'function' && typeof chunk?.PlanTitleSlot === 'function',
+  loadLocalChunk,
+);
 
 /**
  * Request one optional chunk on demand.
- * The plan document keeps demand after the renderer replaces its source
- * elements but not for new content; a caller that always wants the chunk
- * passes a constant source key.
+ * Reads any already-resolved chunk synchronously via `load.getCached()` so
+ * subsequent documents render in a single pass with zero double-parse.
  */
-export function useLazyChunk(sourceKey, visible, load) {
+export function useLazyChunk(sourceKey, visible, load, eager = false) {
+  const cachedNow = typeof load?.getCached === 'function' ? load.getCached() : undefined;
   const [requestedKey, setRequestedKey] = useState();
   const [resolved, setResolved] = useState();
   const request = useCallback(() => setRequestedKey(sourceKey), [sourceKey]);
-  const needed = requestedKey === sourceKey;
+  const needed = eager || requestedKey === sourceKey;
   useEffect(() => {
-    if (!visible || !needed) return undefined;
+    if (!visible || !needed || cachedNow !== undefined) return undefined;
     let cancelled = false;
     load().then(
       loaded => { if (!cancelled) setResolved({ sourceKey, chunk: loaded }); },
       () => { if (!cancelled) setResolved({ sourceKey, chunk: false }); },
     );
     return () => { cancelled = true; };
-  }, [visible, needed, load, sourceKey]);
+  }, [visible, needed, load, sourceKey, cachedNow]);
+  if (needed && cachedNow !== undefined) {
+    return [cachedNow, request];
+  }
   return [needed && resolved?.sourceKey === sourceKey ? resolved.chunk : undefined, request];
 }

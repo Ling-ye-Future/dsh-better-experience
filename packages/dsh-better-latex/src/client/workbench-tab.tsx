@@ -18,7 +18,7 @@ import {
 import {
   formatForwardSyncError,
   getSessionLatexStore,
-  loadLatexChunk,
+  loadOutlineLatexMath,
   useLatexSelector,
   type SessionLatexStore,
 } from './sync-bus.js';
@@ -280,14 +280,14 @@ export const LatexWorkbenchPanel = memo(function LatexWorkbenchPanel(props: {
     });
 
     if (!existingRenderer) {
-      void loadLatexChunk<{ renderLatexMathToHtml?: (latex: string, displayMode?: boolean) => string | null }>('editor', betterSidebar)
-        .then((mod) => {
-          if (typeof mod?.renderLatexMathToHtml !== 'function') return;
-          mathRendererRef.current = mod.renderLatexMathToHtml;
-          const rendered = mod.renderLatexMathToHtml(node.mathLatex!, true);
+      void loadOutlineLatexMath(betterSidebar)
+        .then((renderer) => {
+          if (!renderer) return;
+          mathRendererRef.current = renderer;
+          const rendered = renderer(node.mathLatex!, true);
           setHoveredEquation(cur => (cur && cur.id === node.id ? { ...cur, html: rendered } : cur));
         })
-        .catch(() => {});
+        .catch(() => { /* ignore */ });
     }
   }, [betterSidebar]);
 

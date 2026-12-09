@@ -55,14 +55,35 @@ test('allows user-clicked explicit file links with a positive line and rejects e
 
 function clientModule() {
   let spec;
-  runInNewContext(read('lib/client.js'), { window: { __ModuleLoader__: { load(value) { spec = value; } } }, URL, TextEncoder, TextDecoder, structuredClone });
+  const ctxGlobals = { URL, TextEncoder, TextDecoder, structuredClone };
+  runInNewContext(read('lib/client.js'), { window: { __ModuleLoader__: { load(value) { spec = value; } } }, ...ctxGlobals });
   assert.equal(spec?.id, pluginId);
-  return spec.factory((name) => {
+  const customRequire = (name) => {
     // The preview zoom dialog portals to document.body, so react-dom is an
     // external of the client bundle exactly like React itself.
     assert.ok(['react', 'react/jsx-runtime', 'react-dom'].includes(name), name);
     return require(name);
-  });
+  };
+  const syncChunks = new Map();
+  for (const chunkFile of ['./client.panel.js', './client.markdown.js']) {
+    let chunkReg;
+    runInNewContext(read(`lib/${chunkFile.slice(2)}`), { window: { __ModuleLoader__: { load(value) { chunkReg = value; } } }, ...ctxGlobals });
+    syncChunks.set(chunkFile, chunkReg);
+  }
+  const materialized = new Map();
+  const materializeSync = (s) => {
+    if (materialized.has(s)) return materialized.get(s);
+    const reg = syncChunks.get(s);
+    if (!reg) return undefined;
+    const mod = reg.factory(customRequire);
+    materialized.set(s, mod);
+    return mod;
+  };
+  customRequire.async = Object.assign((s) => {
+    const sync = materializeSync(s);
+    return sync !== undefined ? Promise.resolve(sync) : Promise.reject(new Error(`Unexpected chunk: ${s}`));
+  }, { getSync: materializeSync });
+  return spec.factory(customRequire);
 }
 
 const planMarkdown = '# Plan\n\nA **main** paragraph\non two Markdown lines.\n\n- A tight item\n\n> [!NOTE]\n> Useful note.';

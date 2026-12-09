@@ -1,12 +1,14 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 export const previewChunkNames = Object.freeze({
+  markdown: 'client.markdown.js',
   math: 'client.math.js',
   mermaid: 'client.mermaid.js',
   flow: 'client.flow.js',
 });
 
 const accepts = {
+  markdown: chunk => typeof chunk?.Markdown === 'function' && typeof chunk.createSharedRehypeHighlight === 'function',
   math: chunk => typeof chunk?.rehypeKatex === 'function' && typeof chunk.mathCss === 'string',
   mermaid: chunk => typeof chunk?.MermaidBlock === 'function' && typeof chunk.mermaidCss === 'string',
   flow: chunk => typeof chunk?.FlowDiagramBlock === 'function' && typeof chunk.flowDiagramCss === 'string',
@@ -14,7 +16,8 @@ const accepts = {
 
 export function createChunkLoader(path, acceptsChunk, load) {
   let pending;
-  return () => {
+  let cached;
+  const loader = () => {
     if (!pending) {
       pending = Promise.resolve().then(() => {
         if (typeof load !== 'function') throw new Error(`Chunk loader unavailable: ${path}`);
@@ -27,6 +30,7 @@ export function createChunkLoader(path, acceptsChunk, load) {
           chunk = await chunk.load();
         }
         if (!acceptsChunk(chunk)) throw new Error(`Invalid preview chunk: ${path}`);
+        cached = chunk;
         return chunk;
       }).catch(error => {
         pending = undefined;
@@ -35,6 +39,16 @@ export function createChunkLoader(path, acceptsChunk, load) {
     }
     return pending;
   };
+  loader.getCached = () => {
+    if (cached !== undefined) return cached;
+    const syncChunk = typeof load?.getSync === 'function' ? load.getSync(path) : undefined;
+    if (syncChunk !== undefined && acceptsChunk(syncChunk)) {
+      cached = syncChunk;
+      return cached;
+    }
+    return undefined;
+  };
+  return loader;
 }
 
 export function createPreviewChunkLoaders(load) {

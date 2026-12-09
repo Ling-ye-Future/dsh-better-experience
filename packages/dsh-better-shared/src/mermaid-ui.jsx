@@ -213,7 +213,7 @@ function startSanitizedMermaidRender(code, dark, signal, fallbackError, callback
   );
 }
 
-function useMermaidRender(code, dark, fallbackError) {
+function useMermaidRender(code, dark, fallbackError, enabled = true) {
   const cacheKey = `${dark ? '1' : '0'}\0${code ?? ''}`;
   const [svg, setSvg] = useState(() => (code?.trim() ? readCachedMermaidSvg(cacheKey) : null));
   const [error, setError] = useState(null);
@@ -231,6 +231,7 @@ function useMermaidRender(code, dark, fallbackError) {
       setError(null);
       return undefined;
     }
+    if (!enabled) return undefined;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     setSvg(null);
     setError(null);
@@ -245,7 +246,7 @@ function useMermaidRender(code, dark, fallbackError) {
       cancelled = true;
       controller?.abort();
     };
-  }, [cacheKey, code, dark, fallbackError]);
+  }, [cacheKey, code, dark, fallbackError, enabled]);
 
   return { svg, error };
 }
@@ -339,7 +340,24 @@ function MermaidInteractiveCanvas({ canvasRef, hidden, label, onOpenZoom }) {
 export function MermaidBlock({ code, labels, anchorProps }) {
   const dark = useHostDarkTheme();
   const [mode, setMode] = useState('diagram');
-  const { svg, error } = useMermaidRender(code, dark, labels.mermaidError);
+  const cardRef = useRef(null);
+  const [nearViewport, setNearViewport] = useState(() => typeof IntersectionObserver !== 'function');
+
+  useEffect(() => {
+    if (nearViewport || typeof IntersectionObserver !== 'function') return undefined;
+    const node = cardRef.current;
+    if (!node) return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setNearViewport(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: '250px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [nearViewport]);
+
+  const { svg, error } = useMermaidRender(code, dark, labels.mermaidError, nearViewport);
   const [copied, onCopy] = useCopyFeedback(code);
   const [zoomOpen, setZoomOpen] = useState(false);
   const canvasRef = useRef(null);
@@ -352,7 +370,7 @@ export function MermaidBlock({ code, labels, anchorProps }) {
   const closeZoom = () => setZoomOpen(false);
 
   return (
-    <div className="dbp-mermaid-card" data-mermaid-block {...anchorProps}>
+    <div ref={cardRef} className="dbp-mermaid-card" data-mermaid-block {...anchorProps}>
       <MermaidCardHeader mode={mode} setMode={setMode} showZoom={showZoom}
         onOpenZoom={openZoom} copied={copied} onCopy={onCopy} labels={labels} />
       <MermaidDiagramStatus mode={mode} code={code} svg={svg} error={error} labels={labels} />

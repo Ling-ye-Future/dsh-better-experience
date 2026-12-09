@@ -15,6 +15,49 @@ import { resolveDocImageSrc, resolveDocLink } from '../src/workspace-media.js';
 import { Config as HostConfig, apply as applyHost, inspectCompanionDirs } from '../src/host.js';
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const __viewPanelCode = await readFile(path.join(pkgRoot, 'lib', 'client.panel.js'), 'utf8');
+const __viewMdCode = await readFile(path.join(pkgRoot, 'lib', 'client.markdown.js'), 'utf8');
+function wrapViewRequire(baseReq) {
+  const prevAsync = baseReq.async;
+  const cache = new Map();
+  const loadSync = (spec) => {
+    if (cache.has(spec)) return cache.get(spec);
+    const code = spec === './client.panel.js' ? __viewPanelCode : spec === './client.markdown.js' ? __viewMdCode : null;
+    if (!code) return undefined;
+    let reg;
+    const prevW = globalThis.window;
+    const sb = {
+      get window() { return globalThis.window ?? loaderWin; },
+      get document() { return globalThis.document; },
+      get navigator() { return globalThis.navigator; },
+      get ResizeObserver() { return globalThis.ResizeObserver; },
+      get MutationObserver() { return globalThis.MutationObserver; },
+      get CustomEvent() { return globalThis.CustomEvent; },
+      fetch: (...a) => globalThis.fetch?.(...a),
+      setTimeout, clearTimeout, console, URL, URLSearchParams,
+    };
+    const loaderWin = { __ModuleLoader__: { load(e) { reg = e; } } };
+    globalThis.window = loaderWin;
+    try {
+      vm.runInNewContext(code, sb);
+    } finally {
+      if (prevW === undefined) delete globalThis.window;
+      else globalThis.window = prevW;
+    }
+    const mod = reg.factory(wrapped);
+    cache.set(spec, mod);
+    return mod;
+  };
+  const wrapped = (id) => baseReq(id);
+  wrapped.async = Object.assign((spec) => {
+    const s = loadSync(spec);
+    if (s !== undefined) return Promise.resolve(s);
+    if (typeof prevAsync === 'function') return prevAsync(spec);
+    return Promise.reject(new Error('Unexpected chunk: ' + spec));
+  }, { getSync: loadSync });
+  return wrapped;
+}
+
 
 test('classifyDocument identifies Workflow, Skill, Rule, and Markdown with exact bodyLineOffset', () => {
   const workflowSrc = [
@@ -175,7 +218,7 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
   });
   assert.equal(captured.id, '@local/dsh-better-view');
 
-  const exportsObj = captured.factory((modName) => {
+  const exportsObj = captured.factory(wrapViewRequire((modName) => {
     if (modName === 'react') return React;
     if (modName === 'react-dom') return ReactDOM;
     if (modName === 'react/jsx-runtime') {
@@ -186,7 +229,7 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
       };
     }
     throw new Error(`Unexpected module require: ${modName}`);
-  });
+  }));
 
   const registeredById = new Map();
   const mockSidebar = {
@@ -368,7 +411,7 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
       return val;
     },
   };
-  const statefulExports = captured.factory((modName) => {
+  const statefulExports = wrapViewRequire((modName) => {
     if (modName === 'react') return mockReact;
     if (modName === 'react-dom') return ReactDOM;
     if (modName === 'react/jsx-runtime') {
@@ -379,7 +422,7 @@ test('built client bundle registers Better Sidebar viewer, renders Antigravity a
       };
     }
     throw new Error(`Unexpected module require: ${modName}`);
-  });
+  }).async.getSync('./client.panel.js');
 
   let emitCodeState;
   let saveCalls = 0;
@@ -575,7 +618,7 @@ test('whole-block hover resolver covers all block kinds, elevates table/carousel
     URL,
     URLSearchParams,
   });
-  const mod = captured.factory((modName) => {
+  const mod = captured.factory(wrapViewRequire((modName) => {
     if (modName === 'react') return React;
     if (modName === 'react-dom') return ReactDOM;
     if (modName === 'react/jsx-runtime') {
@@ -586,7 +629,7 @@ test('whole-block hover resolver covers all block kinds, elevates table/carousel
       };
     }
     throw new Error(`Unexpected module require: ${modName}`);
-  });
+  }));
 
   for (const kind of ['paragraph', 'list-item', 'heading', 'code', 'table', 'mermaid', 'math', 'carousel']) {
     assert.equal(mod.HOVERABLE_KINDS.has(kind), true, `Expected ${kind} in HOVERABLE_KINDS`);
@@ -727,7 +770,7 @@ test('TOC heading IDs stay synchronized with rendered headings across 4-backtick
     URL,
     URLSearchParams,
   });
-  const mod = captured.factory((modName) => {
+  const mod = captured.factory(wrapViewRequire((modName) => {
     if (modName === 'react') return React;
     if (modName === 'react-dom') return ReactDOM;
     if (modName === 'react/jsx-runtime') {
@@ -738,7 +781,7 @@ test('TOC heading IDs stay synchronized with rendered headings across 4-backtick
       };
     }
     throw new Error(`Unexpected module require: ${modName}`);
-  });
+  }));
 
   const html = renderToStaticMarkup(React.createElement(mod.BetterDocViewer, {
     betterSidebar: {
@@ -851,12 +894,12 @@ test('host doc-meta endpoint wires all 4 volatile Config flags and BetterDocView
   const { createRoot } = await import('react-dom/client');
   const { act } = await import('react-dom/test-utils');
 
-  const mod = captured.factory((modName) => {
+  const mod = captured.factory(wrapViewRequire((modName) => {
     if (modName === 'react') return React;
     if (modName === 'react-dom') return ReactDOM;
     if (modName === 'react/jsx-runtime') return JsxRuntime;
     throw new Error(`Unexpected module require: ${modName}`);
-  });
+  }));
 
   // Minimal DOM with document.head to verify both reactive config wiring AND singleton <head> style injection!
   class MiniNode extends EventTarget {
@@ -1257,7 +1300,7 @@ test('Better View lazily loads client.flow.js, renders flow-diagram blocks, and 
     };
     req.async = asyncLoader;
     vm.runInNewContext(code, { window: win, globalThis, URL, setTimeout, clearTimeout, console });
-    return entry.factory(req);
+    return entry.factory(wrapViewRequire(req));
   };
 
   const flowChunkMod = loadUmd(flowCode);
@@ -1359,7 +1402,7 @@ test('HTML sandbox preserves 1:1 line numbers, formats composer fix prompts, and
     throw new Error('Unexpected import: ' + id);
   };
   vm.runInNewContext(clientCode, { window: win, globalThis, URL, setTimeout, clearTimeout, console });
-  const mod = entry.factory(req);
+  const mod = entry.factory(wrapViewRequire(req));
 
   const sampleHtml = [
     '<!DOCTYPE html>',
@@ -1446,7 +1489,7 @@ test('workflow preview eliminates sidebar width-threshold flicker across bridge 
     };
     vm.runInNewContext(code, sandbox);
     activeWin = null;
-    return entry.factory(req);
+    return entry.factory(wrapViewRequire(req));
   };
 
   const mod = loadUmd(clientCode);
@@ -1890,7 +1933,7 @@ test('HTML viewer enforces layered offline CSP, comment/script-safe head injecti
     console,
   });
   activeWin = null;
-  const mod = entry.factory(req);
+  const mod = entry.factory(wrapViewRequire(req));
 
   // 1. Offline CSP meta tag injected on single line (zero newlines), preserving 1:1 line numbers.
   const baseHtml = [
@@ -2109,12 +2152,12 @@ test('DocAnchor blocks rejected file/drive links and computeRelativeWorkspacePat
     URL,
     URLSearchParams,
   });
-  const mod = captured.factory((modName) => {
+  const mod = captured.factory(wrapViewRequire((modName) => {
     if (modName === 'react') return React;
     if (modName === 'react-dom') return ReactDOM;
     if (modName === 'react/jsx-runtime') return JsxRuntime;
     throw new Error(`Unexpected module require: ${modName}`);
-  });
+  }));
 
   // 1. Rejected file:// and drive-path URLs never fall through to <a href="...">
   const md = [

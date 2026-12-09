@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ensureStyles, readClientService } from '@local/dsh-better-shared/client';
+import { createChunkLoader } from '@local/dsh-better-shared/chunk-loader';
+import { readClientService } from '@local/dsh-better-shared/client';
 import {
   type ClientContextLike,
   type ClientLocaleServiceLike,
@@ -14,15 +15,11 @@ import {
   translate,
   type UiLang,
 } from './i18n.js';
-import stylesCss from './styles.css';
-import {
-  CapabilityPanel,
-  resolveEffectiveWorkspace,
-  resolveGroupOpen,
-} from './components/CapabilityPanel.js';
-import { SettingsSection } from './components/SettingsSection.js';
-import { TriStateControl } from './components/TriStateControl.js';
 import { registerSidebarBridge, SIDEBAR_TAB_ID } from './sidebar-bridge.js';
+import type { CapabilityPanelProps } from './components/CapabilityPanel.js';
+import type { SettingsSectionProps } from './components/SettingsSection.js';
+import type { TriStateControlProps } from './components/TriStateControl.js';
+import type { ControlStateSnapshot } from '../shared/types.js';
 
 export const PLUGIN_ID = '@local/dsh-better-tools-ctrl';
 export const name = PLUGIN_ID;
@@ -30,6 +27,95 @@ export const inject = ['slots', 'locale'];
 
 /** Client service the Better Experience settings page reads to embed this panel. */
 export const SETTINGS_PANEL_SERVICE = 'betterExperienceToolsCtrlPanel';
+
+interface ToolsCtrlPanelChunk {
+  CapabilityPanel: (props: CapabilityPanelProps) => ReturnType<typeof Object>;
+  SettingsSection: (props: SettingsSectionProps) => ReturnType<typeof Object>;
+  TriStateControl: (props: TriStateControlProps) => ReturnType<typeof Object>;
+}
+
+const loadPanelChunk = createChunkLoader<ToolsCtrlPanelChunk>(
+  './client.panel.js',
+  (mod): mod is ToolsCtrlPanelChunk =>
+    typeof (mod as ToolsCtrlPanelChunk | null)?.CapabilityPanel === 'function' &&
+    typeof (mod as ToolsCtrlPanelChunk | null)?.SettingsSection === 'function',
+  typeof __dshLoadChunk === 'function' ? __dshLoadChunk : undefined,
+);
+
+function useToolsCtrlPanelChunk(): ToolsCtrlPanelChunk | null {
+  const cached = loadPanelChunk.getCached();
+  const [mod, setMod] = useState<ToolsCtrlPanelChunk | null>(cached);
+  useEffect(() => {
+    if (cached) return undefined;
+    let cancelled = false;
+    void loadPanelChunk().then(
+      (loaded) => {
+        if (!cancelled) setMod(loaded);
+      },
+      () => {
+        /* fallback handled by loading shell */
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [cached]);
+  return cached ?? mod;
+}
+
+export function CapabilityPanel(props: CapabilityPanelProps) {
+  const panel = useToolsCtrlPanelChunk();
+  if (!panel) {
+    return (
+      <div className="dtc-root" style={{ padding: 14, opacity: 0.7 }}>
+        {translate(props.lang, 'status.loading')}
+      </div>
+    );
+  }
+  const Comp = panel.CapabilityPanel;
+  return <Comp {...props} />;
+}
+
+export function SettingsSection(props: SettingsSectionProps) {
+  const panel = useToolsCtrlPanelChunk();
+  if (!panel) {
+    return (
+      <div className="dtc-root dtc-settings" style={{ padding: 14, opacity: 0.7 }}>
+        {translate(props.lang, 'status.loading')}
+      </div>
+    );
+  }
+  const Comp = panel.SettingsSection;
+  return <Comp {...props} />;
+}
+
+export function TriStateControl(props: TriStateControlProps) {
+  const panel = useToolsCtrlPanelChunk();
+  if (!panel) return null;
+  const Comp = panel.TriStateControl;
+  return <Comp {...props} />;
+}
+
+export function resolveGroupOpen(
+  expanded: Readonly<Record<string, boolean>>,
+  key: string,
+  autoExpand: boolean,
+): boolean {
+  return expanded[key] ?? autoExpand;
+}
+
+export function resolveEffectiveWorkspace(
+  workspacePath: string | undefined,
+  sessionId: string | undefined,
+  snapshot: Pick<ControlStateSnapshot, 'sessionId' | 'workspaceKey'> | null,
+): string | undefined {
+  if (workspacePath) return workspacePath;
+  if (!snapshot) return undefined;
+  if ((snapshot.sessionId ?? undefined) !== (sessionId ?? undefined)) {
+    return undefined;
+  }
+  return snapshot.workspaceKey;
+}
 
 export function readLangFromCtx(ctx: ClientContextLike): UiLang {
   try {
@@ -86,8 +172,6 @@ function resolveFallbackSession(ctx: ClientContextLike): { sessionId?: string; c
 }
 
 export function apply(ctx: ClientContextLike): void {
-  ensureStyles(PLUGIN_ID, stylesCss);
-
   const api = createControlApiClient(ctx);
   const locale = readClientService<ClientLocaleServiceLike>(ctx, 'locale');
 
@@ -153,28 +237,18 @@ export function apply(ctx: ClientContextLike): void {
   ctx.effect?.(() => disposeSidebar, 'dsh-better-tools-ctrl: sidebar bridge');
 
   // 2. Publish the Global & Workspace panel for the Better Experience settings page.
-  //
-  // The suite page hosts this panel inside its own Tools Ctrl card, so this
-  // plugin no longer claims a separate `settings.section` seat. The service is
-  // the only seam: the suite reads it lazily and renders the panel where the
-  // user expects one consolidated settings surface.
   if (typeof ctx.provide === 'function') {
     ctx.provide(SETTINGS_PANEL_SERVICE, { SettingsRoot });
   }
 }
 
 export {
-  CapabilityPanel,
   createControlApiClient,
-  resolveEffectiveWorkspace,
-  resolveGroupOpen,
   detectUiLang,
   LOCALE_NAMESPACE,
   originBadgeText,
   purposeLabel,
   registerSidebarBridge,
-  SettingsSection,
   SIDEBAR_TAB_ID,
   translate,
-  TriStateControl,
 };

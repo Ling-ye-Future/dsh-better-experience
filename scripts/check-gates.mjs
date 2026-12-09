@@ -9,17 +9,17 @@ import { ALL_RELEASE_DIRS, distDir, readPackageMeta, repoRoot } from './lib/pack
 const exec = promisify(execFile);
 // Each row is [compressed archive, standalone lib/client.js] in bytes.
 const budgets = {
-  automation: [225_000, 430_000],
-  experience: [3_350_000, 85_000],
-  git: [210_000, 350_000],
-  latex: [1_180_000, 140_000],
+  automation: [215_000, 72_000],
+  experience: [1_642_000, 72_000],
+  git: [150_000, 75_000],
+  latex: [480_000, 50_000],
   notice: [40_000, 10_000],
-  plan: [1_700_000, 550_000],
+  plan: [795_000, 65_000],
   presets: [18_000],
-  ssh: [225_000, 135_000],
-  toolkit: [65_000, 70_000],
-  'tools-ctrl': [45_000, 65_000],
-  view: [1_730_000, 570_000],
+  ssh: [215_000, 128_000],
+  toolkit: [58_000, 30_000],
+  'tools-ctrl': [40_000, 26_000],
+  view: [785_000, 35_000],
 };
 
 function localeStrings(value, key = '', strings = new Map()) {

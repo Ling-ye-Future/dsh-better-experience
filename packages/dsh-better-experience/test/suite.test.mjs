@@ -274,9 +274,10 @@ test('catalog categories, locales, manifest optional sidebar, and workspace/dist
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-view\/skills\/flow-diagram\/resources\/workflow_template\.html/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-view\/lib\/client\.flow\.js/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-plan\/lib\/client\.flow\.js/);
+      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/client-workbench\.js/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/client-editor\.js/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/client-pdf\.js/);
-      assert.match(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/pdf\.worker\.js/);
+      assert.doesNotMatch(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/pdf\.worker\.js/);
       assert.match(stdout, /package\/node_modules\/@local\/dsh-better-latex\/lib\/THIRD-PARTY-NOTICES\.txt/);
       for (const sub of [
         'dsh-better-view',
@@ -498,8 +499,9 @@ test('Phase 1: inspectSuiteEntriesAsync caches async manifest reads with TTL and
 });
 
 test('built suite client bundle renders grouped settings, loading/error/disabled states, localized opener, and minimalist SuiteComposerHub', async () => {
-  const [clientCode, cssText, latexManifest, planManifest, toolsCtrlManifest] = await Promise.all([
+  const [clientCode, settingsCode, cssText, latexManifest, planManifest, toolsCtrlManifest] = await Promise.all([
     readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8'),
+    readFile(path.join(pkgRoot, 'lib', 'client.settings.js'), 'utf8'),
     readFile(path.join(pkgRoot, 'src', 'suite.css'), 'utf8'),
     readFile(path.join(repoRoot, 'packages', 'dsh-better-latex', 'package.json'), 'utf8'),
     readFile(path.join(repoRoot, 'packages', 'dsh-better-plan', 'package.json'), 'utf8'),
@@ -546,7 +548,24 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
     throw new Error(`Unexpected module require: ${modName}`);
   };
   const chunkRequests = [];
-  requireClient.async = async (specifier) => {
+  let loadedSettingsChunk;
+  const loadSettingsSync = (specifier) => {
+    if (specifier !== './client.settings.js') return undefined;
+    if (!loadedSettingsChunk) {
+      let settingsSpec;
+      const prevLoad = sandbox.window.__ModuleLoader__.load;
+      sandbox.window.__ModuleLoader__.load = (spec) => { settingsSpec = spec; };
+      try {
+        vm.runInNewContext(settingsCode, sandbox);
+      } finally {
+        sandbox.window.__ModuleLoader__.load = prevLoad;
+      }
+      loadedSettingsChunk = settingsSpec.factory(requireClient);
+    }
+    return loadedSettingsChunk;
+  };
+  requireClient.async = Object.assign(async (specifier) => {
+    if (specifier === './client.settings.js') return loadSettingsSync(specifier);
     chunkRequests.push(specifier);
     assert.equal(specifier, './client.math.js');
     const mathCode = await readFile(path.join(pkgRoot, 'lib', 'client.math.js'), 'utf8');
@@ -554,7 +573,7 @@ test('built suite client bundle renders grouped settings, loading/error/disabled
     assert.equal(captured.id, '@local/dsh-better-experience');
     assert.equal(captured.chunk, 'client.math.js');
     return captured.factory(requireClient);
-  };
+  }, { getSync: loadSettingsSync });
   const exportsObj = clientFactory(requireClient);
   assert.deepEqual(chunkRequests, [], 'The client factory must not eagerly load preview chunks');
 
@@ -935,7 +954,10 @@ test('Phase 1 fixes: status ?force=1 bypasses cache, setModuleBoolean does not p
   invalidateSuiteStatusCache();
 
   // 2. Client store + UI fixes in built bundle
-  const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  const [clientCode, settingsCode] = await Promise.all([
+    readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8'),
+    readFile(path.join(pkgRoot, 'lib', 'client.settings.js'), 'utf8'),
+  ]);
   let captured;
   const fetchCalls = [];
   let nextFetchImpl = async () => ({ ok: true, status: 200, async json() { return { ok: true }; } });
@@ -963,7 +985,8 @@ test('Phase 1 fixes: status ?force=1 bypasses cache, setModuleBoolean does not p
     console,
   };
   vm.runInNewContext(clientCode, sandbox);
-  const exportsObj = captured.factory((modName) => {
+  let loadedSettings;
+  const req2 = Object.assign((modName) => {
     if (modName === 'react') return React;
     if (modName === 'react/jsx-runtime') {
       return {
@@ -973,7 +996,21 @@ test('Phase 1 fixes: status ?force=1 bypasses cache, setModuleBoolean does not p
       };
     }
     throw new Error(`Unexpected module require: ${modName}`);
+  }, {
+    async: Object.assign(async spec => loadSettings2(spec), { getSync: spec => loadSettings2(spec) }),
   });
+  function loadSettings2(spec) {
+    if (spec !== './client.settings.js') return undefined;
+    if (!loadedSettings) {
+      let s;
+      const prev = sandbox.window.__ModuleLoader__.load;
+      sandbox.window.__ModuleLoader__.load = (x) => { s = x; };
+      try { vm.runInNewContext(settingsCode, sandbox); } finally { sandbox.window.__ModuleLoader__.load = prev; }
+      loadedSettings = s.factory(req2);
+    }
+    return loadedSettings;
+  }
+  const exportsObj = captured.factory(req2);
 
   exportsObj.resetSuiteStatusStore();
 

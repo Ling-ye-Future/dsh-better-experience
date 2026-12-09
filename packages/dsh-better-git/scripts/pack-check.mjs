@@ -33,13 +33,9 @@ const REQUIRED = [
   'locale/en.json',
   'locale/zh.json',
   'lib/index.js',
-  'lib/index.d.ts',
-  'lib/service.js',
-  'lib/service.d.ts',
   'lib/shared/index.js',
-  'lib/shared/index.d.ts',
   'lib/client.js',
-  'lib/client-entry.d.ts',
+  'lib/client.panel.js',
 ]
 
 /**

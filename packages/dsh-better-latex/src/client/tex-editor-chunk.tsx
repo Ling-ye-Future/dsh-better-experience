@@ -17,6 +17,8 @@ import { tags } from '@lezer/highlight';
 import katex from 'katex';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import katexCss from 'virtual:katex-css';
+import minimalistCss from '@local/dsh-better-shared/minimalist.css';
+import baseCss from './better-latex.css';
 import { COMMON_LATEX_COMMANDS, COMMON_LATEX_ENVIRONMENTS } from '../shared/symbols-catalog.js';
 import { findLatexHoverTarget } from '../shared/tex-parser.js';
 import type { LatexDiagnostic, ProjectIndex } from '../shared/types.js';
@@ -34,6 +36,9 @@ import {
   useLatexSelector,
   type SessionLatexStore,
 } from './sync-bus.js';
+
+const stexStreamLanguage = StreamLanguage.define(stex);
+const COMBINED_LATEX_CSS = `${minimalistCss}\n${baseCss}`;
 
 const bibtexStreamParser = StreamLanguage.define({
   startState: () => ({ inBraces: 0, inString: false }),
@@ -540,6 +545,7 @@ export function LatexCodeEditor(props: {
   onEditorReady?: (handle: { insertTemplate: (template: string) => boolean } | null) => void;
   t: (k: string) => string;
 }) {
+  ensureStyles('dsh-better-latex-core', COMBINED_LATEX_CSS);
   const {
     store,
     scope,
@@ -723,7 +729,7 @@ export function LatexCodeEditor(props: {
     void store.refreshState(relPath);
 
     const readOnlyComp = new Compartment();
-    const langSupport = isBib ? bibtexStreamParser : StreamLanguage.define(stex);
+    const langSupport = isBib ? bibtexStreamParser : stexStreamLanguage;
 
     const state = EditorState.create({
       doc: content,

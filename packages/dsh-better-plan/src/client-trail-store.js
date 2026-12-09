@@ -24,11 +24,22 @@ export function resolveWalkthroughPlan(cycles, ref) {
     && typeof item.markdown === 'string' && item.markdown.trim()) ?? null;
 }
 
-const sessionStates = new Map();
-const listeners = new Set();
-let globalReusePlanView = true;
+const TRAIL_STORE_KEY = '__DSH_BETTER_PLAN_TRAIL_STORE__';
+
+function resolveTrailSharedState() {
+  const host = typeof window !== 'undefined' ? window : globalThis;
+  if (!host[TRAIL_STORE_KEY]) {
+    host[TRAIL_STORE_KEY] = {
+      sessionStates: new Map(),
+      listeners: new Set(),
+      globalReusePlanView: true,
+    };
+  }
+  return host[TRAIL_STORE_KEY];
+}
 
 function setBoundedSessionState(sessionId, next) {
+  const { sessionStates } = resolveTrailSharedState();
   if (sessionStates.has(sessionId)) sessionStates.delete(sessionId);
   sessionStates.set(sessionId, next);
   while (sessionStates.size > MAX_SESSION_STATES) {
@@ -39,10 +50,11 @@ function setBoundedSessionState(sessionId, next) {
 }
 
 export function getSessionTrailStateCount() {
-  return sessionStates.size;
+  return resolveTrailSharedState().sessionStates.size;
 }
 
 function notifyListeners() {
+  const { listeners } = resolveTrailSharedState();
   for (const listener of [...listeners]) {
     try {
       listener();
@@ -53,27 +65,29 @@ function notifyListeners() {
 }
 
 export function getReusePlanViewEnabled() {
-  return globalReusePlanView;
+  return resolveTrailSharedState().globalReusePlanView;
 }
 
 export function getSessionTrailState(sessionId) {
   if (typeof sessionId !== 'string' || !sessionId) return EMPTY_SESSION_STATE;
-  return sessionStates.get(sessionId) ?? EMPTY_SESSION_STATE;
+  return resolveTrailSharedState().sessionStates.get(sessionId) ?? EMPTY_SESSION_STATE;
 }
 
 export function subscribeSessionTrail(listener) {
+  const { listeners } = resolveTrailSharedState();
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
 
 export function updateSessionTrailState(sessionId, patch = {}) {
   if (typeof sessionId !== 'string' || !sessionId) return EMPTY_SESSION_STATE;
-  const prev = sessionStates.get(sessionId) ?? EMPTY_SESSION_STATE;
+  const shared = resolveTrailSharedState();
+  const prev = shared.sessionStates.get(sessionId) ?? EMPTY_SESSION_STATE;
   const nextConfig = patch.config
     ? { ...prev.config, ...patch.config }
     : prev.config;
   if (typeof nextConfig.reusePlanView === 'boolean') {
-    globalReusePlanView = nextConfig.reusePlanView;
+    shared.globalReusePlanView = nextConfig.reusePlanView;
   }
   const next = {
     planCycles: Array.isArray(patch.planCycles) ? patch.planCycles : prev.planCycles,
@@ -87,8 +101,9 @@ export function updateSessionTrailState(sessionId, patch = {}) {
 }
 
 export function resetTrailStore() {
-  sessionStates.clear();
-  globalReusePlanView = true;
+  const shared = resolveTrailSharedState();
+  shared.sessionStates.clear();
+  shared.globalReusePlanView = true;
   notifyListeners();
 }
 
@@ -254,18 +269,36 @@ export function startTrailLiveBridge(scope, betterSidebar) {
     es.addEventListener?.('message', onMessage);
   };
 
-  connect(activeSessionId);
+  let idleHandle = null;
+  const cancelInitialConnect = () => {
+    if (idleHandle === null) return;
+    if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(idleHandle);
+    }
+    idleHandle = null;
+  };
+
+  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+    idleHandle = window.requestIdleCallback(() => {
+      idleHandle = null;
+      if (!disposed) connect(activeSessionId);
+    }, { timeout: 600 });
+  } else {
+    connect(activeSessionId);
+  }
 
   const unsubscribeSession = subscribeActiveSessionChange(scope, () => {
     if (disposed) return;
     const nextSessionId = readActiveTrailSessionId(scope);
     if (nextSessionId === activeSessionId) return;
+    cancelInitialConnect();
     connect(nextSessionId);
     if (nextSessionId) void resyncTrailSessionState(scope, nextSessionId);
   });
 
   return () => {
     disposed = true;
+    cancelInitialConnect();
     unsubscribeSession();
     closeCurrent();
   };

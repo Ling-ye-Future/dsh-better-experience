@@ -86,8 +86,7 @@ const PKG_LIB_DIR = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLE_FILE_ALIASES: Record<string, string> = {
   'client-editor.js': 'client-editor.js',
   'client-pdf.js': 'client-pdf.js',
-  'pdf.worker.js': 'pdf.worker.js',
-  'pdf.worker.mjs': 'pdf.worker.js',
+  'client-workbench.js': 'client-workbench.js',
 };
 
 interface BundleCacheEntry {
@@ -182,6 +181,19 @@ class WorkspaceLatexController {
     }
   }
 
+  private cachedSnapshot: LatexSessionSnapshot | null = null;
+
+  async getSnapshotForSync(activeFileHint?: string): Promise<LatexSessionSnapshot> {
+    if (this.cachedSnapshot?.index?.rootFile) {
+      const normHint = this.normalizeCandidateRel(activeFileHint);
+      if (normHint && /\.(?:tex|ltx)$/i.test(normHint)) {
+        this.activeFileRel = normHint;
+      }
+      return this.cachedSnapshot;
+    }
+    return this.ensureInitialized(activeFileHint);
+  }
+
   async ensureInitialized(activeFileHint?: string): Promise<LatexSessionSnapshot> {
     const normHint = this.normalizeCandidateRel(activeFileHint);
     if (normHint && /\.(?:tex|ltx)$/i.test(normHint)) {
@@ -205,7 +217,7 @@ class WorkspaceLatexController {
         this.watcherActive = true;
       }
     }
-    return {
+    const snapshot: LatexSessionSnapshot = {
       cwd: this.cwd,
       hasLatexProject,
       config: loaded.config,
@@ -214,6 +226,8 @@ class WorkspaceLatexController {
       diagnostics: this.getMergedDiagnostics(),
       index,
     };
+    this.cachedSnapshot = snapshot;
+    return snapshot;
   }
 
   async setActiveFile(rawFilePath: string): Promise<LatexSessionSnapshot> {
@@ -389,6 +403,7 @@ class WorkspaceLatexController {
     const heartbeat = setInterval(() => {
       try { res.write(': ping\n\n'); } catch { /* closed */ }
     }, 20_000);
+    heartbeat.unref?.();
 
     res.on('close', () => {
       clearInterval(heartbeat);
@@ -736,7 +751,7 @@ export function apply(ctx: any, rawConfig: any = {}): void {
                 }
               }
               case 'synctex-forward': {
-                const snap = await ctrl.ensureInitialized(body.file);
+                const snap = await ctrl.getSnapshotForSync(body.file);
                 const root = snap.index.rootFile;
                 if (!root) return sendJson(res, 404, { ok: false, error: 'no-root-file' });
                 const { pdfAbs, pdfRel } = await ctrl.runner.resolveOutputPaths(root, snap.config.outDir);

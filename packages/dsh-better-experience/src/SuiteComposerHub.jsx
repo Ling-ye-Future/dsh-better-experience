@@ -155,16 +155,17 @@ export function SuiteComposerHub(props) {
     return () => window.clearTimeout(timer);
   }, [error]);
 
-  // Ensure suite status is probed once if SuiteComposerHub mounts standalone before apply(ctx).
+  // Defer suite status fetch until the user opens the P&G popup menu (avoids 12-module disk scan at boot).
   useEffect(() => {
+    if (!menuOpen) return;
     if (!suiteState.loaded && !suiteState.loading && typeof fetch === 'function') {
       void refreshSuiteStatus(ctx);
     }
-  }, [ctx, suiteState.loaded, suiteState.loading]);
+  }, [ctx, menuOpen, suiteState.loaded, suiteState.loading]);
 
-  // One-shot check of agent-toolkit enableBoost when live boost projection is already available.
+  // One-shot check of agent-toolkit enableBoost only when the P&G popup opens.
   useEffect(() => {
-    if (!sessionId || !showHub || !toolkitModEnabled || !hasBoostProjection || typeof fetch !== 'function') {
+    if (!menuOpen || !sessionId || !showHub || !toolkitModEnabled || !hasBoostProjection || typeof fetch !== 'function') {
       return undefined;
     }
     let cancelled = false;
@@ -175,13 +176,13 @@ export function SuiteComposerHub(props) {
           setBoostConfigEnabled(d.config.enableBoost);
         }
       })
-      .catch(() => {});
+      .catch(() => { /* ignore */ });
     return () => { cancelled = true; };
-  }, [ctx, sessionId, showHub, toolkitModEnabled, hasBoostProjection]);
+  }, [ctx, menuOpen, sessionId, showHub, toolkitModEnabled, hasBoostProjection]);
 
-  // One-shot check of grill autoExitWithPlan when live plan/grill projections are available.
+  // One-shot check of grill autoExitWithPlan only when the P&G popup opens.
   useEffect(() => {
-    if (!sessionId || !showHub || !grillModEnabled || !hasPlanGrillProjections || typeof fetch !== 'function') {
+    if (!menuOpen || !sessionId || !showHub || !grillModEnabled || !hasPlanGrillProjections || typeof fetch !== 'function') {
       return undefined;
     }
     let cancelled = false;
@@ -195,9 +196,9 @@ export function SuiteComposerHub(props) {
           setAutoExitWithPlan(d.config.autoExitWithPlan);
         }
       })
-      .catch(() => {});
+      .catch(() => { /* ignore */ });
     return () => { cancelled = true; };
-  }, [ctx, sessionId, showHub, grillModEnabled, hasPlanGrillProjections]);
+  }, [ctx, menuOpen, sessionId, showHub, grillModEnabled, hasPlanGrillProjections]);
 
   const needsGrillPoll = grillModEnabled && !hasPlanGrillProjections;
   const needsBoostPoll = toolkitModEnabled && boostConfigEnabled && !hasBoostProjection;
@@ -281,15 +282,16 @@ export function SuiteComposerHub(props) {
 
   const initialPollSessionRef = useRef('');
 
+  // Only poll when the popup menu is open or an automation run is actively running;
+  // eliminates permanent idle 15s/4s polling timers and eager startup RPCs at rest.
+  const shouldPollLive = Boolean(sessionId && showHub && needsAnyPoll && (menuOpen || isAutomationActive));
+
   useEffect(() => {
-    if (!sessionId || !showHub || !needsAnyPoll || typeof fetch !== 'function') {
+    if (!shouldPollLive || typeof fetch !== 'function') {
       return undefined;
     }
-    if (initialPollSessionRef.current !== sessionId) {
-      initialPollSessionRef.current = sessionId;
-      if (isDocumentVisible()) {
-        void refreshLiveRpc();
-      }
+    if (isDocumentVisible()) {
+      void refreshLiveRpc();
     }
     const unsubVis = subscribeDocumentVisibility(() => {
       if (isDocumentVisible()) void refreshLiveRpc();
@@ -306,7 +308,7 @@ export function SuiteComposerHub(props) {
       window.clearInterval(timer);
       unsubVis();
     };
-  }, [sessionId, showHub, needsAnyPoll, pollIntervalMs, refreshLiveRpc]);
+  }, [shouldPollLive, pollIntervalMs, refreshLiveRpc]);
 
   useEffect(() => {
     if (!menuOpen || typeof document === 'undefined') return undefined;

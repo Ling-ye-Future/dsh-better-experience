@@ -25,13 +25,22 @@ const INITIAL_SUITE_SNAPSHOT = {
 };
 
 const FOCUS_REFRESH_COOLDOWN_MS = 500;
+const SUITE_STORE_KEY = '__DSH_EXPERIENCE_SUITE_STORE__';
 
-let suiteSnapshot = INITIAL_SUITE_SNAPSHOT;
-let suiteInflight = null;
-let suiteConfigInflight = null;
-let lastSuiteRefreshAt = 0;
-let pluginMounted = false;
-const suiteListeners = new Set();
+function getSharedStoreState() {
+  const host = typeof window !== 'undefined' ? window : globalThis;
+  if (!host[SUITE_STORE_KEY]) {
+    host[SUITE_STORE_KEY] = {
+      snapshot: INITIAL_SUITE_SNAPSHOT,
+      inflight: null,
+      configInflight: null,
+      lastRefreshAt: 0,
+      pluginMounted: false,
+      listeners: new Set(),
+    };
+  }
+  return host[SUITE_STORE_KEY];
+}
 
 function sameSuiteModules(a, b) {
   if (a === b) return true;
@@ -102,43 +111,48 @@ function isSuiteSnapshotEqual(prev, next) {
 }
 
 function emitSuiteSnapshot(next) {
-  if (isSuiteSnapshotEqual(suiteSnapshot, next)) return;
-  suiteSnapshot = next;
-  for (const listener of suiteListeners) listener();
+  const st = getSharedStoreState();
+  if (isSuiteSnapshotEqual(st.snapshot, next)) return;
+  st.snapshot = next;
+  for (const listener of st.listeners) listener();
 }
 
 export function subscribeSuiteStore(listener) {
-  suiteListeners.add(listener);
-  return () => suiteListeners.delete(listener);
+  const st = getSharedStoreState();
+  st.listeners.add(listener);
+  return () => st.listeners.delete(listener);
 }
 
 export function getSuiteSnapshot() {
-  return suiteSnapshot;
+  return getSharedStoreState().snapshot;
 }
 
 export function resetSuiteStatusStore() {
-  suiteInflight = null;
-  suiteConfigInflight = null;
-  lastSuiteRefreshAt = 0;
-  suiteSnapshot = INITIAL_SUITE_SNAPSHOT;
-  for (const listener of suiteListeners) listener();
+  const st = getSharedStoreState();
+  st.inflight = null;
+  st.configInflight = null;
+  st.lastRefreshAt = 0;
+  st.snapshot = INITIAL_SUITE_SNAPSHOT;
+  for (const listener of st.listeners) listener();
 }
 
 function applyConfigPayload(payload) {
+  const st = getSharedStoreState();
   const modules = Array.isArray(payload?.modules) ? payload.modules : [];
   emitSuiteSnapshot({
-    ...suiteSnapshot,
+    ...st.snapshot,
     configAvailable: payload?.available !== false,
     configLoading: false,
     configError: '',
     configModules: modules,
   });
-  return suiteSnapshot;
+  return st.snapshot;
 }
 
 function emitConfigError(message) {
+  const st = getSharedStoreState();
   emitSuiteSnapshot({
-    ...suiteSnapshot,
+    ...st.snapshot,
     configLoading: false,
     configError: message,
   });
@@ -156,13 +170,14 @@ function emitConfigError(message) {
  */
 export async function refreshModuleConfig(ctx = null, options = {}) {
   if (typeof fetch !== 'function') return null;
-  if (suiteConfigInflight) return suiteConfigInflight;
+  const st = getSharedStoreState();
+  if (st.configInflight) return st.configInflight;
   const { force = false } = options || {};
-  if (!force && !suiteSnapshot.configError && Array.isArray(suiteSnapshot.configModules)) return suiteSnapshot;
+  if (!force && !st.snapshot.configError && Array.isArray(st.snapshot.configModules)) return st.snapshot;
 
-  emitSuiteSnapshot({ ...suiteSnapshot, configLoading: true, configError: '' });
+  emitSuiteSnapshot({ ...st.snapshot, configLoading: true, configError: '' });
 
-  suiteConfigInflight = (async () => {
+  st.configInflight = (async () => {
     try {
       const res = await fetch(resolveHostApiUrl(ctx, 'better-experience/api/module-config'), {
         credentials: 'same-origin',
@@ -176,11 +191,11 @@ export async function refreshModuleConfig(ctx = null, options = {}) {
       const errMsg = err instanceof Error ? err.message : String(err);
       return emitConfigError(errMsg || 'Request failed');
     } finally {
-      suiteConfigInflight = null;
+      st.configInflight = null;
     }
   })();
 
-  return suiteConfigInflight;
+  return st.configInflight;
 }
 
 /**
@@ -220,24 +235,25 @@ export async function setModuleBoolean(ctx, input) {
 
 export async function refreshSuiteStatus(ctx = null, options = {}) {
   if (typeof fetch !== 'function') return null;
-  if (suiteInflight) return suiteInflight;
+  const st = getSharedStoreState();
+  if (st.inflight) return st.inflight;
 
   const { background = false, force = false } = options || {};
-  if (background && !force && lastSuiteRefreshAt > 0 && (Date.now() - lastSuiteRefreshAt) < FOCUS_REFRESH_COOLDOWN_MS) {
-    return suiteSnapshot;
+  if (background && !force && st.lastRefreshAt > 0 && (Date.now() - st.lastRefreshAt) < FOCUS_REFRESH_COOLDOWN_MS) {
+    return st.snapshot;
   }
 
   // Avoid emitting a transient loading:true snapshot during silent background focus refreshes
   // when status is already loaded.
-  if (!background || !suiteSnapshot.loaded) {
+  if (!background || !st.snapshot.loaded) {
     emitSuiteSnapshot({
-      ...suiteSnapshot,
+      ...st.snapshot,
       loading: true,
       error: '',
     });
   }
 
-  suiteInflight = (async () => {
+  st.inflight = (async () => {
     try {
       const statusPath = force ? 'better-experience/api/status?force=1' : 'better-experience/api/status';
       const res = await fetch(resolveHostApiUrl(ctx, statusPath), {
@@ -249,11 +265,11 @@ export async function refreshSuiteStatus(ctx = null, options = {}) {
       }
       const showSettingsOverview = data?.config?.showSettingsOverview !== false;
       const showComposerHub = data?.config?.showComposerHub !== false;
-      if (pluginMounted) {
+      if (st.pluginMounted) {
         setComposerHubActive(showComposerHub);
       }
       const next = {
-        ...suiteSnapshot,
+        ...st.snapshot,
         loaded: true,
         loading: false,
         error: '',
@@ -261,52 +277,33 @@ export async function refreshSuiteStatus(ctx = null, options = {}) {
           showSettingsOverview,
           showComposerHub,
         },
-        modules: Array.isArray(data?.modules) ? data.modules : suiteSnapshot.modules,
+        modules: Array.isArray(data?.modules) ? data.modules : st.snapshot.modules,
       };
-      lastSuiteRefreshAt = Date.now();
+      st.lastRefreshAt = Date.now();
       emitSuiteSnapshot(next);
-      return suiteSnapshot;
+      return st.snapshot;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       emitSuiteSnapshot({
-        ...suiteSnapshot,
+        ...st.snapshot,
         loading: false,
         error: errMsg || 'Request failed',
       });
       return null;
     } finally {
-      suiteInflight = null;
+      st.inflight = null;
     }
   })();
 
-  return suiteInflight;
+  return st.inflight;
 }
 
-export function mountSuiteStatusStore(ctx) {
-  pluginMounted = true;
-  setComposerHubActive(suiteSnapshot.config.showComposerHub);
-  void refreshSuiteStatus(ctx);
-
-  const onFocus = () => {
-    if (pluginMounted && isDocumentVisible()) {
-      void refreshSuiteStatus(ctx, { background: true });
-    }
-  };
-  const onVisibility = () => {
-    if (pluginMounted && isDocumentVisible()) {
-      void refreshSuiteStatus(ctx, { background: true });
-    }
-  };
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('focus', onFocus);
-  }
-  const unsubVis = subscribeDocumentVisibility(onVisibility);
+export function mountSuiteStatusStore(_ctx) {
+  const st = getSharedStoreState();
+  st.pluginMounted = true;
+  setComposerHubActive(st.snapshot.config.showComposerHub);
   return () => {
-    pluginMounted = false;
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('focus', onFocus);
-    }
-    unsubVis();
+    st.pluginMounted = false;
     setComposerHubActive(false);
   };
 }

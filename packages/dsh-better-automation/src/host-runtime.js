@@ -135,26 +135,31 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
     },
   });
 
-  // Best-effort startup scan of already-open main sessions so timer patrols re-arm immediately on Host boot.
-  try {
-    const sessionsSvc = readService(ctx, 'sessions');
-    const iter = typeof sessionsSvc?.values === 'function'
-      ? sessionsSvc.values()
-      : (typeof sessionsSvc?.list === 'function' ? sessionsSvc.list() : null);
-    if (iter && typeof iter[Symbol.iterator] === 'function') {
-      for (const item of iter) {
-        const sess = Array.isArray(item) ? item[1] : item;
-        if (sess?.header?.origin === 'subagent') continue;
-        const sid = sess?.header?.id;
-        const scwd = sess?.header?.cwd;
-        if (scwd) {
-          void debateEngine.rehydrateWorkspacePatrols(scwd, sid).catch(() => {});
+  // Defer startup scan of already-open main sessions off the synchronous Host boot tick.
+  let startupRehydrateDisposed = false;
+  const startupRehydrateTimer = setImmediate(() => {
+    if (startupRehydrateDisposed) return;
+    try {
+      const sessionsSvc = readService(ctx, 'sessions');
+      const iter = typeof sessionsSvc?.values === 'function'
+        ? sessionsSvc.values()
+        : (typeof sessionsSvc?.list === 'function' ? sessionsSvc.list() : null);
+      if (iter && typeof iter[Symbol.iterator] === 'function') {
+        for (const item of iter) {
+          const sess = Array.isArray(item) ? item[1] : item;
+          if (sess?.header?.origin === 'subagent') continue;
+          const sid = sess?.header?.id;
+          const scwd = sess?.header?.cwd;
+          if (scwd) {
+            void debateEngine.rehydrateWorkspacePatrols(scwd, sid).catch(() => { /* ignore */ });
+          }
         }
       }
+    } catch {
+      // Ignore optional startup scan failure.
     }
-  } catch {
-    // Ignore optional startup scan failure.
-  }
+  });
+  startupRehydrateTimer?.unref?.();
 
   const supervisorEngine = new SupervisorEngine({
     ctx,
@@ -856,6 +861,8 @@ export function createHostRuntime(ctx, { globalDir, readDefaultStepAuditInterval
   };
 
   const disposeAll = () => {
+    startupRehydrateDisposed = true;
+    clearImmediate(startupRehydrateTimer);
     clearClusterRefreshTimers();
     debateEngine.disposeAll();
     supervisorEngine.disposeAll();

@@ -207,11 +207,11 @@ export function SettingsSection({ api, lang, initialSnapshot }: SettingsSectionP
 
         <div className="dtc-settings-pane">
           <CapabilityPanel
-            key={`${selectedScope}:${selectedWorkspace ?? ''}:${refreshTick}`}
             api={api}
             mode="settings"
             lang={lang}
             scope={selectedScope}
+            refreshTick={refreshTick}
             {...(selectedScope === 'workspace' && selectedWorkspace
               ? { workspacePath: selectedWorkspace }
               : {})}

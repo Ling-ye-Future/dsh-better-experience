@@ -1,4 +1,4 @@
-import mermaid from 'mermaid';
+import mermaid from 'mermaid/dist/mermaid.core.mjs';
 
 let currentTheme;
 let renderQueue = Promise.resolve();

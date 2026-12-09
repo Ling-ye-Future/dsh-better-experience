@@ -460,9 +460,23 @@ test('LiveSseHub cleans up heartbeat timer & listeners on write error, and host-
 
 test('Client workbench tab forwards tabProps.tab.subTab deep-link and listens to dsh-better-automation:navigate CustomEvent', async () => {
   const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
-  assert.match(clientCode, /dsh-better-automation:navigate/);
+  const panelCode = await readFile(path.join(pkgRoot, 'lib', 'client.panel.js'), 'utf8');
+  assert.match(panelCode, /dsh-better-automation:navigate/);
 
   let loadedClientModule = null;
+  let loadedPanelModule = null;
+  const loadChunkSync = (spec) => {
+    if (spec === './client.panel.js') {
+      if (!loadedPanelModule) {
+        vm.runInNewContext(panelCode, sandbox);
+      }
+      return loadedPanelModule;
+    }
+    return undefined;
+  };
+  const clientRequire = Object.assign(modName => requireFromRoot(modName), {
+    async: Object.assign(async spec => loadChunkSync(spec), { getSync: loadChunkSync }),
+  });
   const sandbox = {
     window: {
       location: { href: 'http://127.0.0.1:4321/' },
@@ -470,7 +484,11 @@ test('Client workbench tab forwards tabProps.tab.subTab deep-link and listens to
       removeEventListener() {},
       __ModuleLoader__: {
         load(spec) {
-          loadedClientModule = spec.factory(modName => requireFromRoot(modName));
+          if (spec.chunk === 'client.panel.js') {
+            loadedPanelModule = spec.factory(clientRequire);
+          } else {
+            loadedClientModule = spec.factory(clientRequire);
+          }
         },
       },
     },

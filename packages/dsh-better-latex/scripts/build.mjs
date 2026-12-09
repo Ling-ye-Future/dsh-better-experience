@@ -3,7 +3,7 @@ import { mkdir, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CHUNK_LOADER_DECLARATION, writeThirdPartyNotices } from '../../../scripts/lib/build-helpers.mjs';
+import { CHUNK_LOADER_DECLARATION, createMinifiedCssPlugin, writeThirdPartyNotices } from '../../../scripts/lib/build-helpers.mjs';
 import { buildLatexEditor } from './build-editor.mjs';
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -16,7 +16,7 @@ const libDir = path.join(pkgRoot, 'lib');
 await rm(libDir, { recursive: true, force: true });
 await mkdir(libDir, { recursive: true });
 
-// 1. Host bundle (Node ESM)
+// 1. Host bundle (Node ESM, minified)
 const hostResult = await build({
   absWorkingDir: pkgRoot,
   entryPoints: ['src/host/index.ts'],
@@ -26,30 +26,16 @@ const hostResult = await build({
   target: 'node20',
   format: 'esm',
   external: ['node:*', '@deepseek-ai/*'],
-  metafile: true,
-  banner: { js: GENERATED_BANNER },
-  legalComments: 'eof',
-});
-
-// 2. Lazy Editor Chunk (CodeMirror 6 + KaTeX 0.18.2)
-const editorResult = await buildLatexEditor();
-
-// 3. Lazy PDF Viewer Chunk (PDF.js) + Worker
-const pdfWorkerEntry = require.resolve('pdfjs-dist/build/pdf.worker.mjs');
-const pdfWorkerResult = await build({
-  absWorkingDir: pkgRoot,
-  entryPoints: [pdfWorkerEntry],
-  outfile: 'lib/pdf.worker.js',
-  bundle: true,
-  platform: 'browser',
-  target: 'es2022',
-  format: 'esm',
   minify: true,
   metafile: true,
-  legalComments: 'eof',
   banner: { js: GENERATED_BANNER },
+  legalComments: 'eof',
 });
 
+// 2. Lazy Editor Chunk (CodeMirror 6 + KaTeX 0.18.2 Core-9 fonts)
+const editorResult = await buildLatexEditor();
+
+// 3. Lazy Native Chromium PDFium Viewer Chunk (no bundled pdfjs-dist / pdf.worker.js)
 const pdfChunkResult = await build({
   absWorkingDir: pkgRoot,
   entryPoints: ['src/client/pdf-viewer-chunk.tsx'],
@@ -61,6 +47,7 @@ const pdfChunkResult = await build({
   jsx: 'automatic',
   external: ['react', 'react/jsx-runtime', 'react-dom'],
   loader: { '.css': 'text' },
+  plugins: [createMinifiedCssPlugin()],
   minify: true,
   metafile: true,
   legalComments: 'eof',
@@ -70,7 +57,29 @@ const pdfChunkResult = await build({
   footer: { js: 'return module.exports;};' },
 });
 
-// 4. Core Client Entry (lightweight startup bundle)
+// 3b. Lazy Workbench Chunk (Studio shell + Outline/Log/Symbols + CSS)
+const workbenchChunkResult = await build({
+  absWorkingDir: pkgRoot,
+  entryPoints: ['src/client/workbench-chunk.tsx'],
+  outfile: 'lib/client-workbench.js',
+  bundle: true,
+  platform: 'browser',
+  target: 'es2022',
+  format: 'cjs',
+  jsx: 'automatic',
+  external: ['react', 'react/jsx-runtime', 'react-dom'],
+  loader: { '.css': 'text' },
+  plugins: [createMinifiedCssPlugin()],
+  minify: true,
+  metafile: true,
+  legalComments: 'eof',
+  banner: {
+    js: `${GENERATED_BANNER}\nglobalThis.__dshBetterLatexChunks__=globalThis.__dshBetterLatexChunks__||{};globalThis.__dshBetterLatexChunks__.workbench=function(require){const module={exports:{}};const exports=module.exports;`,
+  },
+  footer: { js: 'return module.exports;};' },
+});
+
+// 4. Core Client Entry (lightweight startup shell)
 const clientResult = await build({
   absWorkingDir: pkgRoot,
   entryPoints: ['src/client/client.tsx'],
@@ -82,6 +91,7 @@ const clientResult = await build({
   jsx: 'automatic',
   external: ['react', 'react/jsx-runtime', 'react-dom'],
   loader: { '.css': 'text' },
+  plugins: [createMinifiedCssPlugin()],
   minify: true,
   metafile: true,
   legalComments: 'eof',
@@ -102,9 +112,9 @@ for (const output of Object.values(clientResult.metafile.outputs)) {
 
 await writeThirdPartyNotices({
   pkgRoot,
-  metafileResults: [hostResult, editorResult, pdfWorkerResult, pdfChunkResult, clientResult],
-  noticeTitle: 'Third-party notices for @local/dsh-better-latex bundled client, editor, PDF.js, and host.',
+  metafileResults: [hostResult, editorResult, pdfChunkResult, workbenchChunkResult, clientResult],
+  noticeTitle: 'Third-party notices for @local/dsh-better-latex bundled client, workbench, editor, and host.',
   katexCssPath,
 });
 
-console.log('[dsh-better-latex] Built lib/index.js, lib/client.js, lib/client-editor.js, lib/client-pdf.js, lib/pdf.worker.js, lib/THIRD-PARTY-NOTICES.txt');
+console.log('[dsh-better-latex] Built lib/index.js, lib/client.js, lib/client-workbench.js, lib/client-editor.js, lib/client-pdf.js, lib/THIRD-PARTY-NOTICES.txt');

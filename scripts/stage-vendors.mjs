@@ -24,12 +24,27 @@ async function extractTarballIntoBundledModule(tgzPath, pkgName) {
   await rm(targetDir, { recursive: true, force: true });
   await mkdir(targetDir, { recursive: true });
   await execFileAsync('tar', ['-xzf', tgzPath, '--strip-components=1', '-C', targetDir]);
+  // Nested README.md copies inside suite/node_modules are redundant with the suite README.
+  await rm(path.join(targetDir, 'README.md'), { force: true });
   if (pkgName === '@local/dsh-better-latex') {
     const outfile = path.join(targetDir, 'lib', 'client-editor.js');
     const { size } = await stat(outfile);
     await buildLatexEditor({ outfile, sharedMath: true });
     const saved = size - (await stat(outfile)).size;
     console.log(`[suite] ${pkgName}: externalized KaTeX (${saved} uncompressed bytes saved)`);
+    return;
+  }
+  if (pkgName === '@local/dsh-better-ssh') {
+    // Inside the suite, @local/dsh-better-view is always bundled, so SSH uses the zero-dep
+    // rich markdown link rewriter and never loads the offline mdast fallback sanitizer.
+    const mdChunk = path.join(targetDir, 'lib', 'preview-md.js');
+    try {
+      const { size } = await stat(mdChunk);
+      await writeFile(mdChunk, 'export function sanitizeMarkdown(){throw new Error("Offline mdast sanitizer is omitted in suite bundle when Better View is active.");}\n');
+      console.log(`[suite] ${pkgName}: pruned redundant offline mdast sanitizer (${size} uncompressed bytes saved)`);
+    } catch {
+      /* Standalone SSH may not have split preview-md.js yet. */
+    }
     return;
   }
   if (!previewConsumers.has(pkgName)) return;
@@ -48,6 +63,16 @@ async function extractTarballIntoBundledModule(tgzPath, pkgName) {
     ].join('\n') + '\n';
     await writeFile(entry, bridge);
     saved += size - Buffer.byteLength(bridge);
+  }
+  // Bridged preview consumers delegate third-party renderers to the suite root, which carries the full notices file.
+  const noticesPath = path.join(targetDir, 'lib', 'THIRD-PARTY-NOTICES.txt');
+  try {
+    const { size } = await stat(noticesPath);
+    const pointer = `Third-party renderer notices for ${pkgName} are consolidated in @local/dsh-better-experience/lib/THIRD-PARTY-NOTICES.txt.\n`;
+    await writeFile(noticesPath, pointer);
+    saved += size - Buffer.byteLength(pointer);
+  } catch {
+    /* Optional notices file absent. */
   }
   console.log(`[suite] ${pkgName}: replaced duplicate preview assets (${saved} uncompressed bytes saved)`);
 }

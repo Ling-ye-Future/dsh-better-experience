@@ -365,20 +365,18 @@ test('Phase 1 source-level invariants preserve Dark Paper and performance bounda
     readFile(path.join(pkgRoot, 'src', 'client', 'better-latex.css'), 'utf8'),
   ]);
 
-  // PDF viewer: memoized PdfPageCanvas, eviction zeroing, offscreen cleanup, loadingTask destroy, rAF scroll
-  assert.match(pdfSrc, /const PdfPageCanvas = memo\(/);
-  assert.match(pdfSrc, /computeEffectivePdfDpr\(/);
-  assert.match(pdfSrc, /computePdfVisibleRange\(/);
-  assert.match(pdfSrc, /offscreen\.width = 0;\s*offscreen\.height = 0;/);
-  assert.match(pdfSrc, /loadingTask\.destroy\(\)/);
-  assert.match(pdfSrc, /pageProxy\?\.cleanup\?\.\(\)/);
-  // Dark Paper filter must remain intact
-  assert.match(cssSrc, /\.dbl-pdf-viewport\.is-dark-paper \.dbl-pdf-page-slot canvas/);
+  // Native Chromium PDFium viewer: visibility gate, Blob URL revocation, #page=N jump, dark paper, zero pdfjs-dist
+  assert.match(pdfSrc, /if \(!visible\) return undefined;/);
+  assert.match(pdfSrc, /URL\.revokeObjectURL/);
+  assert.match(pdfSrc, /#page=\$\{safePage\}&view=FitH/);
+  assert.match(pdfSrc, /invert\(0\.88\) hue-rotate\(180deg\)/);
+  assert.doesNotMatch(pdfSrc, /pdfjs-dist/);
 
-  // Editor: sliceDoc hover instead of doc.toString(), lastDirtyRef guard, length fast-path
+  // Editor: sliceDoc hover instead of doc.toString(), lastDirtyRef guard, length fast-path, hoisted stex language
   assert.match(editorSrc, /view\.state\.sliceDoc\(winStart, winEnd\)/);
   assert.match(editorSrc, /lastDirtyRef/);
   assert.match(editorSrc, /update\.state\.doc\.length !== baseline\.length/);
+  assert.match(editorSrc, /const stexStreamLanguage = StreamLanguage\.define\(stex\);/);
 
   // Studio: useLatexSelector and dirty short-circuit
   assert.match(studioSrc, /useLatexSelector\(/);
@@ -386,21 +384,7 @@ test('Phase 1 source-level invariants preserve Dark Paper and performance bounda
 
   // Search panel: selectionSet debounced through scheduleCount
   assert.match(searchSrc, /else if \(update\.docChanged \|\| update\.selectionSet\)\s*\{\s*scheduleCount\(\);/);
-
-  // PDF zoom performance invariants:
-  // 1. No whole-stack transform preview on .dbl-pdf-pages (avoids giant GPU layer & anchor jump)
-  assert.doesNotMatch(pdfSrc, /transform:\s*`scale\(\$\{previewRatio\}\)`/);
-  // 2. CSS variable --dbl-scale live zoom & TextLayer --scale-factor inheritance
-  assert.match(pdfSrc, /style\.setProperty\('--dbl-scale'/);
-  assert.match(cssSrc, /--dbl-page-w/);
-  assert.match(cssSrc, /--scale-factor:\s*var\(--dbl-scale/);
-  assert.match(cssSrc, /contain:\s*layout style paint/);
-  // 3. Toolbar +/- buttons route through preview debounce
-  assert.match(pdfSrc, /onClick=\{\(\) => zoomBy\(-1,\s*\{\s*preview:\s*true\s*\}\)\}/);
-  assert.match(pdfSrc, /onClick=\{\(\) => zoomBy\(1,\s*\{\s*preview:\s*true\s*\}\)\}/);
-  // 4. Priority render scheduler & TextLayer zero-rebuild update() path
-  assert.match(pdfSrc, /createPdfRenderScheduler\(/);
-  assert.match(pdfSrc, /textLayerTaskRef\.current\.update\(\{\s*viewport\s*\}\)/);
+  assert.ok(cssSrc.length > 0);
 });
 
 test('smooth pinch zoom detection/math and single-channel priority PDF render scheduler', async () => {

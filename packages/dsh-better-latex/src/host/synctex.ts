@@ -432,34 +432,9 @@ export async function inverseSyncTex(opts: {
 }): Promise<SyncTexInverseTarget | null> {
   let baseTarget: SyncTexInverseTarget | null = null;
 
-  // 1. Try native `synctex edit` CLI first
-  try {
-    const { stdout } = await execFileAsync(
-      'synctex',
-      ['edit', '-o', `${opts.page}:${opts.x.toFixed(2)}:${opts.y.toFixed(2)}:${opts.pdfAbs}`],
-      { cwd: opts.cwd, timeout: 5000, maxBuffer: 1024 * 1024 },
-    );
-    const inputM = /^Input:(.+)$/m.exec(stdout);
-    const lineM = /^Line:(\d+)/m.exec(stdout);
-    const colM = /^Column:(-?\d+)/m.exec(stdout);
-    if (inputM && lineM) {
-      const rawInput = inputM[1].trim();
-      const absInput = path.isAbsolute(rawInput) ? path.normalize(rawInput) : path.resolve(path.dirname(opts.pdfAbs), rawInput);
-      baseTarget = {
-        file: toWorkspaceRelative(opts.cwd, absInput),
-        line: Math.max(1, Number.parseInt(lineM[1], 10) || 1),
-        column: Math.max(1, Number.parseInt(colM?.[1] ?? '1', 10) || 1),
-      };
-    }
-  } catch {
-    // Fall back to pure Node .synctex.gz parser
-  }
-
-  // 2. Fallback: pure Node .synctex.gz parser
-  if (!baseTarget) {
-    const parsed = await loadParsedSynctex(opts.cwd, opts.pdfAbs);
-    if (!parsed) return null;
-
+  // 1. Prefer cached pure-Node .synctex.gz parser (<1ms, zero subprocess spawn).
+  const parsed = await loadParsedSynctex(opts.cwd, opts.pdfAbs);
+  if (parsed) {
     let best: ParsedSynctexBox | null = null;
     let bestScore = Infinity;
 
@@ -476,15 +451,44 @@ export async function inverseSyncTex(opts: {
       }
     }
 
-    if (!best) return null;
-    const fileRel = parsed.inputs.get(best.tag);
-    if (!fileRel) return null;
-    baseTarget = {
-      file: fileRel,
-      line: best.line,
-      column: 1,
-    };
+    if (best) {
+      const fileRel = parsed.inputs.get(best.tag);
+      if (fileRel) {
+        baseTarget = {
+          file: fileRel,
+          line: best.line,
+          column: 1,
+        };
+      }
+    }
   }
+
+  // 2. Fallback: native `synctex edit` CLI when .synctex.gz is unavailable or unmatched
+  if (!baseTarget) {
+    try {
+      const { stdout } = await execFileAsync(
+        'synctex',
+        ['edit', '-o', `${opts.page}:${opts.x.toFixed(2)}:${opts.y.toFixed(2)}:${opts.pdfAbs}`],
+        { cwd: opts.cwd, timeout: 5000, maxBuffer: 1024 * 1024 },
+      );
+      const inputM = /^Input:(.+)$/m.exec(stdout);
+      const lineM = /^Line:(\d+)/m.exec(stdout);
+      const colM = /^Column:(-?\d+)/m.exec(stdout);
+      if (inputM && lineM) {
+        const rawInput = inputM[1].trim();
+        const absInput = path.isAbsolute(rawInput) ? path.normalize(rawInput) : path.resolve(path.dirname(opts.pdfAbs), rawInput);
+        baseTarget = {
+          file: toWorkspaceRelative(opts.cwd, absInput),
+          line: Math.max(1, Number.parseInt(lineM[1], 10) || 1),
+          column: Math.max(1, Number.parseInt(colM?.[1] ?? '1', 10) || 1),
+        };
+      }
+    } catch {
+      // `synctex` CLI missing or failed
+    }
+  }
+
+  if (!baseTarget) return null;
 
   const texAbs = path.resolve(opts.cwd, baseTarget.file);
   const range = await readTexParagraphRangeSafe(texAbs, baseTarget.line);

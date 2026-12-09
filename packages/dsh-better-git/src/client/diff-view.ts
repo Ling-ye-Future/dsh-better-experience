@@ -60,6 +60,14 @@
 
 import type { GitDiffLine } from './diff.js'
 
+/** Target visible-window size (rows) for virtualized diff rendering and lazy tokenization. */
+export const DIFF_VIRTUAL_WINDOW_ROWS = 60
+/** Row count above which DiffPanel enables windowed virtualization. */
+export const DIFF_VIRTUAL_THRESHOLD = 160
+
+const TOKEN_CACHE_MAX = 512
+const TOKEN_LINE_CACHE = new Map<string, readonly GitCodeToken[]>()
+
 /**
  * How one rendered diff row relates to the two sides.
  *
@@ -798,6 +806,13 @@ export function tokenizeLine(line: string, lang: string | undefined): readonly G
     // reads as a claim about the code.
     if (lang === undefined || !KNOWN_LANGUAGES.has(lang)) return [{ text: line, type: 'plain' }]
 
+    const cacheable = line.length <= 256
+    const cacheKey = cacheable ? `${lang}\0${line}` : ''
+    if (cacheable) {
+      const hit = TOKEN_LINE_CACHE.get(cacheKey)
+      if (hit !== undefined) return hit
+    }
+
     const family = LANGUAGE_FAMILY.get(lang) ?? 'c'
     const comments = commentsOf(family)
     const caseInsensitive = lang === 'sql' || lang === 'yaml' || lang === 'html'
@@ -920,8 +935,15 @@ export function tokenizeLine(line: string, lang: string | undefined): readonly G
     // the line. An empty result is impossible for a non-empty line; the guard
     // covers a line the loop somehow skipped, which would otherwise reach a
     // renderer as "nothing to draw".
-    if (tokens.length === 0) return [{ text: line, type: 'plain' }]
-    return tokens
+    const result: readonly GitCodeToken[] = tokens.length === 0 ? [{ text: line, type: 'plain' }] : tokens
+    if (cacheable) {
+      if (TOKEN_LINE_CACHE.size >= TOKEN_CACHE_MAX) {
+        const oldest = TOKEN_LINE_CACHE.keys().next().value
+        if (oldest !== undefined) TOKEN_LINE_CACHE.delete(oldest)
+      }
+      TOKEN_LINE_CACHE.set(cacheKey, result)
+    }
+    return result
   } catch {
     // See the function doc: the render path may not throw. Anything unexpected
     // degrades to one plain token, which is exactly what an unknown language

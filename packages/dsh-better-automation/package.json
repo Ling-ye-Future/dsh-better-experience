@@ -14,6 +14,7 @@
   "exports": {
     ".": "./index.js",
     "./client": "./lib/client.js",
+    "./client.panel.js": "./lib/client.panel.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
@@ -23,6 +24,7 @@
     "index.js",
     "lib/index.js",
     "lib/client.js",
+    "lib/client.panel.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

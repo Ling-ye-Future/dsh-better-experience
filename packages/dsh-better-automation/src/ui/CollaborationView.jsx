@@ -71,6 +71,7 @@ export function CollaborationView({
   setInterjectInput,
   onInterject,
   streamingEntries,
+  streamStore,
   activityEntries,
   foldedMsgIds,
   onToggleMsgFold,
@@ -837,6 +838,8 @@ export function CollaborationView({
 
       <MessageThreadFeed
         t={t}
+        debateId={activeGroup.id || ''}
+        streamStore={streamStore}
         introText={t('sysGroupCreated').replace('{count}', String(activeGroup.participants?.length || 0))}
         messages={activeGroup.messages || []}
         participants={activeGroup.participants || []}

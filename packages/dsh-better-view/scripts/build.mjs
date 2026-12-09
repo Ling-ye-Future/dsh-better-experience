@@ -8,4 +8,5 @@ await buildRichDocPlugin({
   pkgRoot,
   scopeSelector: '.dbv-preview',
   noticeTitle: 'Third-party notices for the bundled Better View client and host.',
+  clientChunks: [{ entry: 'src/client-panel.jsx', fileName: 'client.panel.js' }],
 });

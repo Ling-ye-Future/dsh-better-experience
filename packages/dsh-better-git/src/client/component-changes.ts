@@ -109,11 +109,12 @@ const MemoChangeRow = safeMemo(ChangeRow)
 
 function ChangeDirRow(props: {
   readonly t: GitScmTranslate
+  readonly groupId: GitChangeGroupId
   readonly path: string
   readonly name: string
   readonly depth: number
   readonly collapsed: boolean
-  readonly onToggle: () => void
+  readonly onToggleDir: (groupId: GitChangeGroupId, dirPath: string) => void
 }): ReactNode {
   const label = props.t('changes.dir', { path: props.path })
   return dom(
@@ -130,7 +131,7 @@ function ChangeDirRow(props: {
         'aria-expanded': !props.collapsed,
         'aria-label': label,
         title: label,
-        onClick: props.onToggle,
+        onClick: () => props.onToggleDir(props.groupId, props.path),
       },
       dom(
         'span',
@@ -145,6 +146,8 @@ function ChangeDirRow(props: {
     ),
   )
 }
+
+const MemoChangeDirRow = safeMemo(ChangeDirRow)
 
 /** Props of one change group. */
 interface ChangeGroupProps {
@@ -184,14 +187,15 @@ function ChangeGroupSection(props: ChangeGroupProps): ReactNode {
       rows = visibleTreeRows.map((row) => {
         const node = row.node
         if (node.kind === 'dir') {
-          return h(ChangeDirRow, {
+          return h(MemoChangeDirRow, {
             key: `d:${node.path}`,
             t,
+            groupId: group.id,
             path: node.path,
             name: node.name,
             depth: row.depth,
             collapsed: row.collapsed,
-            onToggle: () => props.onToggleDir(group.id, node.path),
+            onToggleDir: props.onToggleDir,
           })
         }
         const entry = node.entry

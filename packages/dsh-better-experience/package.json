@@ -23,6 +23,8 @@
     "index.js",
     "lib/index.js",
     "lib/client.js",
+    "lib/client.settings.js",
+    "lib/client.markdown.js",
     "lib/client.math.js",
     "lib/client.mermaid.js",
     "lib/client.flow.js",

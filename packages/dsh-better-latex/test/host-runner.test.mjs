@@ -224,7 +224,7 @@ writeFileSync(docBase + '.log', '(./main.tex\\nLaTeX Warning: Label(s) may have 
     assert.equal(plainState.watcherActive, false);
 
     // 4. Bundle routes & ETag 304
-    for (const bundleName of ['client-editor.js', 'client-pdf.js', 'pdf.worker.js']) {
+    for (const bundleName of ['client-editor.js', 'client-pdf.js', 'client-workbench.js']) {
       const bRes = await fetch(`${baseUrl}/better-latex/bundle/${bundleName}`);
       assert.equal(bRes.status, 200, `Expected 200 for ${bundleName}`);
       const etag = bRes.headers.get('etag');

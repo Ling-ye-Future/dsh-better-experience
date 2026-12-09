@@ -50,6 +50,7 @@ export function AutomationConsoleView({
   setInterjectInput,
   onInterject,
   streamingEntries,
+  streamStore,
   activityEntries,
   foldedMsgIds,
   onToggleMsgFold,
@@ -541,6 +542,8 @@ export function AutomationConsoleView({
       <MessageThreadFeed
         t={t}
         sessionId={activeAuto.sessionId || ''}
+        debateId={activeAuto.id || ''}
+        streamStore={streamStore}
         introText={t(isBot ? 'sysBotCreated' : 'sysPatrolCreated').replace('{goal}', goalTitle)}
         messages={activeAuto.messages || []}
         participants={activeAuto.participants || []}

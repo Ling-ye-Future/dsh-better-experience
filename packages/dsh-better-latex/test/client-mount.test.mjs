@@ -25,7 +25,8 @@ test('Compiled lib/client.js registers Workbench Tab, .tex/.bib & .pdf Viewers, 
 
   // Verify light/dark theme safety & flicker-free PdfPageCanvas key regression
   assert.doesNotMatch(editorSrc, /#60a5fa|#94a3b8|#cbd5e1|#93c5fd/, 'tex-editor-chunk.tsx must not use hardcoded dark hover hexes');
-  assert.match(pdfSrc, /<PdfPageCanvas\s+key=\{geom\.pageNumber\}/, 'PdfPageCanvas must keep stable pageNumber key to prevent canvas flicker');
+  assert.match(pdfSrc, /#page=\$\{safePage\}&view=FitH/, 'Native Chromium PDFium viewer must preserve #page=N forward SyncTeX jump');
+  assert.doesNotMatch(pdfSrc, /pdfjs-dist/, 'Native PDF viewer must not bundle pdfjs-dist');
   assert.match(cssSrc, /--dsh-hairline/, 'better-latex.css must harmonize with minimalist.css tokens');
 
   assert.doesNotMatch(editorSrc, /actionSplitPdf|分栏看 PDF/);
@@ -292,17 +293,19 @@ test('LaTeX workbench layout, search panel, and capture-phase zoom regressions',
   assert.match(searchSrc, /main-field/);
   assert.match(searchSrc, /dbl-cm-replace-row/);
 
-  // Capture-phase Ctrl/Cmd+wheel zoom without visible guard
-  assert.match(pdfSrc, /window\.addEventListener\('wheel',\s*onWheel,\s*\{\s*passive:\s*false,\s*capture:\s*true\s*\}\)/);
-  assert.match(pdfSrc, /event\.stopPropagation\(\)/);
+  // Native Chromium PDFium viewer preserves #page=N forward SyncTeX jump & dark paper without pdfjs-dist
+  assert.match(pdfSrc, /#page=\$\{safePage\}&view=FitH/);
+  assert.match(pdfSrc, /URL\.revokeObjectURL/);
+  assert.match(pdfSrc, /if \(!visible\) return undefined;/);
+  assert.doesNotMatch(pdfSrc, /pdfjs-dist/);
 
-  // Paragraph SyncTeX multi-rect highlight + Outline equation recognition & lazy KaTeX preview
-  assert.match(pdfSrc, /is-primary[\s\S]*is-paragraph/);
+  // Outline equation recognition & lazy KaTeX preview (without forcing CodeMirror chunk)
   assert.match(editorSrc, /export function renderLatexMathToHtml/);
   assert.match(editorSrc, /flashStartLine/);
   assert.match(workbenchSrc, /case 'equation': return 'EQ'/);
   assert.match(workbenchSrc, /filterEquations/);
   assert.match(workbenchSrc, /dbl-outline-math-popover/);
+  assert.match(workbenchSrc, /loadOutlineLatexMath\(/);
 
   // Symbol insertion hardening: Studio direct insertion + focus-preserving mousedown + pinned toast
   assert.match(studioSrc, /onInsertTemplate=\{handleInsertTemplateFromWorkbench\}/);
@@ -311,12 +314,6 @@ test('LaTeX workbench layout, search panel, and capture-phase zoom regressions',
   assert.match(workbenchSrc, /dbl-toast-pinned/);
   assert.match(editorSrc, /replace\('\$SELECTION',\s*\(\)\s*=>\s*selectedText\)/);
   assert.match(editorSrc, /store\.setEditorVisibility\(/);
-
-  // PDF floating TOC popover navigation + embedded bookmarks only
-  assert.match(pdfSrc, /extractPdfOutline\(doc\)/);
-  assert.match(pdfSrc, /className="dbl-pdf-stage"/);
-  assert.match(pdfSrc, /className="dbl-pdf-toc-popover"/);
-  assert.match(pdfSrc, /computeOutlineScrollTop\(/);
 });
 
 test('LaTeX editor validates shared math without retrying script transport; PDF stays independent', async () => {
@@ -389,7 +386,7 @@ test('PDF zoom accepts Ctrl/Cmd wheel with delta fallback and shares toolbar lim
   assert.equal(pdfManualScale(3.9, 1), 3.9);
 });
 
-test('PDF text selection uses official pdfjs TextLayer, endOfContent stabilizer, and scoped drag shield', async () => {
+test('PDF native viewer preserves Blob URL lifecycle, dark paper, and locale/selection helpers', async () => {
   const [pdfSrc, cssSrc, selSrc, localeZh, localeEn] = await Promise.all([
     readFile(path.join(pkgRoot, 'src', 'client', 'pdf-viewer-chunk.tsx'), 'utf8'),
     readFile(path.join(pkgRoot, 'src', 'client', 'better-latex.css'), 'utf8'),
@@ -398,22 +395,14 @@ test('PDF text selection uses official pdfjs TextLayer, endOfContent stabilizer,
     readFile(path.join(pkgRoot, 'locale', 'en.json'), 'utf8'),
   ]);
 
-  // Verify pdf-viewer-chunk migrated away from naive sans-serif span loop to pdfjsLib.TextLayer
-  assert.match(pdfSrc, /new\s+pdfjsLib\.TextLayer\(/);
-  assert.match(pdfSrc, /--scale-factor/);
-  assert.match(pdfSrc, /registerPdfTextLayerSelection\(/);
-  assert.match(pdfSrc, /shouldActivatePdfDragShield\(/);
-  assert.match(pdfSrc, /selectionchange/);
-  assert.match(pdfSrc, /copySelection/);
-  assert.doesNotMatch(pdfSrc, /span\.style\.fontFamily\s*=\s*['"]sans-serif['"]/);
+  // Verify pdf-viewer-chunk delegates PDF rendering to native Chromium PDFium iframe with #page=N
+  assert.match(pdfSrc, /<iframe[\s\S]*className="dbl-pdf-native-frame"/);
+  assert.match(pdfSrc, /#page=\$\{safePage\}&view=FitH/);
+  assert.match(pdfSrc, /type:\s*'application\/pdf'/);
+  assert.match(pdfSrc, /invert\(0\.88\) hue-rotate\(180deg\)/);
+  assert.doesNotMatch(pdfSrc, /pdfjs-dist/);
 
-  // Verify official PDF.js TextLayer CSS rules are present
-  assert.match(cssSrc, /\.dbl-pdf-text-layer\s+\.endOfContent\b/);
-  assert.match(cssSrc, /\.dbl-pdf-text-layer\.selecting\s+\.endOfContent\b/);
-  assert.match(cssSrc, /\.hiddenCanvasElement\b/);
-  assert.match(cssSrc, /\.dbl-pdf-text-layer\s+br::selection/);
-
-  // Verify locale keys for Copy button and PDF TOC exist in both zh & en
+  // Verify locale keys exist in both zh & en
   const zhUi = JSON.parse(localeZh).ui;
   const enUi = JSON.parse(localeEn).ui;
   assert.equal(zhUi.copySelection, '复制');
@@ -422,6 +411,7 @@ test('PDF text selection uses official pdfjs TextLayer, endOfContent stabilizer,
   assert.equal(enUi.pdfToc, 'Outline');
   assert.ok(zhUi.pdfTocEmpty && enUi.pdfTocEmpty);
   assert.ok(zhUi.pdfTocEmptyHint && enUi.pdfTocEmptyHint);
+  assert.ok(cssSrc.length > 0);
 
   // Verify runtime helper behaviors via esbuild transform
   const { code } = await transform(selSrc, { loader: 'ts', format: 'esm' });

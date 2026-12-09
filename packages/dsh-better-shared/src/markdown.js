@@ -1,11 +1,10 @@
-import { fromMarkdown } from 'mdast-util-from-markdown';
-
 const ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=\s|$)/i;
 const ACTION_RE = /^\[(NEW|MODIFY|DELETE|RENAME|MOVE)\](?=\s|$)/i;
 const TURBO_ALL_RE = /^\/\/\s*turbo-all\s*$/i;
 const TURBO_STEP_RE = /^\/\/\s*turbo(?:\s+|$)/i;
 const MERMAID_FENCE_RE = /(?:^|\n)[ \t]*`{3,}[ \t]*mermaid\b/i;
 const FLOW_DIAGRAM_FENCE_RE = /(?:^|\n)[ \t]*`{3,}[ \t]*(?:flow-diagram|agy-flow)\b/i;
+const MATH_SYNTAX_RE = /\$\$|(?:^|[^\\])\$(?!\s)[^$\n]+?(?<!\s)\$|(?:^|\n)[ \t]*`{3,}[ \t]*math\b/i;
 
 export const ANNOTATABLE_KINDS = new Set([
   'paragraph', 'list-item', 'heading', 'mermaid', 'flow-diagram', 'code', 'table', 'cell', 'math', 'carousel',
@@ -50,6 +49,10 @@ export function hasMermaidFence(markdown) {
 
 export function hasFlowDiagramFence(markdown) {
   return typeof markdown === 'string' && FLOW_DIAGRAM_FENCE_RE.test(markdown);
+}
+
+export function hasMathSyntax(markdown) {
+  return typeof markdown === 'string' && MATH_SYNTAX_RE.test(markdown);
 }
 
 export function annotationNodeProps(node, kind, { lineOffset = 0, charOffset = 0 } = {}) {
@@ -107,45 +110,110 @@ export function slugifyHeading(text, counts) {
   return seen === 0 ? base : `${base}-${seen}`;
 }
 
+function stripInlineHeadingMarkdown(raw) {
+  return raw
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/(\*\*|__|~~|\*|_)/g, '')
+    .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
+    .trim();
+}
+
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const ATX_HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+const SETEXT_UNDERLINE_RE = /^ {0,3}(=+|-+)[ \t]*$/;
+const NON_SETEXT_LEADER_RE = /^ {0,3}(?:>|[-*+][ \t]+|\d{1,9}[.)][ \t]+|#{1,6}(?:[ \t]|$)|(?:[-*_][ \t]*){3,}$)/;
+
 /**
- * Extract TOC items using the exact same MDAST pre-order heading sequence as
- * `remarkHeadingSlugs`, preventing ID desynchronization across 4-backtick
- * `carousel` blocks containing inner 3-backtick code fences, `h5`/`h6`, or Setext headings.
+ * Extract TOC items using a single-pass CommonMark-compatible heading scanner
+ * synchronized with `remarkHeadingSlugs` (skipping 3+/4+ backtick/tilde fences
+ * including `carousel`, tracking `h5`/`h6` sequence numbers, and supporting Setext).
  */
 export function extractTocItems(bodyMarkdown, prefix = '') {
   const source = String(bodyMarkdown ?? '');
   if (!source.trim()) return [];
-  let tree;
-  try {
-    tree = fromMarkdown(source);
-  } catch {
-    return [];
-  }
+
+  const lines = source.split(/\r?\n/);
   const items = [];
   const counts = new Map();
   let headingSeq = 0;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let paragraphLines = [];
 
-  function scan(node) {
-    if (!node) return;
-    if (node.type === 'heading') {
-      headingSeq += 1;
-      const fullText = extractMdastText(node);
-      const slug = slugifyHeading(fullText, counts);
-      const cleanText = fullText.replace(/^\[(NEW|MODIFY|DELETE|RENAME|MOVE)\]\s*/i, '').trim();
-      if (node.depth >= 1 && node.depth <= 4 && cleanText) {
-        items.push({
-          id: `${prefix}h-${headingSeq}`,
-          slug,
-          depth: node.depth,
-          text: cleanText,
-        });
-      }
-      return;
+  const pushHeading = (depth, rawText) => {
+    headingSeq += 1;
+    const fullText = stripInlineHeadingMarkdown(rawText);
+    const slug = slugifyHeading(fullText, counts);
+    const cleanText = fullText.replace(/^\[(NEW|MODIFY|DELETE|RENAME|MOVE)\]\s*/i, '').trim();
+    if (depth >= 1 && depth <= 4 && cleanText) {
+      items.push({
+        id: `${prefix}h-${headingSeq}`,
+        slug,
+        depth,
+        text: cleanText,
+      });
     }
-    node.children?.forEach(scan);
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+
+    if (fenceChar) {
+      const trimmed = line.replace(/^ {0,3}/, '');
+      let count = 0;
+      while (count < trimmed.length && trimmed[count] === fenceChar) count += 1;
+      if (count >= fenceLen && /^[ \t]*$/.test(trimmed.slice(count))) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const fenceMatch = FENCE_OPEN_RE.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const info = fenceMatch[2] ?? '';
+      if (marker[0] !== '`' || !info.includes('`')) {
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+        paragraphLines = [];
+        continue;
+      }
+    }
+
+    if (/^[ \t]*$/.test(line)) {
+      paragraphLines = [];
+      continue;
+    }
+
+    if (paragraphLines.length > 0) {
+      const setext = SETEXT_UNDERLINE_RE.exec(line);
+      if (setext) {
+        const depth = setext[1][0] === '=' ? 1 : 2;
+        pushHeading(depth, paragraphLines.join(' ').trim());
+        paragraphLines = [];
+        continue;
+      }
+    }
+
+    const atx = ATX_HEADING_RE.exec(line);
+    if (atx) {
+      paragraphLines = [];
+      const depth = atx[1].length;
+      const body = (atx[2] ?? '').replace(/[ \t]+#+[ \t]*$/, '').replace(/^#+[ \t]*$/, '');
+      pushHeading(depth, body);
+      continue;
+    }
+
+    if (NON_SETEXT_LEADER_RE.test(line) || /^ {4,}/.test(line)) {
+      paragraphLines = [];
+    } else {
+      paragraphLines.push(line.trim());
+    }
   }
 
-  scan(tree);
   return items;
 }
 

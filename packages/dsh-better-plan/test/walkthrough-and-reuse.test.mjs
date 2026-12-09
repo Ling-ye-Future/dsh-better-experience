@@ -598,7 +598,7 @@ test('built client registers Walkthrough tab, auto-opens it via SSE, and dedupli
     console,
   };
   vm.runInNewContext(clientCode, sandbox);
-  const exportsObj = captured.factory((modName) => {
+  const customRequire = (modName) => {
     if (modName === 'react') return React;
     if (modName === 'react-dom') return { createPortal: node => node };
     if (modName === 'react/jsx-runtime') {
@@ -609,7 +609,34 @@ test('built client registers Walkthrough tab, auto-opens it via SSE, and dedupli
       };
     }
     throw new Error(`Unexpected module require: ${modName}`);
-  });
+  };
+  const syncChunks = new Map();
+  for (const chunkFile of ['./client.panel.js', './client.markdown.js']) {
+    let chunkReg;
+    const chunkCode = await readFile(path.join(pkgRoot, 'lib', chunkFile.slice(2)), 'utf8');
+    const prevLoader = sandbox.window.__ModuleLoader__;
+    sandbox.window.__ModuleLoader__ = { load(spec) { chunkReg = spec; } };
+    try {
+      vm.runInNewContext(chunkCode, sandbox);
+    } finally {
+      sandbox.window.__ModuleLoader__ = prevLoader;
+    }
+    syncChunks.set(chunkFile, chunkReg);
+  }
+  const materialized = new Map();
+  const materializeSync = (spec) => {
+    if (materialized.has(spec)) return materialized.get(spec);
+    const reg = syncChunks.get(spec);
+    if (!reg) return undefined;
+    const mod = reg.factory(customRequire);
+    materialized.set(spec, mod);
+    return mod;
+  };
+  customRequire.async = Object.assign((spec) => {
+    const sync = materializeSync(spec);
+    return sync !== undefined ? Promise.resolve(sync) : Promise.reject(new Error(`Unexpected chunk: ${spec}`));
+  }, { getSync: materializeSync });
+  const exportsObj = captured.factory(customRequire);
 
   let registeredWtTab = null;
   let registeredPlanTab = null;
@@ -758,7 +785,7 @@ test('PlanBody discards old revision and keeps annotations bound across trailing
     console,
   };
   vm.runInNewContext(clientCode, sandbox);
-  const exportsObj = captured.factory((modName) => {
+  const customRequire = (modName) => {
     if (modName === 'react') return React;
     if (modName === 'react-dom') return { createPortal: node => node };
     if (modName === 'react/jsx-runtime') {
@@ -769,7 +796,34 @@ test('PlanBody discards old revision and keeps annotations bound across trailing
       };
     }
     throw new Error(`Unexpected module require: ${modName}`);
-  });
+  };
+  const syncChunks = new Map();
+  for (const chunkFile of ['./client.panel.js', './client.markdown.js']) {
+    let chunkReg;
+    const chunkCode = await readFile(path.join(pkgRoot, 'lib', chunkFile.slice(2)), 'utf8');
+    const prevLoader = sandbox.window.__ModuleLoader__;
+    sandbox.window.__ModuleLoader__ = { load(spec) { chunkReg = spec; } };
+    try {
+      vm.runInNewContext(chunkCode, sandbox);
+    } finally {
+      sandbox.window.__ModuleLoader__ = prevLoader;
+    }
+    syncChunks.set(chunkFile, chunkReg);
+  }
+  const materialized = new Map();
+  const materializeSync = (spec) => {
+    if (materialized.has(spec)) return materialized.get(spec);
+    const reg = syncChunks.get(spec);
+    if (!reg) return undefined;
+    const mod = reg.factory(customRequire);
+    materialized.set(spec, mod);
+    return mod;
+  };
+  customRequire.async = Object.assign((spec) => {
+    const sync = materializeSync(spec);
+    return sync !== undefined ? Promise.resolve(sync) : Promise.reject(new Error(`Unexpected chunk: ${spec}`));
+  }, { getSync: materializeSync });
+  const exportsObj = captured.factory(customRequire);
 
   const v1Raw = '# Auth Upgrade\n\nOld draft v1.\n';
   const v2Raw = '# Auth Upgrade\n\nRevised draft v2 with trailing newline.\n';

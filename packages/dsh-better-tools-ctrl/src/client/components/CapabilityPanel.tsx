@@ -54,6 +54,7 @@ export interface CapabilityPanelProps {
   workspacePath?: string;
   visible?: boolean;
   initialSnapshot?: ControlStateSnapshot;
+  refreshTick?: number;
   onWorkspacesUpdated?: (workspaces: WorkspaceSummary[]) => void;
 }
 
@@ -66,6 +67,7 @@ export function CapabilityPanel({
   workspacePath,
   visible = true,
   initialSnapshot,
+  refreshTick = 0,
   onWorkspacesUpdated,
 }: CapabilityPanelProps) {
   const [sidebarScope, setSidebarScope] = useState<ScopeLevel>(
@@ -163,13 +165,13 @@ export function CapabilityPanel({
   }, [api, activeScope, sessionId, workspacePath, visible, onWorkspacesUpdated]);
 
   useEffect(() => {
-    if (initialSnapshot) return;
+    if (initialSnapshot && refreshTick === 0) return;
     setLoading(true);
     void loadSnapshot();
     return () => {
       abortRef.current?.abort();
     };
-  }, [loadSnapshot, initialSnapshot]);
+  }, [loadSnapshot, initialSnapshot, refreshTick]);
 
   const runMutation = async (action: () => Promise<void>) => {
     if (mutatingRef.current) return;
@@ -191,8 +193,11 @@ export function CapabilityPanel({
     }
   };
 
-  const handleSetRule = (kind: CapabilityKind, name: string, state: TriState) =>
-    runMutation(() =>
+  const handleSetRuleRef = useRef<(kind: CapabilityKind, name: string, state: TriState) => void>(() => {
+    /* replaced below */
+  });
+  handleSetRuleRef.current = (kind: CapabilityKind, name: string, state: TriState) => {
+    void runMutation(() =>
       api.setRule({
         scope: activeScope,
         ...(activeScopeId ? { scopeId: activeScopeId } : {}),
@@ -201,6 +206,10 @@ export function CapabilityPanel({
         state,
       }),
     );
+  };
+  const handleSetRule = useCallback((kind: CapabilityKind, name: string, state: TriState) => {
+    handleSetRuleRef.current(kind, name, state);
+  }, []);
 
   const handleBatch = (items: BatchRuleItem[]) => {
     if (items.length === 0) return Promise.resolve();
@@ -244,7 +253,9 @@ export function CapabilityPanel({
           scope={activeScope}
           lang={lang}
           disabled={busy || scopeDisabled}
-          onChange={(next) => void handleSetRule('tool', tool.name, next)}
+          itemKind="tool"
+          itemName={tool.name}
+          onSetRule={handleSetRule}
         />
       </div>
     ));
@@ -725,7 +736,9 @@ export function CapabilityPanel({
                         scope={activeScope}
                         lang={lang}
                         disabled={busy || scopeDisabled}
-                        onChange={(next) => void handleSetRule('mcpServer', srv.server, next)}
+                        itemKind="mcpServer"
+                        itemName={srv.server}
+                        onSetRule={handleSetRule}
                       />
                     </div>
                   </div>
@@ -760,9 +773,9 @@ export function CapabilityPanel({
                             scope={activeScope}
                             lang={lang}
                             disabled={busy || scopeDisabled}
-                            onChange={(next) =>
-                              void handleSetRule('mcpTool', tool.fullName, next)
-                            }
+                            itemKind="mcpTool"
+                            itemName={tool.fullName}
+                            onSetRule={handleSetRule}
                           />
                         </div>
                       ))
@@ -854,7 +867,9 @@ export function CapabilityPanel({
                       scope={activeScope}
                       lang={lang}
                       disabled={busy || scopeDisabled}
-                      onChange={(next) => void handleSetRule('skill', skill.name, next)}
+                      itemKind="skill"
+                      itemName={skill.name}
+                      onSetRule={handleSetRule}
                     />
                   </div>
                 ))}

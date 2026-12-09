@@ -6,6 +6,7 @@ import {
   renderMermaidDiagram,
   resetMermaidFrameForTests,
 } from '../src/mermaid-frame.js';
+import { parse as parseMermaidCompact } from '../src/mermaid-gitgraph-parser.js';
 import {
   ensureStyles,
   createRafCoalescer,
@@ -278,4 +279,44 @@ test('createRafCoalescer coalesces bursts and shallowEqual / visibility store be
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test('mermaid-gitgraph-parser parses full gitGraph syntax and rejects pruned diagram types', async () => {
+  const ast = await parseMermaidCompact('gitGraph', [
+    '---',
+    'title: ignored frontmatter',
+    '---',
+    '%%{init: {"theme": "dark"}}%%',
+    'gitGraph TB:',
+    '  title Release Flow',
+    '  accTitle: Git history',
+    '  accDescr: Main and feature branches',
+    '  commit id: "c1" msg: "init %% not a comment" tag: "v1.0" type: NORMAL',
+    '  branch feature/ui order: 2',
+    '  checkout feature/ui',
+    '  commit id: "c2" type: HIGHLIGHT tag: "beta" tag: "rc1"',
+    '  switch main',
+    '  merge feature/ui id: "m1" tag: "v1.1" type: REVERSE',
+    '  cherry-pick id: "c2" parent: "c1" tag: "backport"',
+  ].join('\n'));
+
+  assert.equal(ast.$type, 'GitGraph');
+  assert.equal(ast.dir, 'TB');
+  assert.equal(ast.title, 'Release Flow');
+  assert.equal(ast.accTitle, 'Git history');
+  assert.equal(ast.accDescr, 'Main and feature branches');
+  assert.deepEqual(ast.statements, [
+    { $type: 'Commit', id: 'c1', message: 'init %% not a comment', type: 'NORMAL', tags: ['v1.0'] },
+    { $type: 'Branch', name: 'feature/ui', order: 2 },
+    { $type: 'Checkout', branch: 'feature/ui' },
+    { $type: 'Commit', id: 'c2', type: 'HIGHLIGHT', tags: ['beta', 'rc1'] },
+    { $type: 'Checkout', branch: 'main' },
+    { $type: 'Merge', branch: 'feature/ui', id: 'm1', type: 'REVERSE', tags: ['v1.1'] },
+    { $type: 'CherryPicking', id: 'c2', parent: 'c1', tags: ['backport'] },
+  ]);
+
+  await assert.rejects(
+    () => parseMermaidCompact('pie', 'pie\n  "A": 10'),
+    /compact Mermaid core bundle/,
+  );
 });

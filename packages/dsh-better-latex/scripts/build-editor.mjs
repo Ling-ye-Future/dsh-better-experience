@@ -2,7 +2,7 @@ import { build } from 'esbuild';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildKatexCss } from '../../../scripts/lib/build-helpers.mjs';
+import { buildKatexCss, createMinifiedCssPlugin } from '../../../scripts/lib/build-helpers.mjs';
 
 const pkgRoot = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -39,7 +39,7 @@ export async function buildLatexEditor({ outfile = path.join(pkgRoot, 'lib', 'cl
     jsx: 'automatic',
     external: ['react', 'react/jsx-runtime', 'react-dom', ...(sharedMath ? ['katex', 'virtual:katex-css'] : [])],
     loader: { '.css': 'text' },
-    plugins: sharedMath ? [] : [createInlineKatexCssPlugin()],
+    plugins: [...(sharedMath ? [] : [createInlineKatexCssPlugin()]), createMinifiedCssPlugin()],
     minify: true,
     metafile: true,
     legalComments: 'eof',

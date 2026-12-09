@@ -1,11 +1,7 @@
-import minimalistCss from '@local/dsh-better-shared/minimalist.css';
 import en from '../../locale/en.json';
 import zh from '../../locale/zh.json';
-import baseCss from './better-latex.css';
-import { ensureStyles } from './composer-bridge.js';
 import { LatexIcon, PlayIcon } from './icons.js';
-import { LazyPdfViewerMount, LazyTexEditorMount } from './lazy-mounts.js';
-import { LatexStudioWorkbench } from './studio-shell.js';
+import { LazyPdfViewerMount, LazyTexEditorMount, LazyWorkbenchMount } from './lazy-mounts.js';
 import {
   disposeAllSessionStores,
   formatForwardSyncError,
@@ -18,7 +14,6 @@ export { WORKBENCH_TAB_ID };
 export const TEX_VIEWER_ID = 'better-latex:tex-editor';
 export const PDF_VIEWER_ID = 'better-latex:pdf-viewer';
 const LOCALE_NS = 'betterLatex';
-const COMBINED_CSS = `${minimalistCss}\n${baseCss}`;
 
 export const inject = ['betterSidebar', 'locale'];
 
@@ -80,8 +75,6 @@ export function apply(ctx: any): void {
   ctx.inject(['betterSidebar', 'locale'], (scope: any) => {
     const { betterSidebar } = scope;
     if (!isCompatibleBetterSidebar(betterSidebar)) return;
-
-    ensureStyles('dsh-better-latex-core', COMBINED_CSS);
 
     scope.effect(
       () => scope.locale.register(LOCALE_NS, { en: en.ui, zh: zh.ui }),
@@ -152,7 +145,7 @@ export function apply(ctx: any): void {
               defaultDarkPaper: readSidebarPluginToggle(betterSidebar, PDF_VIEWER_ID, 'defaultDarkPaper', false, tabProps?.settings),
             };
             return (
-              <LatexStudioWorkbench
+              <LazyWorkbenchMount
                 betterSidebar={betterSidebar}
                 scope={tabProps?.scope ?? {}}
                 contexts={[tabProps?.ctx, scope, ctx]}

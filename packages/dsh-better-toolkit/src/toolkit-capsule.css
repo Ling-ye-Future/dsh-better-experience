@@ -1,0 +1,51 @@
+/* Composer Boost Capsule (boot shell) */
+.dat-capsule-wrap {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  -webkit-app-region: no-drag;
+}
+
+.dat-boost-btn {
+  appearance: none;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--dsw-radius-sm, 6px);
+  border: 1px solid var(--dsh-hairline, rgba(128, 128, 128, 0.24));
+  background: var(--dsw-alias-bg-module-platform, transparent);
+  color: var(--dsw-alias-label-secondary, currentColor);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.dat-boost-btn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary, currentColor);
+  background: var(--dsh-hover-bg, rgba(128, 128, 128, 0.1));
+}
+
+.dat-boost-btn[data-active="true"] {
+  color: var(--dsw-alias-label-primary, currentColor);
+  border-color: color-mix(in srgb, var(--dsh-dot-warn, #fbbf24) 45%, var(--dsh-hairline, rgba(128, 128, 128, 0.24)));
+  background: var(--dsh-soft-bg, transparent);
+  font-weight: 600;
+}
+
+.dat-boost-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.dat-boost-icon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}

@@ -274,8 +274,16 @@ window.__ModuleLoader__.load({
           void api.config(sessionId, current.signal).then(config => {
             if (current.signal.aborted) return;
             sessionControllers.delete(sessionId);
-            state = { config: { ...(state.config ?? {}), desktopLinkPort: config.desktopLinkPort,
-              bridgeAvailable: config.bridgeAvailable, available: config.available } };
+            const prevCfg = state.config;
+            if (
+              !prevCfg
+              || prevCfg.desktopLinkPort !== config.desktopLinkPort
+              || prevCfg.bridgeAvailable !== config.bridgeAvailable
+              || prevCfg.available !== config.available
+            ) {
+              state = { config: { ...(prevCfg ?? {}), desktopLinkPort: config.desktopLinkPort,
+                bridgeAvailable: config.bridgeAvailable, available: config.available } };
+            }
             publishSession(sessionId, { config, loading: false });
           }, error => {
             if (current.signal.aborted) return;
@@ -753,6 +761,36 @@ window.__ModuleLoader__.load({
       return rows;
     }
 
+    function VirtualTreeList({ tree, t, renderNode }) {
+      const scrollRaf = useRef(0);
+      const [view, setView] = useState({ scrollTop: 0, height: 480 });
+      useEffect(() => () => {
+        if (scrollRaf.current && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(scrollRaf.current);
+        }
+      }, []);
+      const onScroll = event => {
+        const el = event.currentTarget;
+        if (scrollRaf.current) return;
+        const flush = () => {
+          scrollRaf.current = 0;
+          const top = el.scrollTop;
+          const height = el.clientHeight || 480;
+          setView(prev => (Math.abs(prev.scrollTop - top) < 20 && prev.height === height ? prev : { scrollTop: top, height }));
+        };
+        scrollRaf.current = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(flush) : (flush(), 0);
+      };
+      const rowPx = 26;
+      const overscan = 16;
+      const start = Math.max(0, Math.floor(view.scrollTop / rowPx) - overscan);
+      const end = Math.min(tree.length, start + Math.ceil(view.height / rowPx) + overscan * 2);
+      const nodes = [];
+      if (start > 0) nodes.push(h('div', { key: '__vtop__', 'aria-hidden': true, style: { height: `${start * rowPx}px` } }));
+      for (let index = start; index < end; index++) nodes.push(renderNode(tree[index], index));
+      if (end < tree.length) nodes.push(h('div', { key: '__vbot__', 'aria-hidden': true, style: { height: `${(tree.length - end) * rowPx}px` } }));
+      return h('div', { className: 'brssh-tree-list', role: 'tree', 'aria-label': t('title'), onScroll }, nodes);
+    }
+
     function RemoteTree({ runtime, service, t, config, scope, visible, location, onLocation, onClearTrail, onPreview }) {
       const { api, trash } = runtime;
       const { alias, root } = location;
@@ -1112,31 +1150,35 @@ window.__ModuleLoader__.load({
             menuAction('move', () => begin('move', menuNode), busy), menuAction('trash', () => begin('trash', menuNode), busy),
             menuNode.kind === 'file' ? menuAction('deletePermanent', () => begin('deletePermanent', menuNode), busy || !menuNode.version, { className: 'brssh-danger' }) : null) : null,
           menuNode.kind === 'other' ? menuAction('closeActions', () => dismissMenu()) : null) : null,
-        h('div', { className: 'brssh-tree-list', role: 'tree', 'aria-label': t('title') }, tree.map((node, index) => {
-          const dir = node.kind === 'dir';
-          const opened = dir && expanded.has(node.path);
-          const branch = opened ? lists[node.path] : undefined;
-          return h(React.Fragment, { key: node.path },
-            h('button', { type: 'button', role: 'treeitem', className: 'brssh-row', title: node.path,
-              style: { paddingInlineStart: `min(${8 + node.depth * 14}px, 55%)` },
-              'aria-level': node.depth + 1, 'aria-selected': entry.path === node.path,
-              'aria-expanded': dir ? opened : undefined, tabIndex: entry.path === node.path ? 0 : -1,
-              ref: refForRow(node.path),
-              onClick: event => {
-                setMenu(null);
-                focus(node.path);
-                if (dir) toggle(node);
-                else if ((event?.detail ?? 1) <= 1 && isPreviewablePath(node.path)) void open(node);
-              },
-              onDoubleClick: () => { if (!dir) void open(node); },
-              onFocus: () => setSelected(node.path),
-              'aria-haspopup': 'menu',
-              onContextMenu: event => { event.preventDefault(); context(node, event); }, onKeyDown: event => keyDown(event, node, index) },
-            h('span', { className: 'brssh-arrow', 'aria-hidden': true, 'data-open': opened || undefined }, dir ? chevronIcon(12) : null),
-            rowIcon(service, node, opened), h('span', { className: 'brssh-label' }, node.name)),
-            branch ? h('div', { className: 'brssh-tree-note', role: 'none', style: { paddingInlineStart: `min(${8 + (node.depth + 1) * 14}px, 55%)` } },
-              status(t, branch.loading ? 'loading' : branch.error ?? (branch.truncated ? 'truncated' : !branch.entries?.length ? 'emptyDir' : null), Boolean(branch.error))) : null);
-        })));
+        (() => {
+          const renderNode = (node, index) => {
+            const dir = node.kind === 'dir';
+            const opened = dir && expanded.has(node.path);
+            const branch = opened ? lists[node.path] : undefined;
+            return h(React.Fragment, { key: node.path },
+              h('button', { type: 'button', role: 'treeitem', className: 'brssh-row', title: node.path,
+                style: { paddingInlineStart: `min(${8 + node.depth * 14}px, 55%)` },
+                'aria-level': node.depth + 1, 'aria-selected': entry.path === node.path,
+                'aria-expanded': dir ? opened : undefined, tabIndex: entry.path === node.path ? 0 : -1,
+                ref: refForRow(node.path),
+                onClick: event => {
+                  setMenu(null);
+                  focus(node.path);
+                  if (dir) toggle(node);
+                  else if ((event?.detail ?? 1) <= 1 && isPreviewablePath(node.path)) void open(node);
+                },
+                onDoubleClick: () => { if (!dir) void open(node); },
+                onFocus: () => setSelected(node.path),
+                'aria-haspopup': 'menu',
+                onContextMenu: event => { event.preventDefault(); context(node, event); }, onKeyDown: event => keyDown(event, node, index) },
+              h('span', { className: 'brssh-arrow', 'aria-hidden': true, 'data-open': opened || undefined }, dir ? chevronIcon(12) : null),
+              rowIcon(service, node, opened), h('span', { className: 'brssh-label' }, node.name)),
+              branch ? h('div', { className: 'brssh-tree-note', role: 'none', style: { paddingInlineStart: `min(${8 + (node.depth + 1) * 14}px, 55%)` } },
+                status(t, branch.loading ? 'loading' : branch.error ?? (branch.truncated ? 'truncated' : !branch.entries?.length ? 'emptyDir' : null), Boolean(branch.error))) : null);
+          };
+          if (tree.length > 150) return h(VirtualTreeList, { tree, t, renderNode });
+          return h('div', { className: 'brssh-tree-list', role: 'tree', 'aria-label': t('title') }, tree.map(renderNode));
+        })());
     }
 
     const normalized = text => text.replace(/\r\n?/g, '\n');
@@ -1175,20 +1217,34 @@ window.__ModuleLoader__.load({
 
     const MAX_DRAFT_ENTRIES = 16;
     const MAX_DRAFT_BYTES = 8 * 1024 * 1024;
+    function draftEntryBytes(item) {
+      if (!item || typeof item !== 'object') return 0;
+      const text = item.doc?.text ?? '';
+      const eol = item.doc?.eol;
+      if (item._cachedText === text && item._cachedEol === eol && typeof item._cachedBytes === 'number') {
+        return item._cachedBytes;
+      }
+      const bytes = utf8ByteLength(text, eol);
+      item._cachedText = text;
+      item._cachedEol = eol;
+      item._cachedBytes = bytes;
+      return bytes;
+    }
     function putDraft(drafts, key, entry) {
+      draftEntryBytes(entry);
       drafts.delete(key);
       drafts.set(key, entry);
       if (drafts.size <= 1) return;
       let totalBytes = 0;
       for (const item of drafts.values()) {
-        totalBytes += utf8ByteLength(item?.doc?.text ?? '', item?.doc?.eol);
+        totalBytes += draftEntryBytes(item);
       }
       if (drafts.size <= MAX_DRAFT_ENTRIES && totalBytes <= MAX_DRAFT_BYTES) return;
       for (const candidate of drafts.keys()) {
         if (drafts.size <= MAX_DRAFT_ENTRIES && totalBytes <= MAX_DRAFT_BYTES) break;
         if (candidate === key) continue;
         const removed = drafts.get(candidate);
-        totalBytes -= utf8ByteLength(removed?.doc?.text ?? '', removed?.doc?.eol);
+        totalBytes -= draftEntryBytes(removed);
         drafts.delete(candidate);
       }
     }
@@ -2647,7 +2703,7 @@ window.__ModuleLoader__.load({
     function createInbox(runtime, service, t) {
       const isDocHidden = () => typeof document !== 'undefined' && document?.hidden === true;
       return function LinkInbox() {
-        const { config } = useSyncExternalStore(runtime.subscribe, runtime.snapshot);
+        const config = useSyncExternalStore(runtime.subscribe, () => runtime.snapshot().config);
         const sessionId = useSyncExternalStore(service.subscribeState, () => service.getSnapshot().sessionId);
         const [item, setItem] = useState(null);
         const [message, setMessage] = useState(null);
@@ -2765,7 +2821,6 @@ window.__ModuleLoader__.load({
     return {
       inject: ['betterSidebar', 'locale', 'slots', 'layout', 'configForms', 'sidebarRight'],
       apply(ctx) {
-        ensurePluginStyles();
         const t = ctx.locale.bind(ns);
         const service = ctx.betterSidebar;
         const runtime = createRuntime(service);

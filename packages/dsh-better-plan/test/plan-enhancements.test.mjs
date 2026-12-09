@@ -47,11 +47,45 @@ async function loadBundledModule(relativePath, { externals, onAsync, EventSource
     if (externals && Object.hasOwn(externals, name)) return externals[name];
     throw new Error(`Unexpected external import: ${name}`);
   };
-  customRequire.async = (spec) => {
+  const syncChunks = new Map();
+  if (relativePath === '../lib/client.js') {
+    for (const chunkFile of ['./client.panel.js', './client.markdown.js']) {
+      const chunkCode = await readFile(new URL(`../lib/${chunkFile.slice(2)}`, import.meta.url), 'utf8');
+      let chunkReg;
+      const prevLoader = window.__ModuleLoader__;
+      window.__ModuleLoader__ = { load(e) { chunkReg = e; } };
+      try {
+        runInNewContext(chunkCode, {
+          window,
+          EventSource,
+          globalThis,
+          URL,
+          setTimeout,
+          clearTimeout,
+          console,
+        });
+      } finally {
+        window.__ModuleLoader__ = prevLoader;
+      }
+      syncChunks.set(chunkFile, chunkReg);
+    }
+  }
+  const materialized = new Map();
+  const materializeSync = (spec) => {
+    if (materialized.has(spec)) return materialized.get(spec);
+    const reg = syncChunks.get(spec);
+    if (!reg) return undefined;
+    const mod = reg.factory(customRequire);
+    materialized.set(spec, mod);
+    return mod;
+  };
+  customRequire.async = Object.assign((spec) => {
+    const sync = materializeSync(spec);
+    if (sync !== undefined) return Promise.resolve(sync);
     asyncRequests.push(spec);
     if (onAsync) return onAsync(spec);
     return Promise.reject(new Error(`Unexpected async chunk load: ${spec}`));
-  };
+  }, { getSync: materializeSync });
   runInNewContext(code, {
     window,
     EventSource,
@@ -632,7 +666,7 @@ test('distribution files, manifest, and third-party notices match offline bundle
     assert.ok(pkg.files.includes(requiredFile), `package.json files missing ${requiredFile}`);
   }
   const notices = await readFile(new URL('../lib/THIRD-PARTY-NOTICES.txt', import.meta.url), 'utf8');
-  for (const dep of ['react-markdown', 'remark-gfm', 'remark-math', 'rehype-katex', 'katex', 'rehype-highlight', 'lowlight', 'mermaid']) {
+  for (const dep of ['react-markdown', 'mdast-util-gfm', 'mdast-util-math', 'rehype-katex', 'katex', 'lowlight', 'highlight.js', 'mermaid']) {
     assert.ok(notices.includes(dep + '@'), `THIRD-PARTY-NOTICES.txt missing ${dep}`);
   }
   assert.match(notices, /KaTeX [\d.]+ fonts \(OFL-1\.1\)/);
@@ -1024,7 +1058,7 @@ function countStyles(container, marker) {
 }
 
 const fontMarker = 'data:font/woff2;base64,';
-const mermaidStyleMarker = '.dbp-mermaid-modal {';
+const mermaidStyleMarker = '.dbp-mermaid-modal';
 
 test('mounted preview requests only the chunks indicated by parsed Markdown and injects each stylesheet once', async () => {
   const chunks = await loadPreviewChunks();

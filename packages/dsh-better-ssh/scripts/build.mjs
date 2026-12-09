@@ -7,20 +7,37 @@ const root = new URL('../', import.meta.url);
 const read = name => readFile(new URL(name, root), 'utf8');
 await mkdir(new URL('lib/', root), { recursive: true });
 
-await esbuild.build({
-  entryPoints: [fileURLToPath(new URL('index.js', root))],
-  outfile: fileURLToPath(new URL('lib/index.js', root)),
-  platform: 'node',
-  target: 'node20',
-  format: 'esm',
-  bundle: true,
-  external: ['node:*', '@deepseek-ai/*'],
-  minify: true,
-  legalComments: 'eof',
-  banner: {
-    js: "import { createRequire as __dshCreateRequire } from 'node:module'; const require = __dshCreateRequire(import.meta.url);",
-  },
-});
+const CJS_BANNER = "import { createRequire as __dshCreateRequire } from 'node:module'; const require = __dshCreateRequire(import.meta.url);";
+
+// 1. Lightweight host entry: heavy format sanitizers stay in lazy ESM chunks loaded only on preview.
+await Promise.all([
+  esbuild.build({
+    entryPoints: [fileURLToPath(new URL('index.js', root))],
+    outfile: fileURLToPath(new URL('lib/index.js', root)),
+    platform: 'node',
+    target: 'node20',
+    format: 'esm',
+    bundle: true,
+    external: ['node:*', '@deepseek-ai/*', './preview-md.js', './preview-html.js', './preview-ooxml.js'],
+    minify: true,
+    legalComments: 'eof',
+    banner: { js: CJS_BANNER },
+  }),
+  ...['preview-md.js', 'preview-html.js', 'preview-ooxml.js'].map(chunk =>
+    esbuild.build({
+      entryPoints: [fileURLToPath(new URL(`host/${chunk}`, root))],
+      outfile: fileURLToPath(new URL(`lib/${chunk}`, root)),
+      platform: 'node',
+      target: 'node20',
+      format: 'esm',
+      bundle: true,
+      external: ['node:*', '@deepseek-ai/*'],
+      minify: true,
+      legalComments: 'eof',
+      banner: { js: CJS_BANNER },
+    }),
+  ),
+]);
 
 const dictionaries = Object.fromEntries(
   await Promise.all(['en', 'zh'].map(async locale => [locale, JSON.parse(await read('locale/' + locale + '.json'))])),

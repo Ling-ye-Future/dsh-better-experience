@@ -6,4 +6,9 @@ import { buildStandardPlugin } from '../../../scripts/lib/build-helpers.mjs';
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 await mkdir(path.join(pkgRoot, 'lib'), { recursive: true });
 
-await buildStandardPlugin({ pkgRoot });
+await buildStandardPlugin({
+  pkgRoot,
+  clientChunks: [
+    { entry: 'src/client-panel.jsx', fileName: 'client.panel.js' },
+  ],
+});

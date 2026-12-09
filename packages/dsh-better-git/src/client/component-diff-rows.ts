@@ -324,7 +324,7 @@ export function computeInlineDiffs(
   return out
 }
 
-interface PreparedDiffRow {
+export interface PreparedDiffRow {
   readonly key: string
   readonly index: number
   readonly kind: GitDiffRow['kind']
@@ -335,8 +335,8 @@ interface PreparedDiffRow {
   readonly long: boolean
   readonly segments: readonly GitInlineSegment[] | null
   readonly contentClass: string
-  /** Precomputed body for short lines (`!long`). */
-  readonly staticBody: ReactNode | null
+  /** Lazily populated body for short lines (`!long`), tokenized only when resolved. */
+  staticBody: ReactNode | null
   /** Lazy cache for long lines keyed by mode (`folded` | `unfolded` | `wrapped`). */
   readonly variants: {
     folded?: ReactNode
@@ -348,16 +348,9 @@ interface PreparedDiffRow {
 export function prepareDiffRows(
   rows: readonly GitDiffRow[],
   inlineDiffs: ReadonlyMap<number, GitInlineDiff>,
-  lang: string | undefined,
-  t: GitScmTranslate,
+  _lang: string | undefined,
+  _t: GitScmTranslate,
 ): readonly PreparedDiffRow[] {
-  const staticCtx: DiffRowContext = {
-    lang,
-    wordWrap: false,
-    unfolded: EMPTY_NUMBER_SET,
-    onToggleFold: NOOP_FOLD,
-    t,
-  }
   const out: PreparedDiffRow[] = []
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index]
@@ -376,7 +369,7 @@ export function prepareDiffRows(
         long,
         segments: null,
         contentClass: 'git-scm-diff-content',
-        staticBody: long ? null : diffContent(row.text, index, staticCtx),
+        staticBody: null,
         variants: long ? {} : null,
       })
       continue
@@ -400,7 +393,7 @@ export function prepareDiffRows(
       long,
       segments,
       contentClass,
-      staticBody: long ? null : pairedContent(segments, index, contentClass, staticCtx),
+      staticBody: null,
       variants: long ? {} : null,
     })
   }
@@ -408,7 +401,56 @@ export function prepareDiffRows(
 }
 
 const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set<number>()
-const NOOP_FOLD = (_index: number): void => {}
+const NOOP_FOLD = (_index: number): void => {
+  /* static short rows never fold */
+}
+
+export function resolvePreparedRow(
+  item: PreparedDiffRow,
+  context: DiffRowContext,
+): RenderedDiffRow {
+  let body: ReactNode
+  if (!item.long) {
+    if (item.staticBody === null) {
+      const staticCtx: DiffRowContext = {
+        lang: context.lang,
+        wordWrap: false,
+        unfolded: EMPTY_NUMBER_SET,
+        onToggleFold: NOOP_FOLD,
+        t: context.t,
+      }
+      item.staticBody =
+        item.segments !== null
+          ? pairedContent(item.segments, item.index, item.contentClass, staticCtx)
+          : diffContent(item.text, item.index, staticCtx)
+    }
+    body = item.staticBody
+  } else {
+    const variantKey: 'wrapped' | 'unfolded' | 'folded' = context.wordWrap
+      ? 'wrapped'
+      : context.unfolded.has(item.index)
+        ? 'unfolded'
+        : 'folded'
+    const cached = item.variants?.[variantKey]
+    if (cached !== undefined) {
+      body = cached
+    } else {
+      body =
+        item.segments !== null
+          ? pairedContent(item.segments, item.index, item.contentClass, context)
+          : diffContent(item.text, item.index, context)
+      if (item.variants !== null) item.variants[variantKey] = body
+    }
+  }
+  return {
+    key: item.key,
+    kind: item.kind,
+    oldLine: item.oldLine,
+    newLine: item.newLine,
+    marker: item.marker,
+    body,
+  }
+}
 
 export function resolvePreparedRows(
   prepared: readonly PreparedDiffRow[],
@@ -416,34 +458,7 @@ export function resolvePreparedRows(
 ): readonly RenderedDiffRow[] {
   const out: RenderedDiffRow[] = []
   for (const item of prepared) {
-    let body: ReactNode
-    if (!item.long) {
-      body = item.staticBody
-    } else {
-      const variantKey: 'wrapped' | 'unfolded' | 'folded' = context.wordWrap
-        ? 'wrapped'
-        : context.unfolded.has(item.index)
-          ? 'unfolded'
-          : 'folded'
-      const cached = item.variants?.[variantKey]
-      if (cached !== undefined) {
-        body = cached
-      } else {
-        body =
-          item.segments !== null
-            ? pairedContent(item.segments, item.index, item.contentClass, context)
-            : diffContent(item.text, item.index, context)
-        if (item.variants !== null) item.variants[variantKey] = body
-      }
-    }
-    out.push({
-      key: item.key,
-      kind: item.kind,
-      oldLine: item.oldLine,
-      newLine: item.newLine,
-      marker: item.marker,
-      body,
-    })
+    out.push(resolvePreparedRow(item, context))
   }
   return out
 }

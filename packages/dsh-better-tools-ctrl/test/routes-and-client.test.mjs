@@ -19,12 +19,18 @@ const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function loadClientBundle(extraSandbox = {}) {
   const clientCode = readFileSync(join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  const panelCode = readFileSync(join(pkgRoot, 'lib', 'client.panel.js'), 'utf8');
   let captured;
+  let capturedPanel;
   const sandbox = {
     window: {
       __ModuleLoader__: {
         load(spec) {
-          captured = spec;
+          if (spec.chunk === 'client.panel.js') {
+            capturedPanel = spec;
+          } else {
+            captured = spec;
+          }
         },
       },
       location: { href: 'http://127.0.0.1:3000/' },
@@ -34,9 +40,8 @@ function loadClientBundle(extraSandbox = {}) {
     console,
     ...extraSandbox,
   };
-  vm.runInNewContext(clientCode, sandbox);
-  assert.equal(captured.id, '@local/dsh-better-tools-ctrl');
-  const requireClient = (modName) => {
+  let loadedPanelExports;
+  const requireClient = Object.assign((modName) => {
     if (modName === 'react') return React;
     if (modName === 'react/jsx-runtime') {
       return {
@@ -46,7 +51,24 @@ function loadClientBundle(extraSandbox = {}) {
       };
     }
     throw new Error(`Unexpected module require: ${modName}`);
-  };
+  }, {
+    async: Object.assign(
+      async (spec) => loadChunkSync(spec),
+      { getSync: (spec) => loadChunkSync(spec) },
+    ),
+  });
+  function loadChunkSync(spec) {
+    if (spec === './client.panel.js') {
+      if (!loadedPanelExports) {
+        vm.runInNewContext(panelCode, sandbox);
+        loadedPanelExports = capturedPanel.factory(requireClient);
+      }
+      return loadedPanelExports;
+    }
+    return undefined;
+  }
+  vm.runInNewContext(clientCode, sandbox);
+  assert.equal(captured.id, '@local/dsh-better-tools-ctrl');
   return { exports: captured.factory(requireClient), sandbox };
 }
 

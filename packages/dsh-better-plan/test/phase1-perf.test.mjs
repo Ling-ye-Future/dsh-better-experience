@@ -30,11 +30,36 @@ async function loadBundledModule(relativePath, { externals, onAsync } = {}) {
     if (externals && Object.hasOwn(externals, name)) return externals[name];
     throw new Error(`Unexpected external import: ${name}`);
   };
-  customRequire.async = (spec) => {
+  const syncChunks = new Map();
+  if (relativePath === '../lib/client.js') {
+    for (const chunkFile of ['./client.panel.js', './client.markdown.js']) {
+      const chunkCode = await readFile(new URL(`../lib/${chunkFile.slice(2)}`, import.meta.url), 'utf8');
+      let chunkReg;
+      const prevW = globalThis.window;
+      globalThis.window = { __ModuleLoader__: { load(e) { chunkReg = e; } } };
+      try { runInThisContext(chunkCode); } finally {
+        if (prevW === undefined) delete globalThis.window;
+        else globalThis.window = prevW;
+      }
+      syncChunks.set(chunkFile, chunkReg);
+    }
+  }
+  const materialized = new Map();
+  const materializeSync = (spec) => {
+    if (materialized.has(spec)) return materialized.get(spec);
+    const reg = syncChunks.get(spec);
+    if (!reg) return undefined;
+    const mod = reg.factory(customRequire);
+    materialized.set(spec, mod);
+    return mod;
+  };
+  customRequire.async = Object.assign((spec) => {
+    const sync = materializeSync(spec);
+    if (sync !== undefined) return Promise.resolve(sync);
     asyncRequests.push(spec);
     if (onAsync) return onAsync(spec);
     return Promise.reject(new Error(`Unexpected async chunk load: ${spec}`));
-  };
+  }, { getSync: materializeSync });
   assert.ok(registered, `Bundle ${relativePath} should register`);
   return { mod: registered.factory(customRequire), asyncRequests };
 }

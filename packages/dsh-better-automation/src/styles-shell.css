@@ -1,0 +1,149 @@
+/* Lightweight boot-shell styles for standalone capsule & main-chat checkpoint rows */
+.dad-capsule-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+  -webkit-app-region: no-drag;
+}
+
+.dad-capsule-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5.5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--dsw-radius-sm, 6px);
+  border: 1px solid var(--dsh-hairline, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24)));
+  background: var(--dsw-alias-bg-module-platform, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.dad-capsule-btn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsh-hover-bg, var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.08)));
+}
+
+.dad-capsule-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.dad-capsule-btn[data-chat-live="true"],
+.dad-capsule-btn[data-active="true"] {
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.34)));
+  background: var(--dsh-soft-bg, transparent);
+}
+
+.dad-capsule-btn[data-verdict="CRITICAL"] {
+  border-color: color-mix(in srgb, var(--dsh-dot-critical) 42%, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28)));
+}
+
+.dad-dot,
+.dad-sdot {
+  inline-size: 6.5px;
+  block-size: 6.5px;
+  border-radius: 999px;
+  background: var(--dsw-alias-label-tertiary, currentColor);
+  opacity: 0.42;
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+
+.dad-dot[data-tone="accent"],
+.dad-dot[data-tone="active"],
+.dad-sdot[data-tone="accent"],
+.dad-sdot[data-tone="active"] {
+  background: var(--dsh-dot-active);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
+  opacity: 1;
+}
+
+.dad-dot[data-tone="pass"],
+.dad-dot[data-verdict="PASS"],
+.dad-sdot[data-tone="pass"],
+.dad-sdot[data-verdict="PASS"] {
+  background: var(--dsh-dot-pass);
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.22);
+  opacity: 1;
+}
+
+.dad-dot[data-tone="warn"],
+.dad-dot[data-verdict="WARN"],
+.dad-sdot[data-tone="warn"],
+.dad-sdot[data-verdict="WARN"] {
+  background: var(--dsh-dot-warn);
+  box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.28);
+  opacity: 1;
+}
+
+.dad-dot[data-tone="critical"],
+.dad-dot[data-verdict="CRITICAL"],
+.dad-sdot[data-tone="critical"],
+.dad-sdot[data-verdict="CRITICAL"] {
+  background: var(--dsh-dot-critical);
+  box-shadow: 0 0 0 2.5px rgba(244, 63, 94, 0.26);
+  opacity: 1;
+}
+
+.dad-main-checkpoint {
+  margin-block: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+}
+
+.dad-main-checkpoint-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dad-main-checkpoint-dot {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--dsh-dot-active, #3b82f6);
+}
+
+.dad-main-checkpoint[data-mode="inject"] .dad-main-checkpoint-dot {
+  background: var(--dsh-dot-warn, var(--dsw-alias-label-secondary));
+}
+
+.dad-main-checkpoint-badge,
+.dad-main-checkpoint-head time,
+.dad-main-checkpoint-text {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+
+.dad-main-checkpoint-badge {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+
+.dad-main-checkpoint-head time {
+  margin-inline-start: auto;
+}
+
+.dad-main-checkpoint-text {
+  margin-block-start: 5px;
+  overflow-wrap: anywhere;
+}

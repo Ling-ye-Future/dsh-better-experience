@@ -225,11 +225,17 @@ export class CapabilityEnforcer {
       }
     }
 
-    // Re-reconcile active agents when tool registry changes (e.g. MCP connect/disconnect).
-    const unsubToolsChange = this.ctx.on('tools/change', async () => {
+    // Re-reconcile active agents when tool registry changes (debounced to coalesce MCP bursts).
+    let toolsChangeTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubToolsChange = this.ctx.on('tools/change', () => {
       if (this.disposed) return;
       this.ensureToolGuard();
-      await this.syncAllAgents();
+      if (toolsChangeTimer !== null) clearTimeout(toolsChangeTimer);
+      toolsChangeTimer = setTimeout(() => {
+        toolsChangeTimer = null;
+        if (!this.disposed) void this.syncAllAgents();
+      }, 120);
+      toolsChangeTimer.unref?.();
     });
 
     // Re-reconcile all active agents whenever rules change.
@@ -238,8 +244,19 @@ export class CapabilityEnforcer {
       await this.syncAllAgents();
     });
 
+    // Defer initial sweep of pre-existing agents off the synchronous Host boot tick.
+    const initialSyncTimer = setImmediate(() => {
+      if (!this.disposed) void this.syncAllAgents();
+    });
+    initialSyncTimer.unref?.();
+
     this.ctx.effect(() => () => {
       this.disposed = true;
+      clearImmediate(initialSyncTimer);
+      if (toolsChangeTimer !== null) {
+        clearTimeout(toolsChangeTimer);
+        toolsChangeTimer = null;
+      }
       unsubStore();
       if (typeof unsubAssemble === 'function') unsubAssemble();
       if (typeof unsubCreated === 'function') unsubCreated();
@@ -253,9 +270,6 @@ export class CapabilityEnforcer {
       }
       this.disposeAllHandles();
     }, 'dsh-better-tools-ctrl: enforcer lifecycle');
-
-    // Sync any agents already mounted before this plugin loaded.
-    void this.syncAllAgents();
   }
 
   private ensureToolGuard(): void {
@@ -737,49 +751,53 @@ export class CapabilityEnforcer {
     const skillsSvc = this.ctx.get('skills', false);
     if (!scopedSkills || typeof scopedSkills.register !== 'function' || !skillsSvc) return;
 
-    for (const name of disabledSkills) {
-      if (isStale()) return;
-      if (state.skillShadows.has(name)) continue;
-      try {
-        const original = await skillsSvc.get(name, {
-          ...(cwd ? { cwd } : {}),
-          scope: agent,
-        });
+    const missingNames = [...disabledSkills].filter((name) => !state.skillShadows.has(name));
+    if (missingNames.length === 0) return;
+
+    await Promise.all(
+      missingNames.map(async (name) => {
         if (isStale()) return;
-        if (
-          !original ||
-          typeof original.name !== 'string' ||
-          typeof original.description !== 'string' ||
-          typeof original.content !== 'string'
-        ) {
-          continue;
-        }
-        const dispose = scopedSkills.register({
-          name: original.name,
-          description: original.description,
-          content: original.content,
-          source: extractString(original.source) ?? 'custom',
-          provider: extractString(original.provider) ?? 'dsh-better-tools-ctrl',
-          ...(original.resourceBase !== undefined ? { resourceBase: original.resourceBase } : {}),
-          ...(extractString(original.path) ? { path: extractString(original.path) } : {}),
-          invocation: {
-            modelInvocable: false,
-            userInvocable: true,
-          },
-        });
-        if (isStale()) {
-          try {
-            dispose();
-          } catch {
-            // Ignore cleanup errors for stale shadow registration.
+        try {
+          const original = await skillsSvc.get(name, {
+            ...(cwd ? { cwd } : {}),
+            scope: agent,
+          });
+          if (isStale() || state.skillShadows.has(name)) return;
+          if (
+            !original ||
+            typeof original.name !== 'string' ||
+            typeof original.description !== 'string' ||
+            typeof original.content !== 'string'
+          ) {
+            return;
           }
-          return;
+          const dispose = scopedSkills.register({
+            name: original.name,
+            description: original.description,
+            content: original.content,
+            source: extractString(original.source) ?? 'custom',
+            provider: extractString(original.provider) ?? 'dsh-better-tools-ctrl',
+            ...(original.resourceBase !== undefined ? { resourceBase: original.resourceBase } : {}),
+            ...(extractString(original.path) ? { path: extractString(original.path) } : {}),
+            invocation: {
+              modelInvocable: false,
+              userInvocable: true,
+            },
+          });
+          if (isStale()) {
+            try {
+              dispose();
+            } catch {
+              // Ignore cleanup errors for stale shadow registration.
+            }
+            return;
+          }
+          state.skillShadows.set(name, dispose);
+        } catch {
+          // Ignore transient skill lookup errors; tool guard still enforces protection.
         }
-        state.skillShadows.set(name, dispose);
-      } catch {
-        // Ignore transient skill lookup errors; tool guard still enforces protection.
-      }
-    }
+      }),
+    );
   }
 
   collectWorkspaces(activeWorkspaceKey?: string): WorkspaceSummary[] {

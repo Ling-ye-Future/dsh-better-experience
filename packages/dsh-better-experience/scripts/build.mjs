@@ -40,6 +40,9 @@ const workspaceVersions = await readWorkspacePkgVersions();
 await buildStandardPlugin({
   pkgRoot,
   clientLazyChunks: true,
+  clientChunks: [
+    { entry: 'src/client-settings.jsx', fileName: 'client.settings.js' },
+  ],
   clientDefine: {
     __WORKSPACE_PKG_VERSIONS__: JSON.stringify(workspaceVersions),
   },

@@ -14,6 +14,8 @@
   "exports": {
     ".": "./index.js",
     "./client": "./lib/client.js",
+    "./client/panel": "./lib/client.panel.js",
+    "./client/markdown": "./lib/client.markdown.js",
     "./client/math": "./lib/client.math.js",
     "./client/mermaid": "./lib/client.mermaid.js",
     "./client/flow": "./lib/client.flow.js",
@@ -26,6 +28,8 @@
     "index.js",
     "lib/index.js",
     "lib/client.js",
+    "lib/client.panel.js",
+    "lib/client.markdown.js",
     "lib/client.math.js",
     "lib/client.mermaid.js",
     "lib/client.flow.js",

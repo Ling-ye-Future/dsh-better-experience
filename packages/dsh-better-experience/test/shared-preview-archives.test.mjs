@@ -29,7 +29,7 @@ async function readEntry(archive, entry) {
 
 test('published preview chunks keep standalone bundles complete and share suite-owned renderers', async () => {
   const [suiteArchive, planArchive, viewArchive, latexArchive] = await Promise.all([suite, plan, view, latex].map(currentArchive));
-  assert.ok((await stat(suiteArchive)).size <= 3_350_000, 'suite tarball exceeds its Phase 1 size target');
+  assert.ok((await stat(suiteArchive)).size <= 1_642_000, 'suite tarball exceeds its 50% size target');
   const entries = new Map();
   const key = (owner, name) => owner + '/' + name;
   async function readBundle(owner, name, archive, dir = 'package') {

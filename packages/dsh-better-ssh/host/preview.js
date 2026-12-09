@@ -3,7 +3,7 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { authorize, failure, operationId, remoteTarget, sessionKey } from './policy.js';
-import { classifyPreview, preparePreviewFile } from './preview-format.js';
+import { classifyPreview, preparePreviewFile } from './preview-core.js';
 
 const maxCopies = 8;
 const maxTotal = 96 * 1024 * 1024;
@@ -71,10 +71,19 @@ export function createPreviewStore({ config, transfers, run, hasSession, resolve
   const cleanup = new Map();
   const stopped = new AbortController();
   let total = 0;
-  // Start crash recovery on activation. Failure is contained to preview routes.
-  const rootPromise = startCache(cacheDirectory).catch(() => undefined);
-  const timer = setInterval(() => void sweep(), 20_000);
-  timer.unref();
+  // Lazily start preview cache dir & sweep timer on first preview request (zero startup FS/timer overhead).
+  let rootPromise = null;
+  let timer = null;
+  function ensureCache() {
+    if (!rootPromise) {
+      rootPromise = startCache(cacheDirectory).catch(() => undefined);
+    }
+    if (!timer) {
+      timer = setInterval(() => void sweep(), 20_000);
+      timer.unref();
+    }
+    return rootPromise;
+  }
 
   async function lookupScope(sessionId) {
     if (!resolveScope) return { valid: false, sessionId };
@@ -120,7 +129,7 @@ export function createPreviewStore({ config, transfers, run, hasSession, resolve
   }
 
   async function prepare(key, input, ssh, target, kind, richViewerActive, signal) {
-    const root = await rootPromise;
+    const root = await ensureCache();
     if (!root) throw failure('unavailable');
     const candidates = [...copies.values()].filter(item => item.expiry > clock() && item.key === key);
     if (candidates.length) {
@@ -207,10 +216,13 @@ export function createPreviewStore({ config, transfers, run, hasSession, resolve
     open, leases,
     async close() {
       stopped.abort();
-      clearInterval(timer);
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
       await Promise.allSettled(pending.values());
       await Promise.all([...copies.values()].map(retire));
-      const root = await rootPromise;
+      const root = rootPromise ? await rootPromise : undefined;
       if (root) await remove(root).catch(() => {});
     },
   };

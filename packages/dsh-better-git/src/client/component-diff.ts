@@ -1,13 +1,20 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { GitCommitFileEntry } from '../shared/index.js'
 import { parseUnifiedDiff } from './diff.js'
-import { hunkGaps, langOfPath, pairMods } from './diff-view.js'
+import { DIFF_VIRTUAL_THRESHOLD, DIFF_VIRTUAL_WINDOW_ROWS, hunkGaps, langOfPath, pairMods, type GitHunkGap } from './diff-view.js'
 import { ErrorNotice } from './dialogs.js'
 import { IconBack, IconDiscard, IconMinus, IconNext, IconPlus, IconPrev, IconWrap } from './icons.js'
-import { type DiffPanelProps, computeInlineDiffs, prepareDiffRows, resolvePreparedRows, type DiffGapContext, diffLineRow, gapKey, gapRows } from './component-diff-rows.js'
+import { type DiffPanelProps, computeInlineDiffs, prepareDiffRows, resolvePreparedRow, resolvePreparedRows, type DiffGapContext, diffLineRow, gapKey, gapRows } from './component-diff-rows.js'
 import { h, dom, displayOf, safeMemo } from './component-common.js'
 import { CommitFileSelect, moveActiveIndex } from './component-diff-select.js'
 import { IconButton } from './component-controls.js'
+
+const DIFF_ROW_ESTIMATE_PX = 18
+const DIFF_OVERSCAN_ROWS = 14
+
+type VirtualDiffItem =
+  | { readonly kind: 'row'; readonly index: number }
+  | { readonly kind: 'gap'; readonly gap: GitHunkGap; readonly key: string }
 
 /**
  * Full-loop DiffPanel:
@@ -126,9 +133,53 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
     () => prepareDiffRows(rows, inlineDiffs, lang, t),
     [rows, inlineDiffs, lang, t],
   )
+  const rowContext = useMemo(
+    () => ({ lang, wordWrap, unfolded, onToggleFold, t }),
+    [lang, wordWrap, unfolded, onToggleFold, t],
+  )
+
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null)
+  const scrollRafRef = useRef(0)
+  const [viewport, setViewport] = useState({ scrollTop: 0, height: 600 })
+
+  useEffect(() => {
+    setViewport((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }))
+    if (scrollBodyRef.current) scrollBodyRef.current.scrollTop = 0
+  }, [diff.path, diff.commit])
+
+  useEffect(
+    () => () => {
+      if (scrollRafRef.current !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafRef.current)
+      }
+    },
+    [],
+  )
+
+  const handleDiffScroll = useCallback((event: { currentTarget: HTMLDivElement }): void => {
+    const el = event.currentTarget
+    if (scrollRafRef.current !== 0) return
+    const flush = (): void => {
+      scrollRafRef.current = 0
+      const nextTop = el.scrollTop
+      const nextH = el.clientHeight || 600
+      setViewport((prev) =>
+        Math.abs(prev.scrollTop - nextTop) < DIFF_ROW_ESTIMATE_PX && prev.height === nextH
+          ? prev
+          : { scrollTop: nextTop, height: nextH },
+      )
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      scrollRafRef.current = requestAnimationFrame(flush)
+    } else {
+      flush()
+    }
+  }, [])
+
+  const useVirtual = !wordWrap && preparedRows.length > DIFF_VIRTUAL_THRESHOLD
   const rendered = useMemo(
-    () => resolvePreparedRows(preparedRows, { lang, wordWrap, unfolded, onToggleFold, t }),
-    [preparedRows, lang, wordWrap, unfolded, onToggleFold, t],
+    () => (useVirtual ? [] : resolvePreparedRows(preparedRows, rowContext)),
+    [useVirtual, preparedRows, rowContext],
   )
   const gapContext: DiffGapContext = {
     t,
@@ -143,9 +194,26 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
   // Collapse leading file-header `meta` rows (`diff --git`, `index`, `---`, `+++`)
   // into a closed `<details>` summary so code hunks appear immediately at line 1.
   let leadingMetaCount = 0
-  while (leadingMetaCount < rendered.length && rendered[leadingMetaCount]?.kind === 'meta') {
+  while (leadingMetaCount < preparedRows.length && preparedRows[leadingMetaCount]?.kind === 'meta') {
     leadingMetaCount += 1
   }
+
+  const virtualItems = useMemo<readonly VirtualDiffItem[]>(() => {
+    if (!useVirtual) return []
+    const items: VirtualDiffItem[] = []
+    let cursorIdx = leadingMetaCount
+    for (const entry of ordered) {
+      for (let i = cursorIdx; i < entry.at; i += 1) {
+        items.push({ kind: 'row', index: i })
+      }
+      items.push({ kind: 'gap', gap: entry.gap, key: gapKey(rev ?? '', diff.path, entry.gap) })
+      cursorIdx = entry.at
+    }
+    for (let i = cursorIdx; i < preparedRows.length; i += 1) {
+      items.push({ kind: 'row', index: i })
+    }
+    return items
+  }, [useVirtual, leadingMetaCount, ordered, preparedRows.length, rev, diff.path])
 
   const pushHunkBlocks = (target: ReactNode[], startIdx: number, endIdx: number): void => {
     if (startIdx >= endIdx) return
@@ -173,25 +241,59 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
 
   const body: ReactNode[] = []
   if (leadingMetaCount > 0) {
+    const metaNodes: ReactNode[] = []
+    for (let i = 0; i < leadingMetaCount; i += 1) {
+      const item = preparedRows[i]
+      if (item !== undefined) metaNodes.push(diffLineRow(resolvePreparedRow(item, rowContext)))
+    }
     body.push(
       dom(
         'details',
         { className: 'git-scm-diff-meta-details', key: 'meta-header' },
         dom('summary', {}, t('diff.metaSummary', { count: leadingMetaCount })),
-        rendered.slice(0, leadingMetaCount).map(diffLineRow),
+        metaNodes,
       ),
     )
   }
 
-  let cursor = leadingMetaCount
-  for (const entry of ordered) {
-    const { gap, at } = entry
-    const key = gapKey(rev ?? '', diff.path, gap)
-    pushHunkBlocks(body, cursor, at)
-    body.push(...gapRows(gap, key, gapContext))
-    cursor = at
+  if (useVirtual) {
+    const total = virtualItems.length
+    const visibleCount = Math.max(DIFF_VIRTUAL_WINDOW_ROWS - DIFF_OVERSCAN_ROWS * 2, Math.ceil(viewport.height / DIFF_ROW_ESTIMATE_PX))
+    const start = Math.max(0, Math.floor(viewport.scrollTop / DIFF_ROW_ESTIMATE_PX) - DIFF_OVERSCAN_ROWS)
+    const end = Math.min(total, start + visibleCount + DIFF_OVERSCAN_ROWS * 2)
+    const topPx = start * DIFF_ROW_ESTIMATE_PX
+    const bottomPx = Math.max(0, (total - end) * DIFF_ROW_ESTIMATE_PX)
+    if (topPx > 0) {
+      body.push(dom('div', { key: 'vtop', 'aria-hidden': 'true', style: { height: `${String(topPx)}px` } }))
+    }
+    const sliceNodes: ReactNode[] = []
+    for (let i = start; i < end; i += 1) {
+      const vItem = virtualItems[i]
+      if (vItem === undefined) continue
+      if (vItem.kind === 'gap') {
+        sliceNodes.push(...gapRows(vItem.gap, vItem.key, gapContext))
+      } else {
+        const prepared = preparedRows[vItem.index]
+        if (prepared !== undefined) {
+          sliceNodes.push(diffLineRow(resolvePreparedRow(prepared, rowContext)))
+        }
+      }
+    }
+    body.push(dom('div', { className: 'git-scm-hunk', key: 'virtual-window' }, sliceNodes))
+    if (bottomPx > 0) {
+      body.push(dom('div', { key: 'vbot', 'aria-hidden': 'true', style: { height: `${String(bottomPx)}px` } }))
+    }
+  } else {
+    let cursor = leadingMetaCount
+    for (const entry of ordered) {
+      const { gap, at } = entry
+      const key = gapKey(rev ?? '', diff.path, gap)
+      pushHunkBlocks(body, cursor, at)
+      body.push(...gapRows(gap, key, gapContext))
+      cursor = at
+    }
+    pushHunkBlocks(body, cursor, rendered.length)
   }
-  pushHunkBlocks(body, cursor, rendered.length)
 
   const actionBusy = props.busy === true
 
@@ -277,7 +379,11 @@ export function DiffPanel(props: DiffPanelProps): ReactNode {
     ),
     dom(
       'div',
-      { className: 'git-scm-diff-body' },
+      {
+        className: 'git-scm-diff-body',
+        ref: scrollBodyRef,
+        onScroll: useVirtual ? handleDiffScroll : undefined,
+      },
       diff.phase === 'failed' ? h(ErrorNotice, { display: displayOf(diff.error), t }) : null,
       notice === null ? null : dom('div', { className: 'git-scm-notice' }, notice),
       truncated ? dom('div', { className: 'git-scm-notice' }, t('diff.truncated')) : null,

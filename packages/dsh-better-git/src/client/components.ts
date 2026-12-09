@@ -7,7 +7,7 @@
  * @module @local/dsh-git-scm/client/components
  */
 
-import { useCallback, useEffect, useMemo, useState, type FunctionComponent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FunctionComponent, type ReactNode } from 'react'
 import type { GitCommitFileEntry, GitRepositorySnapshot, GitResetMode } from '../shared/index.js'
 import { HistoryView, OutputDock, OutputView, RefsView, ViewSwitch, type GitScmBrowseTranslate } from './browse.js'
 import { areaDiffEntries, branchLabel, canDiscard, changeCount, discardablePaths } from './changes.js'
@@ -116,10 +116,6 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
     ensureGitScmStyles()
   }, [])
 
-  useEffect(() => {
-    if (store.getSnapshot().loaded) store.refresh()
-  }, [store])
-
   const [discard, setDiscard] = useState<GitScmDiscardRequest | null>(null)
   const [initTarget, setInitTarget] = useState<{ store: GitScmStore; root: string } | null>(null)
   const initMatches =
@@ -191,8 +187,77 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
     }
   }, [pullPending, pullTargetMatches])
 
-  const repoIdOf = (): string | null => (selected === null ? null : selected.repoId)
+  const selectedRepoIdRef = useRef<string | null>(null)
+  selectedRepoIdRef.current = selected === null ? null : selected.repoId
+  const repoIdOf = useCallback((): string | null => selectedRepoIdRef.current, [])
   const branchOptions = useMemo(() => branchFilterNames(browse.refs), [browse.refs])
+
+  const onHistorySort = useCallback((sort: Parameters<GitScmStore['setFilters']>[0]['sort']) => {
+    if (sort !== undefined) store.setFilters({ sort })
+  }, [store])
+  const onHistoryDirection = useCallback((direction: Parameters<GitScmStore['setFilters']>[0]['direction']) => {
+    if (direction !== undefined) store.setFilters({ direction })
+  }, [store])
+  const onHistorySearch = useCallback((search: string) => {
+    store.setFilters({ search })
+  }, [store])
+  const onHistoryAuthor = useCallback((author: string) => {
+    store.setFilters({ author })
+  }, [store])
+  const onHistoryBranch = useCallback((branch: string) => {
+    store.setFilters({ branch })
+  }, [store])
+  const onHistoryClearFilters = useCallback(() => {
+    store.setFilters({ search: '', author: '', branch: '' })
+  }, [store])
+  const onHistoryToggleCommit = useCallback((hash: string) => {
+    store.toggleCommit(hash)
+  }, [store])
+  const onHistoryLoadMore = useCallback(() => {
+    store.loadMoreCommits()
+  }, [store])
+  const onHistoryRetry = useCallback(() => {
+    store.refreshBrowse()
+  }, [store])
+  const onHistoryFileListing = useCallback((listing: Parameters<GitScmStore['setFileListing']>[0]) => {
+    store.setFileListing(listing)
+  }, [store])
+  const onHistoryToggleFiles = useCallback(() => {
+    store.toggleCommitFiles()
+  }, [store])
+  const onHistoryToggleCommitDir = useCallback((path: string) => {
+    store.toggleCommitDir(path)
+  }, [store])
+  const onHistoryRetryFiles = useCallback((hash: string) => {
+    store.retryCommitFiles(hash)
+  }, [store])
+  const onHistoryRevert = useCallback((commit: { readonly hash: string; readonly subject: string; readonly parents: readonly string[] }) => {
+    const repoId = selectedRepoIdRef.current
+    if (repoId === null) return
+    setPending({
+      kind: 'revert',
+      repoId,
+      hash: commit.hash,
+      subject: commit.subject,
+      merge: commit.parents.length > 1,
+    })
+  }, [])
+  const onHistoryReset = useCallback((commit: { readonly hash: string; readonly subject: string }) => {
+    const repoId = selectedRepoIdRef.current
+    if (repoId === null) return
+    setPending({
+      kind: 'reset',
+      repoId,
+      hash: commit.hash,
+      subject: commit.subject,
+      mode: 'mixed',
+    })
+  }, [])
+  const onHistoryOpenCommitFile = useCallback((commit: { readonly hash: string }, entry: { readonly path: string }) => {
+    const repoId = selectedRepoIdRef.current
+    if (repoId === null) return
+    store.openCommitDiff(repoId, commit.hash, entry.path)
+  }, [store])
 
   const onConfirmRevert = useCallback(() => {
     setPending((held) => {
@@ -345,72 +410,22 @@ const GitScmPanelBody: FunctionComponent<GitScmPanelProps> = (props) => {
         t: translate,
         browse,
         branchOptions,
-        onSort: (sort) => {
-          store.setFilters({ sort })
-        },
-        onDirection: (direction) => {
-          store.setFilters({ direction })
-        },
-        onSearch: (search) => {
-          store.setFilters({ search })
-        },
-        onAuthor: (author) => {
-          store.setFilters({ author })
-        },
-        onBranch: (branch) => {
-          store.setFilters({ branch })
-        },
-        onClearFilters: () => {
-          store.setFilters({ search: '', author: '', branch: '' })
-        },
-        onToggleCommit: (hash) => {
-          store.toggleCommit(hash)
-        },
-        onLoadMore: () => {
-          store.loadMoreCommits()
-        },
-        onRevert: (commit) => {
-          const repoId = repoIdOf()
-          if (repoId === null) return
-          setPending({
-            kind: 'revert',
-            repoId,
-            hash: commit.hash,
-            subject: commit.subject,
-            merge: commit.parents.length > 1,
-          })
-        },
-        onReset: (commit) => {
-          const repoId = repoIdOf()
-          if (repoId === null) return
-          setPending({
-            kind: 'reset',
-            repoId,
-            hash: commit.hash,
-            subject: commit.subject,
-            mode: 'mixed',
-          })
-        },
-        onRetry: () => {
-          store.refreshBrowse()
-        },
-        onOpenCommitFile: (commit, entry) => {
-          const repoId = repoIdOf()
-          if (repoId === null) return
-          store.openCommitDiff(repoId, commit.hash, entry.path)
-        },
-        onFileListing: (listing) => {
-          store.setFileListing(listing)
-        },
-        onToggleFiles: () => {
-          store.toggleCommitFiles()
-        },
-        onToggleCommitDir: (path) => {
-          store.toggleCommitDir(path)
-        },
-        onRetryFiles: (hash) => {
-          store.retryCommitFiles(hash)
-        },
+        onSort: onHistorySort,
+        onDirection: onHistoryDirection,
+        onSearch: onHistorySearch,
+        onAuthor: onHistoryAuthor,
+        onBranch: onHistoryBranch,
+        onClearFilters: onHistoryClearFilters,
+        onToggleCommit: onHistoryToggleCommit,
+        onLoadMore: onHistoryLoadMore,
+        onRevert: onHistoryRevert,
+        onReset: onHistoryReset,
+        onRetry: onHistoryRetry,
+        onOpenCommitFile: onHistoryOpenCommitFile,
+        onFileListing: onHistoryFileListing,
+        onToggleFiles: onHistoryToggleFiles,
+        onToggleCommitDir: onHistoryToggleCommitDir,
+        onRetryFiles: onHistoryRetryFiles,
       })
     }
     if (browse.view === 'refs') {

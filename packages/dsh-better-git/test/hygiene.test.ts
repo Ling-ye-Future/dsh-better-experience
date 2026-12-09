@@ -57,7 +57,7 @@ test('no runtime source imports a DSH UI primitive path', () => {
 test('only the client half binds DSH sidebar and slot services', () => {
   const offenders = sourceFiles().filter((file) => {
     const posix = relative(root, file).split(sep).join('/')
-    if (posix.startsWith('src/client/') || posix === 'src/client-entry.ts') return false
+    if (posix.startsWith('src/client/') || posix === 'src/client-entry.ts' || posix === 'src/client-panel-entry.ts') return false
     const text = readFileSync(file, 'utf8')
     return /sidebarRightTabs|sidebar\.right\.pane\.tab/.test(text)
   })
@@ -123,7 +123,7 @@ test('the built Host reaches Host services through Context, not runtime imports'
   assert.ok(manifest.dependencies?.['@deepseek-ai/schemastery'], 'the Host schema must be an installable runtime dependency')
   for (const file of walk(join(root, 'lib'))) {
     if (!file.endsWith('.js')) continue
-    if (file.endsWith(`${sep}client.js`)) continue
+    if (file.endsWith(`${sep}client.js`) || file.endsWith(`${sep}client.panel.js`)) continue
     const text = readFileSync(file, 'utf8')
     // The standalone schema package is explicitly installed, unlike Host services.
     // Exempt just that import at the Host entry point; keep blocking runtime service imports.

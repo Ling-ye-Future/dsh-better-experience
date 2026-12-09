@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -234,16 +235,16 @@ export class RulesStore {
   private async writeDocumentAtomic(nextDoc: RulesDocument): Promise<void> {
     const payload = JSON.stringify(nextDoc, null, 2) + '\n';
     const dir = dirname(this.filePath);
-    mkdirSync(dir, { recursive: true });
+    await mkdir(dir, { recursive: true });
     const suffix = randomBytes(6).toString('hex');
     const tmpPath = `${this.filePath}.tmp-${process.pid}-${Date.now()}-${suffix}`;
     let committed = false;
     try {
-      writeFileSync(tmpPath, payload, 'utf8');
+      await writeFile(tmpPath, payload, 'utf8');
       let lastErr: unknown;
       for (let attempt = 0; attempt < RENAME_MAX_ATTEMPTS; attempt += 1) {
         try {
-          renameSync(tmpPath, this.filePath);
+          await rename(tmpPath, this.filePath);
           committed = true;
           return;
         } catch (err) {
@@ -261,7 +262,7 @@ export class RulesStore {
     } finally {
       if (!committed) {
         try {
-          rmSync(tmpPath, { force: true });
+          await rm(tmpPath, { force: true });
         } catch {
           // Ignore temp file cleanup failure.
         }

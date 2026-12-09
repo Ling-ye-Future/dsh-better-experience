@@ -8,4 +8,7 @@ await buildStandardPlugin({
   pkgRoot,
   hostEntry: 'src/host/index.ts',
   clientEntry: 'src/client/index.tsx',
+  clientChunks: [
+    { entry: 'src/client/panel.tsx', fileName: 'client.panel.js' },
+  ],
 });

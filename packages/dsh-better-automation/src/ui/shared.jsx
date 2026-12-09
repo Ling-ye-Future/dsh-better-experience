@@ -1,9 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  AUTOMATION_ORBIT_MINI_SPEC,
   isDocumentVisible,
   subscribeDocumentVisibility,
 } from '@local/dsh-better-shared/client';
+export { BetterAutomationIcon, BetterAutomationMiniIcon } from './icons.jsx';
 import {
   buildModelOptionGroups,
   decodeRouteValue,
@@ -471,32 +471,6 @@ export function SessionSubbarHeader({
   );
 }
 
-export function BetterAutomationIcon({ size = 16 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="2.2" />
-      <circle cx="17.5" cy="6.5" r="2" />
-      <circle cx="6.5" cy="17.5" r="2" />
-      <path d="M5.2 15.6A7.8 7.8 0 0 1 14.5 4.6" />
-      <path d="m12.2 3.5 2.6 1.2-1.3 2.5" />
-      <path d="M18.8 8.4A7.8 7.8 0 0 1 9.5 19.4" />
-      <path d="m11.8 20.5-2.6-1.2 1.3-2.5" />
-    </svg>
-  );
-}
-
-export function BetterAutomationMiniIcon({ size = 13 }) {
-  const { core, satA, satB, orbitPath } = AUTOMATION_ORBIT_MINI_SPEC;
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx={core.cx} cy={core.cy} r={core.r} />
-      <circle cx={satA.cx} cy={satA.cy} r={satA.r} />
-      <circle cx={satB.cx} cy={satB.cy} r={satB.r} />
-      <path d={orbitPath} />
-    </svg>
-  );
-}
-
 export function AlarmClockMiniIcon({ size = 13 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -725,9 +699,173 @@ const MemoStructuredMessageText = memo(function MemoStructuredMessageText({ text
   return renderStructuredMessageText(text);
 });
 
+const EMPTY_STREAM_LIST = [];
+
+export function createDebateStreamStore() {
+  let map = {};
+  let version = 0;
+  const cacheByDebate = new Map();
+  const listeners = new Set();
+
+  const notify = () => {
+    version += 1;
+    cacheByDebate.clear();
+    for (const cb of listeners) cb();
+  };
+
+  return {
+    subscribe(cb) {
+      listeners.add(cb);
+      return () => { listeners.delete(cb); };
+    },
+    getVersion() {
+      return version;
+    },
+    getForDebate(debateId) {
+      if (!debateId) return EMPTY_STREAM_LIST;
+      const hit = cacheByDebate.get(debateId);
+      if (hit !== undefined) return hit;
+      const list = [];
+      for (const entry of Object.values(map)) {
+        if (entry && entry.debateId === debateId) list.push(entry);
+      }
+      const res = list.length > 0 ? list : EMPTY_STREAM_LIST;
+      cacheByDebate.set(debateId, res);
+      return res;
+    },
+    hasKey(key) {
+      return Boolean(map[key]);
+    },
+    upsert(streamKey, payload) {
+      const existing = map[streamKey];
+      const sameTemp = Boolean(
+        existing
+        && (!payload.tempMessageId || !existing.tempMessageId || existing.tempMessageId === payload.tempMessageId),
+      );
+      const nextText = typeof payload.delta === 'string'
+        ? `${sameTemp ? (existing?.text || '') : ''}${payload.delta}`
+        : (typeof payload.text === 'string' ? payload.text : (sameTemp ? (existing?.text || '') : ''));
+      map = { ...map, [streamKey]: { ...payload, text: nextText } };
+      notify();
+    },
+    deleteKeys(keys) {
+      let changed = false;
+      for (const k of keys) {
+        if (k && map[k]) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return;
+      const next = { ...map };
+      for (const k of keys) {
+        if (k) delete next[k];
+      }
+      map = next;
+      notify();
+    },
+    clearDebate(debateId) {
+      let changed = false;
+      const next = {};
+      for (const [k, v] of Object.entries(map)) {
+        if (v?.debateId && v.debateId !== debateId) {
+          next[k] = v;
+        } else {
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      map = next;
+      notify();
+    },
+    clearAll() {
+      if (Object.keys(map).length === 0) return;
+      map = {};
+      notify();
+    },
+  };
+}
+
+const LiveStreamAndActivity = memo(function LiveStreamAndActivity({
+  t,
+  debateId = '',
+  streamStore = null,
+  fallbackStreamingEntries = EMPTY_STREAM_LIST,
+  activityEntries = EMPTY_STREAM_LIST,
+  participantById,
+  isAutoThread,
+  isTimerPatrol,
+  feedRef,
+}) {
+  const subscribedStreams = useSyncExternalStore(
+    streamStore ? streamStore.subscribe : () => () => { /* noop */ },
+    () => (streamStore ? streamStore.getForDebate(debateId) : EMPTY_STREAM_LIST),
+    () => EMPTY_STREAM_LIST,
+  );
+  const streamingEntries = streamStore ? subscribedStreams : fallbackStreamingEntries;
+  const activeStreamRoles = useMemo(() => {
+    if (streamingEntries.length === 0) return null;
+    const set = new Set();
+    for (const s of streamingEntries) {
+      if (s?.roleId) set.add(s.roleId);
+    }
+    return set;
+  }, [streamingEntries]);
+
+  useEffect(() => {
+    if (streamingEntries.length === 0) return;
+    const el = feedRef?.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (dist < 140) el.scrollTop = el.scrollHeight;
+  }, [streamingEntries, feedRef]);
+
+  return (
+    <>
+      {streamingEntries.map((stream) => {
+        const participant = participantById.get(stream.roleId);
+        const avatarText = normalizeMiniAvatarText(
+          stream.roleAvatar || participant?.avatar,
+          stream.roleName || stream.roleId,
+        );
+        const isSkeptic = !isAutoThread && Boolean(participant?.isSkeptic || stream.roleId === 'skeptic');
+        const isLinkedSeat = !isAutoThread && Boolean(participant?.linkedSessionId);
+        const streamAccent = isAutoThread ? 'primary' : (isSkeptic ? 'warn' : isLinkedSeat ? 'primary' : 'neutral');
+        return (
+          <div key={stream.tempMessageId || stream.roleId} className="dad-thread-item dad-msg-card" data-accent={streamAccent}>
+            <div className="dad-thread-head dad-msg-card-head">
+              <div className="dad-row-nowrap">
+                <span className="dad-mini-avatar" data-skeptic={String(isSkeptic)}>
+                  {isTimerPatrol ? <AlarmClockMiniIcon size={12} /> : avatarText}
+                </span>
+                <strong className="dad-label">{stream.roleName}</strong>
+                <span className="dad-msg-tag">{t('speakingSuffix')}</span>
+              </div>
+            </div>
+            <div className="dad-thread-body dad-msg-card-body">
+              <div className="dad-msg-text" style={{ whiteSpace: 'pre-wrap' }}>{stream.text}</div>
+            </div>
+          </div>
+        );
+      })}
+
+      {activityEntries.map((act) => {
+        if (activeStreamRoles?.has(act.roleId)) return null;
+        return (
+          <div key={act.roleId} className="dad-sys-line">
+            <span>{act.roleName} {act.detail}</span>
+          </div>
+        );
+      })}
+    </>
+  );
+});
+
 export function MessageThreadFeed({
   t,
   sessionId = '',
+  debateId = '',
+  streamStore = null,
   introText = '',
   messages = [],
   participants = [],
@@ -1039,38 +1177,17 @@ export function MessageThreadFeed({
         );
       })}
 
-      {streamingEntries.map((stream) => {
-        const participant = participantById.get(stream.roleId);
-        const avatarText = normalizeMiniAvatarText(
-          stream.roleAvatar || participant?.avatar,
-          stream.roleName || stream.roleId,
-        );
-        const isSkeptic = !isAutoThread && Boolean(participant?.isSkeptic || stream.roleId === 'skeptic');
-        const isLinkedSeat = !isAutoThread && Boolean(participant?.linkedSessionId);
-        const streamAccent = isAutoThread ? 'primary' : (isSkeptic ? 'warn' : isLinkedSeat ? 'primary' : 'neutral');
-        return (
-          <div key={stream.tempMessageId || stream.roleId} className="dad-thread-item dad-msg-card" data-accent={streamAccent}>
-            <div className="dad-thread-head dad-msg-card-head">
-              <div className="dad-row-nowrap">
-                <span className="dad-mini-avatar" data-skeptic={String(isSkeptic)}>
-                  {isTimerPatrol ? <AlarmClockMiniIcon size={12} /> : avatarText}
-                </span>
-                <strong className="dad-label">{stream.roleName}</strong>
-                <span className="dad-msg-tag">{t('speakingSuffix')}</span>
-              </div>
-            </div>
-            <div className="dad-thread-body dad-msg-card-body">
-              <div className="dad-msg-text">{renderStructuredMessageText(stream.text)}</div>
-            </div>
-          </div>
-        );
-      })}
-
-      {activityEntries.map(act => (
-        <div key={act.roleId} className="dad-sys-line">
-          <span>{act.roleName} {act.detail}</span>
-        </div>
-      ))}
+      <LiveStreamAndActivity
+        t={t}
+        debateId={debateId}
+        streamStore={streamStore}
+        fallbackStreamingEntries={streamingEntries}
+        activityEntries={activityEntries}
+        participantById={participantById}
+        isAutoThread={isAutoThread}
+        isTimerPatrol={isTimerPatrol}
+        feedRef={feedRef}
+      />
     </div>
   );
 }

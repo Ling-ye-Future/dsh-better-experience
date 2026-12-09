@@ -18,18 +18,10 @@
     "#lib/*": "./lib/*"
   },
   "exports": {
-    ".": {
-      "types": "./lib/index.d.ts",
-      "default": "./lib/index.js"
-    },
-    "./client": {
-      "types": "./lib/client-entry.d.ts",
-      "default": "./lib/client.js"
-    },
-    "./shared": {
-      "types": "./lib/shared/index.d.ts",
-      "default": "./lib/shared/index.js"
-    },
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./client/panel": "./lib/client.panel.js",
+    "./shared": "./lib/shared/index.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
@@ -52,15 +44,9 @@
   },
   "files": [
     "lib/index.js",
-    "lib/index.d.ts",
-    "lib/service.js",
-    "lib/service.d.ts",
+    "lib/shared/index.js",
     "lib/client.js",
-    "lib/client-entry.d.ts",
-    "lib/host/**/*.js",
-    "lib/host/**/*.d.ts",
-    "lib/shared/**/*.js",
-    "lib/shared/**/*.d.ts",
+    "lib/client.panel.js",
     "locale/*.json",
     "icon.svg",
     "cordis.patch.yml",

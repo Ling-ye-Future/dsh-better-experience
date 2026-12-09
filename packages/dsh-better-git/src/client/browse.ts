@@ -1026,34 +1026,109 @@ export function HistoryView(props: HistoryViewProps): ReactNode {
     ),
   )
 
-  const rows = visible.map((commit, index) =>
-    h(MemoCommitRow, {
-      key: commit.hash,
-      t,
-      commit,
-      graphRow: layout.rows[index],
-      lanes: layout.lanes,
-      graph,
-      now,
-      expanded: browse.expandedCommits[commit.hash] === true,
-      selected: browse.selectedCommit === commit.hash,
-      commitFiles: browse.commitFiles[commit.hash] ?? null,
-      fileListing: browse.fileListing,
-      filesCollapsed: browse.filesCollapsed,
-      collapsedDirs,
-      onFileListing: props.onFileListing,
-      onToggleFiles: props.onToggleFiles,
-      onToggleCommitDir: props.onToggleCommitDir,
-      onOpenCommitFile: props.onOpenCommitFile,
-      onRetryFiles: props.onRetryFiles,
-      resettable:
-        (browse.filters.branch === '' || browse.filters.branch === GIT_LOG_HEAD_REF) &&
-        commit.onCurrentBranch !== false,
-      onRevert: props.onRevert,
-      onReset: props.onReset,
-      onToggleCommit: props.onToggleCommit,
-    }),
+  const logListRef = useRef<HTMLUListElement | null>(null)
+  const [logScroll, setLogScroll] = useState({ scrollTop: 0, height: 600 })
+  const hasExpandedCommit = useMemo(
+    () => visible.some((commit) => browse.expandedCommits[commit.hash] === true),
+    [visible, browse.expandedCommits],
   )
+  const virtualizeLog = visible.length > 120 && !hasExpandedCommit
+
+  useEffect(() => {
+    if (!virtualizeLog) return
+    const listEl = logListRef.current
+    if (!listEl) return
+    let scroller: HTMLElement | null = listEl.parentElement
+    while (scroller && scroller !== document.body) {
+      const ov = typeof getComputedStyle === 'function' ? getComputedStyle(scroller).overflowY : ''
+      if (ov === 'auto' || ov === 'scroll') break
+      scroller = scroller.parentElement
+    }
+    if (!scroller) return
+    let raf = 0
+    const update = (): void => {
+      raf = 0
+      const listOffset = listEl.offsetTop
+      const nextTop = Math.max(0, scroller.scrollTop - listOffset)
+      const nextH = scroller.clientHeight || 600
+      setLogScroll((prev) =>
+        Math.abs(prev.scrollTop - nextTop) < 36 && prev.height === nextH
+          ? prev
+          : { scrollTop: nextTop, height: nextH },
+      )
+    }
+    const onScroll = (): void => {
+      if (raf !== 0) return
+      raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(update) : (update(), 0)
+    }
+    update()
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      scroller.removeEventListener('scroll', onScroll)
+      if (raf !== 0 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+    }
+  }, [virtualizeLog])
+
+  const COMMIT_ROW_PX = 46
+  const COMMIT_OVERSCAN = 10
+  const logStart = virtualizeLog
+    ? Math.max(0, Math.floor(logScroll.scrollTop / COMMIT_ROW_PX) - COMMIT_OVERSCAN)
+    : 0
+  const logEnd = virtualizeLog
+    ? Math.min(visible.length, logStart + Math.ceil(logScroll.height / COMMIT_ROW_PX) + COMMIT_OVERSCAN * 2)
+    : visible.length
+
+  const rows: ReactNode[] = []
+  if (virtualizeLog && logStart > 0) {
+    rows.push(
+      dom('li', {
+        key: '__vtop__',
+        'aria-hidden': 'true',
+        style: { height: `${String(logStart * COMMIT_ROW_PX)}px`, listStyle: 'none' },
+      }),
+    )
+  }
+  for (let index = logStart; index < logEnd; index += 1) {
+    const commit = visible[index]
+    if (commit === undefined) continue
+    rows.push(
+      h(MemoCommitRow, {
+        key: commit.hash,
+        t,
+        commit,
+        graphRow: layout.rows[index],
+        lanes: layout.lanes,
+        graph,
+        now,
+        expanded: browse.expandedCommits[commit.hash] === true,
+        selected: browse.selectedCommit === commit.hash,
+        commitFiles: browse.commitFiles[commit.hash] ?? null,
+        fileListing: browse.fileListing,
+        filesCollapsed: browse.filesCollapsed,
+        collapsedDirs,
+        onFileListing: props.onFileListing,
+        onToggleFiles: props.onToggleFiles,
+        onToggleCommitDir: props.onToggleCommitDir,
+        onOpenCommitFile: props.onOpenCommitFile,
+        onRetryFiles: props.onRetryFiles,
+        resettable:
+          (browse.filters.branch === '' || browse.filters.branch === GIT_LOG_HEAD_REF) &&
+          commit.onCurrentBranch !== false,
+        onRevert: props.onRevert,
+        onReset: props.onReset,
+        onToggleCommit: props.onToggleCommit,
+      }),
+    )
+  }
+  if (virtualizeLog && logEnd < visible.length) {
+    rows.push(
+      dom('li', {
+        key: '__vbot__',
+        'aria-hidden': 'true',
+        style: { height: `${String((visible.length - logEnd) * COMMIT_ROW_PX)}px`, listStyle: 'none' },
+      }),
+    )
+  }
 
   const more = browse.historyNextSkip !== null
   const isServerFiltered = Boolean(browse.filters.search.trim() || browse.filters.author.trim() || browse.filters.branch)
@@ -1094,7 +1169,7 @@ export function HistoryView(props: HistoryViewProps): ReactNode {
     )
   } else {
     body.push(
-      dom('ul', { className: 'git-scm-log', key: 'rows', 'aria-label': t('view.history') }, rows),
+      dom('ul', { className: 'git-scm-log', key: 'rows', ref: logListRef, 'aria-label': t('view.history') }, rows),
     )
   }
   if (!graph && visible.length > 0) {

@@ -49,7 +49,7 @@
  * @module @local/dsh-git-scm/client
  */
 
-import { createElement } from 'react'
+import { createElement, useEffect, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 
 import {
@@ -58,17 +58,90 @@ import {
   asBetterSidebarService,
   hasFeature,
 } from './client/better-sidebar.js'
-import {
-  GitScmPanel,
-  GitScmTitle,
-  resetSessionStores,
-  sessionChangeCount,
-  type GitScmPanelProps,
-  type GitScmUseTabInfo,
-} from './client/components.js'
+import type { GitScmPanelProps, GitScmUseTabInfo } from './client/components.js'
 import { IconBranch } from './client/icons.js'
 import { dictionaries } from './client/locales.js'
 import { GIT_SCM_LOCALE_NS, GIT_SCM_TAB_ID, GIT_SCM_TAB_KIND } from './shared/index.js'
+
+interface GitPanelChunk {
+  readonly GitScmPanel: (props: GitScmPanelProps) => ReturnType<typeof createElement>
+  readonly GitScmTitle?: (props: { t?: (k: string) => string }) => ReturnType<typeof createElement>
+  readonly resetSessionStores?: () => void
+  readonly sessionChangeCount?: (sessionId: string) => number | null
+}
+
+declare const __dshLoadChunk: ((spec: string) => Promise<unknown>) | undefined
+
+const HOOKS_KEY = '__DSH_BETTER_GIT_PANEL_HOOKS__'
+let cachedPanel: GitPanelChunk | null = null
+let inflightPanel: Promise<GitPanelChunk | null> | null = null
+
+function loadGitPanelChunk(): Promise<GitPanelChunk | null> {
+  if (cachedPanel) return Promise.resolve(cachedPanel)
+  if (inflightPanel) return inflightPanel
+  const loader = typeof __dshLoadChunk === 'function' ? __dshLoadChunk : undefined
+  if (!loader) return Promise.resolve(null)
+  inflightPanel = Promise.resolve()
+    .then(() => loader('./client.panel.js'))
+    .then((mod) => {
+      const panel = mod as GitPanelChunk | null
+      if (panel && typeof panel.GitScmPanel === 'function') {
+        cachedPanel = panel
+        return panel
+      }
+      return null
+    })
+    .catch(() => null)
+    .finally(() => {
+      inflightPanel = null
+    })
+  return inflightPanel
+}
+
+function readHooks(): { resetSessionStores?: () => void; sessionChangeCount?: (id: string) => number | null } | undefined {
+  if (cachedPanel) return cachedPanel
+  const host = typeof globalThis !== 'undefined' ? (globalThis as Record<string, unknown>) : undefined
+  return host?.[HOOKS_KEY] as { resetSessionStores?: () => void; sessionChangeCount?: (id: string) => number | null } | undefined
+}
+
+function resetSessionStores(): void {
+  readHooks()?.resetSessionStores?.()
+}
+
+function sessionChangeCount(sessionId: string): number | null {
+  return readHooks()?.sessionChangeCount?.(sessionId) ?? null
+}
+
+function GitScmPanel(props: GitScmPanelProps): ReturnType<typeof createElement> {
+  const [panel, setPanel] = useState<GitPanelChunk | null>(() => cachedPanel)
+  useEffect(() => {
+    if (panel) return undefined
+    let cancelled = false
+    void loadGitPanelChunk().then((loaded) => {
+      if (!cancelled && loaded) setPanel(loaded)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [panel])
+  if (!panel) {
+    return createElement(
+      'div',
+      { style: { padding: '14px', opacity: 0.7, fontSize: '12px' } },
+      typeof props.t === 'function' ? props.t('title') : 'Source Control',
+    )
+  }
+  return createElement(panel.GitScmPanel, props)
+}
+
+function GitScmTitle(props: { t?: (k: string) => string }): ReturnType<typeof createElement> {
+  return createElement(
+    'span',
+    { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+    createElement(IconBranch, { size: 14 }),
+    createElement('span', null, typeof props.t === 'function' ? props.t('title') : 'Source Control'),
+  )
+}
 
 /**
  * The page kind this type owns in the sidebar tab system.

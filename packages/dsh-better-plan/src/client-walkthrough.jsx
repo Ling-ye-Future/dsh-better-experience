@@ -252,7 +252,7 @@ function WalkthroughBody({ enabled, active, linkedPlan, viewPlan, onOpenPlan, on
           markdown={markdown}
           visible
           openFile={onOpenLink}
-          scrollToFragment={() => false}
+          scrollToFragment={NOOP_SCROLL_TO_FRAGMENT}
           workspaceCwd={workspaceCwd}
           codeLabels={labels.codeLabels}
           mermaidLabels={labels.mermaidLabels}
@@ -265,6 +265,8 @@ function WalkthroughBody({ enabled, active, linkedPlan, viewPlan, onOpenPlan, on
     </div>
   );
 }
+
+const NOOP_SCROLL_TO_FRAGMENT = () => false;
 
 function buildWorkspaceLinkOpener(betterSidebar, sessionId, createFileOpener) {
   if (!sessionId || typeof betterSidebar?.openFile !== 'function') {

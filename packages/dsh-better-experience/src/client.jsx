@@ -1,14 +1,40 @@
+import { useEffect, useState } from 'react';
 import { buildRemoteCommandExecutor, readClientService, resolveComposerSessionId } from '@local/dsh-better-shared/client';
-import { createPreviewChunkLoaders } from '@local/dsh-better-shared/chunk-loader';
+import { createChunkLoader, createPreviewChunkLoaders } from '@local/dsh-better-shared/chunk-loader';
 import en from '../locale/en.json';
 import zh from '../locale/zh.json';
 import { SuiteComposerHub } from './SuiteComposerHub.jsx';
-import { SuiteSettingsSection } from './SuiteSettingsSection.jsx';
 import { mountSuiteStatusStore } from './suite-status-store.js';
 import { PLUGIN_ID, createTranslator } from './suite-ui.js';
 
+const loadSettingsChunk = createChunkLoader(
+  './client.settings.js',
+  chunk => typeof chunk?.SuiteSettingsSection === 'function',
+  typeof __dshLoadChunk === 'function' ? __dshLoadChunk : undefined,
+);
+
+export function SuiteSettingsSection(props) {
+  const cached = loadSettingsChunk.getCached();
+  const [mod, setMod] = useState(cached);
+  useEffect(() => {
+    if (cached) return undefined;
+    let cancelled = false;
+    loadSettingsChunk().then(
+      loaded => { if (!cancelled) setMod(loaded); },
+      () => { /* fallback handled by loading shell */ },
+    );
+    return () => { cancelled = true; };
+  }, [cached]);
+  const chunk = cached ?? mod;
+  if (!chunk) {
+    return <div className="dbe-settings" style={{ padding: 14, opacity: 0.7 }}>{props.t?.('loading') ?? 'Loading...'}</div>;
+  }
+  const Comp = chunk.SuiteSettingsSection;
+  return <Comp {...props} />;
+}
+
 export { effectiveProjectionActive } from '@local/dsh-better-shared/client';
-export { SuiteComposerHub, SuiteSettingsSection };
+export { SuiteComposerHub };
 export {
   refreshModuleConfig,
   refreshSuiteStatus,

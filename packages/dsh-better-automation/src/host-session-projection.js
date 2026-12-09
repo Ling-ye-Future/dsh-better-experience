@@ -314,7 +314,15 @@ class SessionLineageTracker {
   #hydrateFromLiveSession(node, liveSession) {
     if (!node || !liveSession) return;
     const events = typeof liveSession.snapshotEvents === 'function' ? liveSession.snapshotEvents() : [];
-    if (events.length > 0) {
+    const len = events.length;
+    if (len > 0) {
+      const tail = events[len - 1];
+      if (node._hydratedLen === len && node._hydratedTail === tail && node._hydratedSession === liveSession) {
+        return;
+      }
+      node._hydratedLen = len;
+      node._hydratedTail = tail;
+      node._hydratedSession = liveSession;
       if (node.origin === 'subagent' && !node.isSidechat && detectSidechatEvents(events)) {
         node.isSidechat = true;
         node.title = stripSidechatPrefix(node.title);

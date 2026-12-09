@@ -46,7 +46,6 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
   const [viewport, setViewport] = useState({ x: 0, y: 0, scale: 1 });
   const [isPanning, setIsPanning] = useState(false);
   const [draggingNodeId, setDraggingNodeId] = useState('');
-  const [localDragPos, setLocalDragPos] = useState(null);
   const [selectedNodeId, setSelectedNodeId] = useState('');
   const [hoveredNodeId, setHoveredNodeId] = useState('');
   const hoveredNodeIdRef = useRef(hoveredNodeId);
@@ -55,6 +54,7 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
 
   const shellRef = useRef(null);
   const stageRef = useRef(null);
+  const nodeElMapRef = useRef(new Map());
   const dragRef = useRef(null);
   const userAdjustedRef = useRef(false);
   const viewportRef = useRef(viewport);
@@ -84,7 +84,12 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
   const nodeDragCoalescerRef = useRef(null);
   if (!nodeDragCoalescerRef.current) {
     nodeDragCoalescerRef.current = createRafCoalescer(() => {
-      setLocalDragPos(localDragPosRef.current);
+      const drag = localDragPosRef.current;
+      if (!drag) return;
+      const el = nodeElMapRef.current.get(drag.nodeId);
+      if (el) {
+        el.style.transform = `translate3d(${drag.dx}px, ${drag.dy}px, 0)`;
+      }
     });
   }
 
@@ -178,9 +183,7 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
 
     for (const n of graph.nodes) {
       const posKey = `${orientPrefix}${n.id}`;
-      const override = (localDragPos && localDragPos.key === posKey)
-        ? localDragPos
-        : customNodePos[posKey];
+      const override = customNodePos[posKey];
       const x = override ? override.x : n.x;
       const y = override ? override.y : n.y;
       map.set(n.id, { x, y, w: n.w, h: n.h });
@@ -252,7 +255,7 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
       svgW,
       svgH,
     };
-  }, [graph.nodes, graph.clusterPods, graph.orbitGuide, customNodePos, localDragPos, orientPrefix]);
+  }, [graph.nodes, graph.clusterPods, graph.orbitGuide, customNodePos, orientPrefix]);
 
   const fitView = useCallback((overridePos = null) => {
     const el = shellRef.current;
@@ -412,9 +415,11 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
       }
       if (d.moved && typeof setCustomNodePos === 'function') {
         const sc = viewportRef.current.scale || 1;
-        const nextX = Math.round(d.origX + dx / sc);
-        const nextY = Math.round(d.origY + dy / sc);
-        localDragPosRef.current = { key: d.posKey, x: nextX, y: nextY };
+        const deltaX = Math.round(dx / sc);
+        const deltaY = Math.round(dy / sc);
+        const nextX = d.origX + deltaX;
+        const nextY = d.origY + deltaY;
+        localDragPosRef.current = { nodeId: d.nodeId, key: d.posKey, x: nextX, y: nextY, dx: deltaX, dy: deltaY };
         nodeDragCoalescerRef.current.schedule();
       }
     }
@@ -442,7 +447,8 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
       nodeDragCoalescerRef.current.cancel();
       const finalPos = localDragPosRef.current;
       localDragPosRef.current = null;
-      setLocalDragPos(null);
+      const draggedEl = nodeElMapRef.current.get(d.nodeId);
+      if (draggedEl) draggedEl.style.transform = '';
       if (d.moved && finalPos && typeof setCustomNodePos === 'function') {
         setCustomNodePos(prev => ({
           ...prev,
@@ -461,7 +467,6 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
   const handleResetLayout = () => {
     userAdjustedRef.current = false;
     localDragPosRef.current = null;
-    setLocalDragPos(null);
     if (typeof setCustomNodePos === 'function') {
       setCustomNodePos((prev) => {
         const next = {};
@@ -654,9 +659,14 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
           const ports = node.ports || {};
           const nodeSpot = isOrbitalNodeSpotlight(node);
           const nodeDim = isOrbitalNodeDim(node);
+          const needsHoverState = Boolean(graph.orbitGuide || (node.isConvergedHub && node.participantSessions?.length > 0));
           return (
             <div
               key={node.id}
+              ref={(el) => {
+                if (el) nodeElMapRef.current.set(node.id, el);
+                else nodeElMapRef.current.delete(node.id);
+              }}
               className="dad-wf-node"
               data-kind={node.kind}
               data-orbital-tier={node.orbitalTier || undefined}
@@ -670,8 +680,8 @@ const WorkflowCanvas = memo(function WorkflowCanvas({
               data-dim={nodeDim ? 'true' : undefined}
               data-dragging={String(draggingNodeId === node.id)}
               style={{ left: rect.x, top: rect.y, width: node.w, height: node.h }}
-              onMouseEnter={() => { if (!draggingNodeId) setHoveredNodeId(node.id); }}
-              onMouseLeave={() => setHoveredNodeId(prev => (prev === node.id ? '' : prev))}
+              onMouseEnter={needsHoverState ? () => { if (!draggingNodeId) setHoveredNodeId(node.id); } : undefined}
+              onMouseLeave={needsHoverState ? () => setHoveredNodeId(prev => (prev === node.id ? '' : prev)) : undefined}
               onPointerDown={ev => startNodeInteraction(ev, node, rect)}
               onDoubleClick={() => openNodeTarget(node)}
             >

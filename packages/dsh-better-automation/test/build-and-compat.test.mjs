@@ -36,17 +36,35 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
 
   // 1. Smoke-test compiled browser bundle inside window.__ModuleLoader__
   const clientCode = await readFile(clientBundlePath, 'utf8');
-  assert.match(clientCode, /\.dad-select\s*\{\s*background:\s*var\(--dsw-alias-bg-layer-1\)/);
-  assert.match(clientCode, /body\[data-ds-dark-theme\].*\.dad-select\s*\{\s*color-scheme:\s*dark/);
-  assert.match(clientCode, /\.dad-select option,\s*\.dad-select optgroup/);
+  const panelCode = await readFile(path.join(pkgRoot, 'lib', 'client.panel.js'), 'utf8');
+  assert.match(panelCode, /\.dad-select\s*\{\s*background:\s*var\(--dsw-alias-bg-layer-1\)/);
+  assert.match(panelCode, /body\[data-ds-dark-theme\].*\.dad-select\s*\{\s*color-scheme:\s*dark/);
+  assert.match(panelCode, /\.dad-select option,\s*\.dad-select optgroup/);
   let loadedClientModule = null;
+  let loadedPanelModule = null;
+  const loadChunkSync = (spec) => {
+    if (spec === './client.panel.js') {
+      if (!loadedPanelModule) {
+        vm.runInNewContext(panelCode, sandbox);
+      }
+      return loadedPanelModule;
+    }
+    return undefined;
+  };
+  const clientRequire = Object.assign((modName) => requireFromRoot(modName), {
+    async: Object.assign(async (spec) => loadChunkSync(spec), { getSync: loadChunkSync }),
+  });
   const sandbox = {
     window: {
       location: { href: 'http://127.0.0.1:4321/' },
       __ModuleLoader__: {
         load(spec) {
           assert.equal(spec.id, '@local/dsh-better-automation');
-          loadedClientModule = spec.factory((modName) => requireFromRoot(modName));
+          if (spec.chunk === 'client.panel.js') {
+            loadedPanelModule = spec.factory(clientRequire);
+          } else {
+            loadedClientModule = spec.factory(clientRequire);
+          }
         },
       },
     },
@@ -357,22 +375,22 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
     assert.match(defaultPanelHtml, />事件流</);
 
     // Verify dual-theme HSL role palette, B4 Cold-Light Cyber Neon Tube stage tokens, monochrome override, and crisp zoom (no `will-change: transform`)
-    assert.match(clientCode, /--dad-role-main:\s*hsl\(224 76% 48%\)/);
-    assert.match(clientCode, /body\[data-ds-dark-theme\].*--dad-role-main:\s*hsl\(217 92% 68%\)/s);
-    assert.match(clientCode, /--dad-role-main:\s*rgb\(61 149 255\)/);
-    assert.match(clientCode, /--dad-role-driver:\s*rgb\(0 240 255\)/);
-    assert.match(clientCode, /--dad-role-sidechat:\s*rgb\(126 166 255\)/);
-    assert.match(clientCode, /--dad-role-subagent:\s*rgb\(0 255 157\)/);
-    assert.match(clientCode, /--dad-role-collab:\s*rgb\(192 102 255\)/);
-    assert.match(clientCode, /--dad-role-supervise:\s*rgb\(255 208 40\)/);
-    assert.match(clientCode, /--dad-neon-sup-pass:\s*rgb\(207 230 255\)/);
-    assert.match(clientCode, /--dad-neon-sup-pass-glow:\s*rgb\(120 184 255\)/);
-    assert.match(clientCode, /\.dad-metro-filament/);
-    assert.match(clientCode, /\.dad-syn-filament/);
-    assert.match(clientCode, /22px 22px/);
-    assert.match(clientCode, /\.dad-orch-shell\[data-colorful="false"\]/);
-    assert.doesNotMatch(clientCode, /will-change:\s*transform/);
-    assert.doesNotMatch(clientCode, /\.dad-seq-wrap|\.dad-hub-group-card/);
+    assert.match(panelCode, /--dad-role-main:\s*hsl\(224 76% 48%\)/);
+    assert.match(panelCode, /body\[data-ds-dark-theme\].*--dad-role-main:\s*hsl\(217 92% 68%\)/s);
+    assert.match(panelCode, /--dad-role-main:\s*rgb\(61 149 255\)/);
+    assert.match(panelCode, /--dad-role-driver:\s*rgb\(0 240 255\)/);
+    assert.match(panelCode, /--dad-role-sidechat:\s*rgb\(126 166 255\)/);
+    assert.match(panelCode, /--dad-role-subagent:\s*rgb\(0 255 157\)/);
+    assert.match(panelCode, /--dad-role-collab:\s*rgb\(192 102 255\)/);
+    assert.match(panelCode, /--dad-role-supervise:\s*rgb\(255 208 40\)/);
+    assert.match(panelCode, /--dad-neon-sup-pass:\s*rgb\(207 230 255\)/);
+    assert.match(panelCode, /--dad-neon-sup-pass-glow:\s*rgb\(120 184 255\)/);
+    assert.match(panelCode, /\.dad-metro-filament/);
+    assert.match(panelCode, /\.dad-syn-filament/);
+    assert.match(panelCode, /22px 22px/);
+    assert.match(panelCode, /\.dad-orch-shell\[data-colorful="?false"?\]/);
+    assert.doesNotMatch(panelCode, /will-change:\s*transform/);
+    assert.doesNotMatch(panelCode, /\.dad-seq-wrap|\.dad-hub-group-card/);
 
     // Verify saved localStorage preferences: legacy 'sequencer' falls back to 'metro', valid 'synapse' + 'mono' restore cleanly
     sandbox.window.localStorage = {
@@ -790,11 +808,11 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
 
     // Only the 4 shared minimalist signal-dot tokens (`#3b82f6`, `#22c55e`, `#fbbf24`, `#f43f5e`) are permitted; dead selectors must stay pruned
     const allowedDotHex = new Set(['#3b82f6', '#22c55e', '#fbbf24', '#f43f5e']);
-    const unexpectedHex = (clientCode.match(/#[0-9a-f]{6}/gi) || []).filter(
+    const unexpectedHex = ((clientCode + panelCode).match(/#[0-9a-f]{6}/gi) || []).filter(
       h => !allowedDotHex.has(h.toLowerCase()),
     );
     assert.deepEqual(unexpectedHex, []);
-    assert.doesNotMatch(clientCode, /\.dad-btn-quiet|\.dad-scroll|\.dad-sec-title|\.dad-left-accent/);
+    assert.doesNotMatch(panelCode, /\.dad-btn-quiet|\.dad-scroll|\.dad-sec-title|\.dad-left-accent/);
 
     // Run `/debate handoff` and verify main session agent receives structured handoff execution prompt
     const handoffRes = await registeredCommands.get('debate').handler({
@@ -1190,7 +1208,7 @@ test('DSH Desktop 0.2.2-rc.5 plugin graph contract, client ModuleLoader mount, a
 
     // Verify bottom HUD is positioned as an independent bottom overlay (never shrinking canvas on hover)
     // and computeFitViewport centers content cleanly above the resting HUD safe inset
-    assert.match(clientCode, /\.dad-hud-bar\s*\{[^}]*position:\s*absolute[^}]*inset-block-end:\s*0/);
+    assert.match(panelCode, /\.dad-hud-bar\s*\{[^}]*position:\s*absolute[^}]*inset-block-end:\s*0/);
     const fitWithoutInset = loadedClientModule.computeFitViewport({
       containerW: 720,
       containerH: 360,

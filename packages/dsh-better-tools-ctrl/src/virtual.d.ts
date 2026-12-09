@@ -15,3 +15,19 @@ declare module '@local/dsh-better-shared/client' {
   export function readClientService<T = unknown>(ctx: unknown, name: string): T | undefined;
   export function resolveHostApiUrl(ctx: unknown, routePath: string): string;
 }
+
+declare module '@local/dsh-better-shared/chunk-loader' {
+  export interface ChunkLoader<T> {
+    (): Promise<T>;
+    getCached(): T | null;
+  }
+  export function createChunkLoader<T>(
+    specifier: string,
+    isValid: (mod: unknown) => mod is T,
+    loader?: ((spec: string) => Promise<unknown>) & { getSync?: (spec: string) => unknown },
+  ): ChunkLoader<T>;
+}
+
+declare const __dshLoadChunk:
+  | (((spec: string) => Promise<unknown>) & { getSync?: (spec: string) => unknown })
+  | undefined;

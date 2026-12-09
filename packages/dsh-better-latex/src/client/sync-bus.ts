@@ -40,7 +40,7 @@ function injectScriptTag(src: string): Promise<void> {
   });
 }
 
-type LatexChunkName = 'editor' | 'pdf';
+type LatexChunkName = 'editor' | 'pdf' | 'workbench';
 type ChunkFactory = (require: (id: string) => unknown) => unknown;
 
 type SharedLatexMath = {
@@ -48,7 +48,7 @@ type SharedLatexMath = {
   mathCss: string;
 };
 
-async function loadSharedLatexMath(): Promise<SharedLatexMath> {
+export async function loadSharedLatexMath(): Promise<SharedLatexMath> {
   if (typeof __dshLoadChunk !== 'function') {
     throw new Error('DSH module loader unavailable for shared LaTeX KaTeX v1');
   }
@@ -65,6 +65,38 @@ async function loadSharedLatexMath(): Promise<SharedLatexMath> {
   return { katex: math.katex, mathCss: math.mathCss };
 }
 
+/**
+ * Load lightweight math renderer for outline formula hover without pulling in the full
+ * CodeMirror 6 editor chunk when running inside the Better Experience suite.
+ */
+export async function loadOutlineLatexMath(
+  betterSidebar: any,
+): Promise<((latex: string, displayMode?: boolean) => string | null) | null> {
+  try {
+    const math = await loadSharedLatexMath();
+    if (typeof document !== 'undefined' && document.head && math.mathCss) {
+      const styleId = 'dsh-better-latex-katex';
+      if (!document.head.querySelector(`style[data-plugin-css="${styleId}"]`)) {
+        const el = document.createElement('style');
+        el.setAttribute('data-plugin-css', styleId);
+        el.textContent = math.mathCss;
+        document.head.appendChild(el);
+      }
+    }
+    return (latex: string, displayMode = true) => {
+      try {
+        return math.katex.renderToString(latex, { displayMode, throwOnError: false, strict: 'ignore' });
+      } catch {
+        return null;
+      }
+    };
+  } catch {
+    // Standalone fallback when suite shared math chunk is absent.
+    const mod = await loadLatexChunk<{ renderLatexMathToHtml?: (latex: string, displayMode?: boolean) => string | null }>('editor', betterSidebar);
+    return typeof mod?.renderLatexMathToHtml === 'function' ? mod.renderLatexMathToHtml : null;
+  }
+}
+
 async function getLatexChunkRegistration(chunkName: LatexChunkName, betterSidebar: any): Promise<unknown> {
   const readRegistration = () => {
     const entry: unknown = (globalThis as any).__dshBetterLatexChunks__?.[chunkName];
@@ -77,7 +109,11 @@ async function getLatexChunkRegistration(chunkName: LatexChunkName, betterSideba
     throw new Error('DOM unavailable for chunk script loading');
   }
 
-  const fileName = chunkName === 'editor' ? 'client-editor.js' : 'client-pdf.js';
+  const fileName = chunkName === 'editor'
+    ? 'client-editor.js'
+    : chunkName === 'workbench'
+      ? 'client-workbench.js'
+      : 'client-pdf.js';
   const routeRel = 'better-latex/bundle/' + fileName;
   const primaryUrl = resolveLatexHostUrl(betterSidebar, routeRel);
   try {

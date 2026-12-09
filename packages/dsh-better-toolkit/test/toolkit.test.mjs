@@ -382,16 +382,26 @@ test('boost projection, host slash commands, and built client bundle register cl
   }
 
   const clientCode = await readFile(path.join(pkgRoot, 'lib', 'client.js'), 'utf8');
+  const panelCode = await readFile(path.join(pkgRoot, 'lib', 'client.panel.js'), 'utf8');
   let captured;
-  const sandboxWindow = { __ModuleLoader__: { load(spec) { captured = spec; } } };
-  vm.runInNewContext(clientCode, {
-    window: sandboxWindow,
-    console,
-    URL,
-  });
+  let capturedPanel;
+  const sandboxWindow = {
+    __ModuleLoader__: {
+      load(spec) {
+        if (spec.chunk === 'client.panel.js') {
+          capturedPanel = spec;
+        } else {
+          captured = spec;
+        }
+      },
+    },
+  };
+  const sandbox = { window: sandboxWindow, console, URL };
+  vm.runInNewContext(clientCode, sandbox);
   assert.equal(captured.id, '@local/dsh-better-toolkit');
 
-  const clientExports = captured.factory((modName) => {
+  let loadedPanelExports;
+  const clientRequire = Object.assign((modName) => {
     if (modName === 'react') return React;
     if (modName === 'react/jsx-runtime') {
       return {
@@ -401,7 +411,23 @@ test('boost projection, host slash commands, and built client bundle register cl
       };
     }
     throw new Error(`Unexpected client require: ${modName}`);
+  }, {
+    async: Object.assign(
+      async spec => loadChunkSync(spec),
+      { getSync: spec => loadChunkSync(spec) },
+    ),
   });
+  function loadChunkSync(spec) {
+    if (spec === './client.panel.js') {
+      if (!loadedPanelExports) {
+        vm.runInNewContext(panelCode, sandbox);
+        loadedPanelExports = capturedPanel.factory(clientRequire);
+      }
+      return loadedPanelExports;
+    }
+    return undefined;
+  }
+  const clientExports = captured.factory(clientRequire);
 
   let registeredTab;
   const mockClientCtx = {
