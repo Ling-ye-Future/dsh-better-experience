@@ -10,7 +10,7 @@ import { act } from 'react-dom/test-utils';
 
 const enLocale = JSON.parse(await readFile(new URL('../locale/en.json', import.meta.url), 'utf8'));
 
-async function loadBundledModule(relativePath, { externals, onAsync } = {}) {
+async function loadBundledModule(relativePath, { externals, onAsync, deferPanel = false } = {}) {
   const code = await readFile(new URL(relativePath, import.meta.url), 'utf8');
   let registered;
   const asyncRequests = [];
@@ -53,15 +53,31 @@ async function loadBundledModule(relativePath, { externals, onAsync } = {}) {
     materialized.set(spec, mod);
     return mod;
   };
+  let panelReady = !deferPanel;
+  let releasePanel;
+  const panelPromise = deferPanel
+    ? new Promise(resolve => { releasePanel = resolve; })
+    : null;
+  const resolvePanel = () => {
+    if (panelReady) return;
+    panelReady = true;
+    releasePanel?.(materializeSync('./client.panel.js'));
+  };
   customRequire.async = Object.assign((spec) => {
+    if (spec === './client.panel.js' && !panelReady) {
+      asyncRequests.push(spec);
+      return panelPromise;
+    }
     const sync = materializeSync(spec);
     if (sync !== undefined) return Promise.resolve(sync);
     asyncRequests.push(spec);
     if (onAsync) return onAsync(spec);
     return Promise.reject(new Error(`Unexpected async chunk load: ${spec}`));
-  }, { getSync: materializeSync });
+  }, {
+    getSync: (spec) => (spec === './client.panel.js' && !panelReady ? undefined : materializeSync(spec)),
+  });
   assert.ok(registered, `Bundle ${relativePath} should register`);
-  return { mod: registered.factory(customRequire), asyncRequests };
+  return { mod: registered.factory(customRequire), asyncRequests, resolvePanel };
 }
 
 function createFakeDom() {
@@ -819,4 +835,86 @@ test('Plan slots isolate failures, retry locally, and never copy the original ex
     if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator);
     else delete globalThis.navigator;
   }
+});
+
+test('LazyPlanTitleSlot keeps identical Hook order across async first load and renders icon + title after panel resolves', async () => {
+  const doc = createFakeDom();
+  const { mod, asyncRequests, resolvePanel } = await loadBundledModule('../lib/client.js', {
+    externals: clientExternals,
+    deferPanel: true,
+  });
+  const slots = new Map();
+  const locale = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'));
+  const t = k => locale.ui[k] ?? k;
+  const scope = {
+    betterSidebar: {
+      version: '0.32.1',
+      fileIcon: (name, size) => React.createElement('span', { 'data-file-glyph': name, 'data-size': size }),
+      openFile() {},
+    },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    locale: { register: () => () => {}, bind: () => t },
+    effect: fn => fn(),
+    sidebarRightTabs: {
+      get: () => ({ id: '@deepseek-ai/dsh-client-ui-plan' }),
+      subscribe: () => () => {},
+      register: () => () => {},
+    },
+    slots: {
+      inject: (_name, fn) => fn(),
+      register(meta, component) { slots.set(meta.name, { component, inject: meta.inject }); return () => {}; },
+    },
+  };
+  mod.apply({ inject: (_deps, fn) => fn(scope) });
+  const titleSlot = slots.get('sidebar.right.pane.tab.title');
+  assert.ok(titleSlot, 'title slot must be registered');
+
+  // useTabInfo intentionally calls a real React Hook so conditional calls in LazyPlanTitleSlot would throw.
+  const useStatefulTabInfo = () => {
+    const [tab] = React.useState({
+      visible: true,
+      title: 'Pending Plan',
+      navigation: { address: 'dsh-resource://plan/s1/call-first' },
+    });
+    return { tab };
+  };
+  const titleProps = {
+    ...titleSlot.inject('s1'),
+    t,
+    useTabInfo: useStatefulTabInfo,
+    useResource: () => ({
+      status: 'live',
+      value: { title: 'First Submitted Plan', markdown: '# First Submitted Plan\n\nBody' },
+    }),
+  };
+
+  await withFakeGlobals(doc, {}, async () => {
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(React.createElement(titleSlot.component, titleProps));
+      });
+      assert.deepEqual(asyncRequests, ['./client.panel.js']);
+      assert.equal(container.textContent, 'Pending Plan');
+      assert.equal(container.querySelector('.dbp-icon'), null);
+
+      await act(async () => {
+        resolvePanel();
+        await Promise.resolve();
+      });
+
+      const icon = container.querySelector('.dbp-icon');
+      assert.ok(icon, 'loaded PlanTitleSlot must render the document icon wrapper');
+      assert.equal(
+        icon.querySelector('[data-file-glyph]')?.getAttribute('data-file-glyph'),
+        'implementation_plan.md',
+        'loaded PlanTitleSlot must render the plan file icon',
+      );
+      assert.equal(container.textContent, 'First Submitted Plan');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
 });

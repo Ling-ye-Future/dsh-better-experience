@@ -56,14 +56,18 @@ function LazyPlanBodySlot(props) {
   return <Comp {...props} />;
 }
 
-function LazyPlanTitleSlot(props) {
-  const panel = usePanelChunk();
-  if (panel) {
-    const Comp = panel.PlanTitleSlot;
-    return <Comp {...props} />;
-  }
+function PendingPlanTitle(props) {
   const { tab } = props.useTabInfo();
   return <>{tab?.title || props.t?.('document') || 'Plan'}</>;
+}
+
+function LazyPlanTitleSlot(props) {
+  const panel = usePanelChunk();
+  if (!panel) {
+    return <PendingPlanTitle {...props} />;
+  }
+  const Comp = panel.PlanTitleSlot;
+  return <Comp {...props} />;
 }
 
 function LazyWalkthroughPanel(props) {
