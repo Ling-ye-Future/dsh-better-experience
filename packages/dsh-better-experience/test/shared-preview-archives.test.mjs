@@ -90,18 +90,29 @@ test('published preview chunks keep standalone bundles complete and share suite-
     }
   }
   const embeddedLatexPath = 'package/node_modules/' + latex + '/lib/';
-  const [localEditor, embeddedEditor, latexNotices] = await Promise.all([
+  const [localEditor, embeddedEditor, embeddedWorkbench, latexNotices] = await Promise.all([
     readEntry(latexArchive, 'package/lib/client-editor.js'),
     readEntry(suiteArchive, embeddedLatexPath + 'client-editor.js'),
+    readEntry(suiteArchive, embeddedLatexPath + 'client-workbench.js'),
     readEntry(latexArchive, 'package/lib/THIRD-PARTY-NOTICES.txt'),
   ]);
   assert.match(localEditor, /data:font\/woff2;base64/);
   assert.doesNotMatch(embeddedEditor, /data:font\/woff2;base64/);
   assert.ok(Buffer.byteLength(embeddedEditor) < 500_000, 'embedded editor should not contain KaTeX');
+  assert.doesNotMatch(embeddedWorkbench, /__dshLoadChunk/, 'embedded workbench must delegate chunk loading to client.js sync-bus');
+  assert.match(embeddedWorkbench, /require\(["']\.\/sync-bus\.js["']\)/);
   assert.match(latexNotices, /KaTeX .+ fonts/);
 
-  async function getLatexRenderer(source, filename, loadModule) {
+  async function getLatexRenderer(source, filename, loadModule, { withWorkbench = false } = {}) {
     const sandbox = await createLatexChunkScope({}, loadModule);
+    if (withWorkbench) {
+      runInNewContext(embeddedWorkbench, sandbox, { filename: 'embedded-workbench' });
+      const wb = await sandbox.module.exports.loadLatexChunk('workbench');
+      assert.equal(typeof wb.LatexStudioWorkbench, 'function');
+      const outlineRender = await sandbox.module.exports.loadOutlineLatexMath({});
+      assert.equal(typeof outlineRender, 'function');
+      assert.match(outlineRender('\\alpha + \\beta'), /class="katex-display"/);
+    }
     runInNewContext(source, sandbox, { filename });
     const editor = await sandbox.module.exports.loadLatexChunk('editor');
     return editor.renderLatexMathToHtml;
@@ -112,10 +123,15 @@ test('published preview chunks keep standalone bundles complete and share suite-
   const expected = standaloneRender(formula);
   assert.match(expected, /class="katex-display"/);
   assert.equal(calls.length, 0);
-  const embeddedRender = await getLatexRenderer(embeddedEditor, 'embedded-editor', async id => {
-    assert.equal(id, suite);
-    return activeSuite;
-  });
+  const embeddedRender = await getLatexRenderer(
+    embeddedEditor,
+    'embedded-editor',
+    async id => {
+      assert.equal(id, suite);
+      return activeSuite;
+    },
+    { withWorkbench: true },
+  );
   assert.equal(embeddedRender(formula), expected);
 
   const consumers = [plan, view].map(owner => createPreviewChunkLoaders(async path => materialize(owner, path.slice(2))));

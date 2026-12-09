@@ -26,6 +26,18 @@ function createInlineKatexCssPlugin() {
   };
 }
 
+export function createExternalSyncBusPlugin() {
+  return {
+    name: 'dsh-better-latex-external-sync-bus',
+    setup(pluginBuild) {
+      pluginBuild.onResolve({ filter: /(?:^|[\\/])sync-bus(?:\.[jt]s)?$/ }, (args) => {
+        if (!args.importer) return null;
+        return { path: './sync-bus.js', external: true };
+      });
+    },
+  };
+}
+
 export async function buildLatexEditor({ outfile = path.join(pkgRoot, 'lib', 'client-editor.js'), sharedMath = false } = {}) {
   const registration = sharedMath ? '{sharedMathVersion:1,factory:' + factory : factory;
   const result = await build({
@@ -39,7 +51,7 @@ export async function buildLatexEditor({ outfile = path.join(pkgRoot, 'lib', 'cl
     jsx: 'automatic',
     external: ['react', 'react/jsx-runtime', 'react-dom', ...(sharedMath ? ['katex', 'virtual:katex-css'] : [])],
     loader: { '.css': 'text' },
-    plugins: [...(sharedMath ? [] : [createInlineKatexCssPlugin()]), createMinifiedCssPlugin()],
+    plugins: [...(sharedMath ? [] : [createInlineKatexCssPlugin()]), createExternalSyncBusPlugin(), createMinifiedCssPlugin()],
     minify: true,
     metafile: true,
     legalComments: 'eof',
@@ -48,11 +60,13 @@ export async function buildLatexEditor({ outfile = path.join(pkgRoot, 'lib', 'cl
     },
     footer: { js: sharedMath ? 'return module.exports;}};' : 'return module.exports;};' },
   });
-  if (sharedMath) {
-    for (const file of Object.keys(result.metafile.inputs)) {
-      if (/(?:^|\/)node_modules\/katex(?:\/|$)|^katex-css:/.test(file.replaceAll('\\', '/'))) {
-        throw new Error('KaTeX leaked into the embedded LaTeX editor: ' + file);
-      }
+  for (const file of Object.keys(result.metafile.inputs)) {
+    const norm = file.replaceAll('\\', '/');
+    if (/(?:^|\/)src\/client\/sync-bus\.ts$/.test(norm)) {
+      throw new Error('sync-bus.ts leaked into client-editor.js: ' + file);
+    }
+    if (sharedMath && /(?:^|\/)node_modules\/katex(?:\/|$)|^katex-css:/.test(norm)) {
+      throw new Error('KaTeX leaked into the embedded LaTeX editor: ' + file);
     }
   }
   return result;

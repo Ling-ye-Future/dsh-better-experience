@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -454,20 +454,6 @@ const server = http.createServer(async (req, res) => {
     const bytes = await readFile(path.join(pkgRoot, 'lib', 'client.js'));
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
     res.end(bytes);
-    return;
-  }
-  if (u.pathname === '/preview/read') {
-    const raw = u.searchParams.get('path') || 'paper_flow/main.tex';
-    const full = path.isAbsolute(raw) ? raw : path.resolve(workspaceDir, raw);
-    const relPath = path.relative(workspaceDir, full).replaceAll('\\', '/');
-    try {
-      const content = await readFile(full, 'utf8');
-      const st = await stat(full);
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, content, mtimeMs: st.mtimeMs, relPath }));
-    } catch (e) {
-      res.writeHead(404).end(JSON.stringify({ ok: false, error: String(e) }));
-    }
     return;
   }
 

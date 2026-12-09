@@ -167,6 +167,7 @@ export function loadLatexChunk<T = any>(chunkName: LatexChunkName, betterSidebar
 
     const exportsObj = factory(spec => {
       if (Object.hasOwn(CHUNK_EXTERNALS, spec)) return CHUNK_EXTERNALS[spec];
+      if (spec === './sync-bus.js') return SYNC_BUS_EXPORTS;
       if (math && spec === 'katex') return math.katex;
       if (math && spec === 'virtual:katex-css') return math.mathCss;
       throw new Error('Unsupported chunk external "' + spec + '"');
@@ -1000,3 +1001,21 @@ export function disposeAllSessionStores(): void {
   delete g[PDF_WORKER_BLOB_URL_KEY];
   delete g[PDF_WORKER_PROMISE_KEY];
 }
+
+const SYNC_BUS_EXPORTS = {
+  WORKBENCH_TAB_ID,
+  SessionLatexStore,
+  disposeAllSessionStores,
+  formatForwardSyncError,
+  getSessionLatexStore,
+  isAbsoluteFsPath,
+  loadLatexChunk,
+  loadOutlineLatexMath,
+  loadSharedLatexMath,
+  resolvePdfWorkerUrl,
+  resolveWorkspaceAbsPath,
+  sameLatexPath,
+  shallowEqual,
+  toRelativePath,
+  useLatexSelector,
+};

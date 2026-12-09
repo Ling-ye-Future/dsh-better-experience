@@ -430,3 +430,41 @@ test('PDF native viewer preserves Blob URL lifecycle, dark paper, and locale/sel
   assert.equal(shouldActivatePdfDragShield({ target: outsideNode }, null), true);
   assert.equal(shouldActivatePdfDragShield({ target: null }, mockShell), true);
 });
+
+test('Compiled lazy chunks externalize sync-bus.js and share a single runtime with client.js', async () => {
+  const [workbenchCode, editorCode, pdfCode] = await Promise.all([
+    readFile(path.join(pkgRoot, 'lib', 'client-workbench.js'), 'utf8'),
+    readFile(path.join(pkgRoot, 'lib', 'client-editor.js'), 'utf8'),
+    readFile(path.join(pkgRoot, 'lib', 'client-pdf.js'), 'utf8'),
+  ]);
+
+  for (const [name, code] of [
+    ['client-workbench.js', workbenchCode],
+    ['client-editor.js', editorCode],
+    ['client-pdf.js', pdfCode],
+  ]) {
+    assert.match(code, /require\(["']\.\/sync-bus\.js["']\)/, `${name} must import shared ./sync-bus.js runtime`);
+    assert.doesNotMatch(code, /__dshLoadChunk/, `${name} must not reference undeclared __dshLoadChunk`);
+    assert.doesNotMatch(code, /DSH module loader unavailable/, `${name} must not bundle a duplicate sync-bus copy`);
+  }
+
+  const sandbox = await createLatexChunkScope({}, async () => assert.fail('standalone chunks must not query suite'));
+  vm.runInNewContext(workbenchCode, sandbox, { filename: 'client-workbench.js' });
+  vm.runInNewContext(editorCode, sandbox, { filename: 'client-editor.js' });
+  vm.runInNewContext(pdfCode, sandbox, { filename: 'client-pdf.js' });
+
+  const { loadLatexChunk, getSessionLatexStore } = sandbox.module.exports;
+  const [workbenchMod, editorMod, pdfMod] = await Promise.all([
+    loadLatexChunk('workbench'),
+    loadLatexChunk('editor'),
+    loadLatexChunk('pdf'),
+  ]);
+  assert.equal(typeof workbenchMod.LatexStudioWorkbench, 'function');
+  assert.equal(typeof editorMod.LatexCodeEditor, 'function');
+  assert.equal(typeof pdfMod.LatexPdfViewer, 'function');
+  assert.equal(
+    getSessionLatexStore({}, { sessionId: 's1' }),
+    getSessionLatexStore({}, { sessionId: 's1' }),
+    'shared sync-bus keeps a single session store registry across all chunks',
+  );
+});

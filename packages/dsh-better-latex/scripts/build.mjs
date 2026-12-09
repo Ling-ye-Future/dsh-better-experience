@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CHUNK_LOADER_DECLARATION, createMinifiedCssPlugin, writeThirdPartyNotices } from '../../../scripts/lib/build-helpers.mjs';
-import { buildLatexEditor } from './build-editor.mjs';
+import { buildLatexEditor, createExternalSyncBusPlugin } from './build-editor.mjs';
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -47,7 +47,7 @@ const pdfChunkResult = await build({
   jsx: 'automatic',
   external: ['react', 'react/jsx-runtime', 'react-dom'],
   loader: { '.css': 'text' },
-  plugins: [createMinifiedCssPlugin()],
+  plugins: [createExternalSyncBusPlugin(), createMinifiedCssPlugin()],
   minify: true,
   metafile: true,
   legalComments: 'eof',
@@ -69,7 +69,7 @@ const workbenchChunkResult = await build({
   jsx: 'automatic',
   external: ['react', 'react/jsx-runtime', 'react-dom'],
   loader: { '.css': 'text' },
-  plugins: [createMinifiedCssPlugin()],
+  plugins: [createExternalSyncBusPlugin(), createMinifiedCssPlugin()],
   minify: true,
   metafile: true,
   legalComments: 'eof',
@@ -100,6 +100,14 @@ const clientResult = await build({
   },
   footer: { js: 'return module.exports;}});' },
 });
+
+for (const [chunkName, result] of [['client-pdf.js', pdfChunkResult], ['client-workbench.js', workbenchChunkResult]]) {
+  for (const file of Object.keys(result.metafile.inputs)) {
+    if (/(?:^|\/)src\/client\/sync-bus\.ts$/.test(file.replaceAll('\\', '/'))) {
+      throw new Error(`sync-bus.ts leaked into ${chunkName}: ${file}`);
+    }
+  }
+}
 
 for (const output of Object.values(clientResult.metafile.outputs)) {
   for (const [file, { bytesInOutput }] of Object.entries(output.inputs)) {
